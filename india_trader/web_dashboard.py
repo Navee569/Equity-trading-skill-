@@ -218,11 +218,47 @@ def snapshot(root, now=None):
                 "ai_calls": saved.get("ai_calls", 0),
                 "backtest_ready": False,
             }
+            backtest = {"status":"NOT_RUN",
+                "acceptance":"NOT_ACCEPTED",
+                "reason":"Run offline walk-forward against a local tape; history not independently certified"}
+            backtest_path = root / "trader/state/overnight/backtests" / (strategy + ".json")
+            if backtest_path.is_file():
+                try:
+                    import re
+                    archived = _json_state(backtest_path, 2_000_000)
+                    if archived is None or archived.get("schema") != 1 or (
+                        archived.get("strategy") != strategy) or (
+                        archived.get("acceptance") != "NOT_ACCEPTED") or (
+                        archived.get("backtest_ready") is not False) or (
+                        archived.get("paper_only") is not True) or (
+                        not isinstance(archived.get("source_sha256"), str)) or (
+                        re.fullmatch(r"[0-9a-f]{64}", archived["source_sha256"]) is None):
+                        raise ValueError("INVALID_UNCERTIFIED_RESEARCH_REPORT")
+                    folds = archived.get("walk_forward")
+                    if not isinstance(folds,list) or len(folds)>6:
+                        raise ValueError("INVALID_WALK_FORWARD_REPORT")
+                    backtest = {"status":archived.get("status"),
+                        "acceptance":"NOT_ACCEPTED",
+                        "source_sha256":archived["source_sha256"],
+                        "reason":"Retrospective research only: price, constituents, and corporate actions are not independently PIT-certified",
+                        "oos":archived.get("oos"),
+                        "folds":[{
+                            "status":item.get("status"),
+                            "start_session":item.get("start_session"),
+                            "end_session":item.get("end_session"),
+                            "metrics":item.get("metrics"),
+                            "completed_sessions":item.get("completed_sessions"),
+                            "expected_sessions":item.get("expected_sessions")} for item in folds
+                            if isinstance(item,dict)],
+                        "acceptance_blockers":(archived.get("acceptance_blockers") or [])[:40],
+                        "price_policy":archived.get("price_policy"),
+                        "membership_policy":archived.get("membership_policy")}
+                except (OSError,ValueError,TypeError,KeyError) as exc:
+                    errors.append(strategy+" backtest: "+type(exc).__name__)
             overnight_projection[strategy] = {
                 "status": "ACTIVE", "strategy": strategy, "paper_only": True,
                 "orders_possible": False, "account": overnight_account,
-                "research": research, "backtest": {"status":"NOT_VERIFIED",
-                    "reason":"Point-in-time history and costs not independently certified"},
+                "research": research, "backtest": backtest,
             }
         except (OSError, ValueError, TypeError, KeyError) as exc:
             errors.append(strategy + " overnight account: " + type(exc).__name__)

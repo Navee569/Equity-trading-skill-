@@ -100,11 +100,44 @@ export default function OvernightDesk({data,strategy,token}:{
               <td>{money(d.ending_cash_inr)}</td></tr>)}</tbody></table></div>:
             <p className="hint">No settled transactions to evaluate.</p>}
         </section>
-        <section className="card panel"><h2>Historical backtesting</h2>
+        <section className="card panel"><h2>Historical walk-forward research</h2>
           <span className="pill">{view.backtest.status}</span>
-          <p className="hint">{view.backtest.reason||'Independent point-in-time backtests are not verified.'}</p>
-          <p className="hint">Win rates, historical returns, equity curves and drawdowns are
-            withheld until the dedicated backtest acceptance step.</p>
+          <p className="hint"><strong>Acceptance: {view.backtest.acceptance||'NOT_ACCEPTED'}</strong>.
+            {' '}{view.backtest.reason||'Independent point-in-time backtests are not verified.'}</p>
+          {view.backtest.oos && <div className="metric-grid compact">
+            <div className="metric"><span>Exploratory fold return</span>
+              <strong>{view.backtest.oos.compounded_fold_return_pct.toFixed(2)}%</strong>
+              <small>Independent reset; not an investable return</small></div>
+            <div className="metric"><span>Worst fold drawdown</span>
+              <strong>{view.backtest.oos.worst_fold_drawdown_pct.toFixed(2)}%</strong>
+              <small>Close-only equity</small></div>
+            <div className="metric"><span>Simulated completed sessions</span>
+              <strong>{view.backtest.oos.test_sessions}</strong>
+              <small>Folds without parameter fitting</small></div>
+            <div className="metric"><span>Closed paper trades</span>
+              <strong>{view.backtest.oos.realized_trades}</strong>
+              <small>Not live executions</small></div></div>}
+          {Boolean(view.backtest.folds?.length) && <details className="cost-settings">
+            <summary>Inspect each out-of-sample simulation</summary>
+            <div className="table-scroll"><table><thead><tr><th>Window</th><th>Return</th>
+            <th>Drawdown</th><th>Sharpe</th><th>Trades</th><th>Win rate</th><th>Costs</th></tr></thead>
+            <tbody>{view.backtest.folds?.map((f,i)=><tr key={f.start_session+'-'+i}>
+              <td>{f.start_session}–{f.end_session}</td>
+              <td>{f.metrics.return_pct.toFixed(2)}%</td>
+              <td>{f.metrics.max_drawdown_pct.toFixed(2)}%</td>
+              <td>{f.metrics.sharpe?.toFixed(2)??'Insufficient variance'}</td>
+              <td>{f.metrics.realized_trades}</td>
+              <td>{f.metrics.win_rate_pct?.toFixed(1)??'No trades'}%</td>
+              <td>{money(f.metrics.modeled_fees_inr)}</td>
+            </tr>)}</tbody></table></div></details>}
+          {!!view.backtest.acceptance_blockers?.length && <details className="cost-settings">
+            <summary>Acceptance blockers ({view.backtest.acceptance_blockers.length})</summary>
+            <div className="stack-list">{view.backtest.acceptance_blockers.map((x,i)=>
+              <div className="list-row" key={x+'-'+i}><small>{x.replaceAll('_',' ')}</small></div>)}
+            </div></details>}
+          <p className="hint">Research costs are modeled, not contract notes. A static current
+            universe produces survivorship bias. No historical claim of alpha, safe stops, or
+            live NSE execution is authorized by these diagnostics.</p>
         </section>
       </div>
     </>}
