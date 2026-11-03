@@ -1,0 +1,16 @@
+# Step 9 — Codex Windows/credentialed-provider validation handoff
+
+Windows-local QA is deliberately deferred by Rule 3. The GitHub CI source/logic acceptance does not imply Windows/local credentials passed. **Never place live trades or paste API tokens into logs.**
+
+1. Checkout exact Step 9 final SHA on `development/source-reuse-integration`; confirm protected `main` and Day Trader INDIA originals unchanged. Install requirements and run complete Python unit suite, React TypeScript/Vite build and Compose config checks.
+2. Run existing authenticated dashboard. Confirm existing intraday portfolio, scanner, AI and settings still render as before; verify new Swing/Positional tabs on desktop and mobile. No duplicate React/FastAPI app should exist.
+3. Verify both newly added `/api/overnight/...` endpoints reject missing bearer token, invalid strategy, malformed capital/confirmation and unauthorized cancellation. Check UI page and SSE responses never contain credentials.
+4. Save `overnight` settings, restart backend and verify persistence. Test invalid NSE ticker, duplicate symbols, oversize symbol list, non-Boolean switches and disallowed extra fields cannot be stored. Default automation off.
+5. Explicitly initialize two different paper-only capital amounts. Check `trader/state/overnight/swing/ledger.json` and `positional/ledger.json` are independent, all state copies reconcile and intraday ledger remains unchanged. Re-running init cannot reset either.
+6. Before 18:00 IST, on a weekend and on a market holiday, invoke `overnight-automation once`: no new strategy scans, no AI model calls, no fills. Existing orchestrator must not queue unnecessary overnight jobs when both accounts and automation/monitoring are disabled.
+7. After completed NSE EOD, run optional read-only analytics using Upstox primary/FYERS secondary/NSE fallback. Verify correct session date and exact source quality; stage only when eligible. Missing data must fail closed. Do not use Yahoo for simulated fills.
+8. On following completed NSE day, test read-only broker daily settlement. Validate actual paper cash, holdings, original `LocalPaperBroker` order events, delivery costs, replay idempotency, rollover and source market status. Test offline broker failure without ledger mutation.
+9. Force a paper EOD stop breach in disposable test ledger with synthetic broker candles (never a live order); ensure a staged next-session SELL appears even if AI unavailable, and no same-day fill is claimed.
+10. For optional EOD AI: check exact AI1–AI3 models and AI4 configured in existing settings, token/call budget/cooldown counters, candidate first filtering, no model calls when closed/unchanged, and fail-closed no-new-buys behavior on errors. Never alter or expose provider API keys.
+11. Check existing global emergency entry halt blocks new swing/positional BUYs without stopping due protective SELLs. Check pending order priority, disabled strategy, configured Friday weekly review, duplicate restart, zero-share rejected and audit logs.
+12. Return a PASS/FAIL/NOT_TESTED matrix, sanitized Linux/Windows logs and version/commit. Explicitly track what was not run; historical backtest acceptance belongs to Step 10.
