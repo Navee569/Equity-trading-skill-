@@ -157,7 +157,9 @@ def _history_for(ticker: str, cutoff: date, manager,
             raise SwingDataError("UNTRUSTED_PRIMARY_DAILY_RESULT")
         recent = _validated_rows(result["bars"], cutoff)
         provider = result["provider"]
-    except (DataError, ValueError, TypeError, KeyError, OSError) as exc:
+    except Exception as exc:
+        # An unexpected broker data/parser failure cannot interrupt screening.
+        # No provider exception text is persisted or disclosed.
         primary_error = type(exc).__name__
     try:
         historical = _validated_rows(fetch_history(ticker, cutoff), cutoff)
@@ -262,8 +264,8 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
                 raise SwingDataError("MOMENTUM_UNAVAILABLE")
             candidates.append((ticker, float(score), frame))
             result["source_quality"][ticker] = quality
-        except (DataError, ValueError, TypeError, KeyError, OSError, OverflowError,
-                IndexError, ZeroDivisionError) as exc:
+        except Exception as exc:
+            # One bad stock must not poison the full batch or enable any order.
             reason = str(exc) if isinstance(exc, SwingDataError) else type(exc).__name__
             result["skipped"].append({"ticker": ticker, "reason": reason})
     result["eligible"] = len(candidates)

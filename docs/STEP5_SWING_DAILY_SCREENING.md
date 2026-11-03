@@ -56,4 +56,4 @@ Every report and signal is labelled `mode=PAPER_RESEARCH_ONLY`, `orders_possible
 
 ## Step 5 acceptance gate
 
-Final development-branch HEAD must pass GitHub Actions Python discovery (**496 total tests expected: 458 baseline + 12 Step 4 + 26 Step 5**), the TypeScript/Vite frontend build, and both Docker Compose checks. Verify private visibility and unchanged baseline/source branches. Inspect logs, not merely the existence of a workflow run.
+Final development-branch HEAD must pass GitHub Actions Python discovery (**498 total tests expected: 458 baseline + 12 Step 4 + 28 Step 5**), the TypeScript/Vite frontend build, and both Docker Compose checks. Verify private visibility and unchanged baseline/source branches. Inspect logs, not merely the existence of a workflow run.

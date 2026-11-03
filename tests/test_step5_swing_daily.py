@@ -293,6 +293,26 @@ class Step5DailySwingTests(unittest.TestCase):
         self.assertEqual(doc["skipped"][0]["reason"], "SOURCE_SIZING_FAILED")
         self.assertIs(doc["orders_possible"], False)
 
+    def test_27_unexpected_broker_failure_still_falls_back_safely(self):
+        class UnexpectedProvider:
+            def fetch_daily(self, ticker, end_day=None):
+                raise RuntimeError("internal provider failure")
+        doc = swing_scan.screen_swing([SYMBOL], manager=UnexpectedProvider(),
+                                      history_fetcher=fetch_source(), now=NOW)
+        self.assertEqual(doc["status"], "SCANNED")
+        self.assertEqual(doc["source_quality"][SYMBOL]["recent_provider"], "YAHOO")
+        self.assertEqual(doc["source_quality"][SYMBOL]["primary_error_category"], "RuntimeError")
+        self.assertIs(doc["orders_possible"], False)
+
+    def test_28_unexpected_momentum_failure_skips_only_the_stock(self):
+        with patch.object(swing_scan.upstream, "momentum_score",
+                          side_effect=RuntimeError("strategy cannot score")):
+            doc = swing_scan.screen_swing([SYMBOL], manager=FakeManager(),
+                                          history_fetcher=fetch_source(), now=NOW)
+        self.assertEqual(doc["status"], "NO_ELIGIBLE_HISTORY")
+        self.assertEqual(doc["skipped"][0]["reason"], "RuntimeError")
+        self.assertFalse(doc["signals"])
+
 
 if __name__=="__main__":
     unittest.main()
