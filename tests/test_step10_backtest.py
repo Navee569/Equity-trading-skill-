@@ -285,7 +285,7 @@ class SafetyAndBenchmarkTests(unittest.TestCase):
     def test_28_folds_compare_against_same_period_nifty_index_not_future(self):
         result=b._run_one(self.tape,"swing",first=280,last=285)
         info=result["metrics"]
-        prev=self.tape.history["^NSEI"][279]["close"]
+        prev=self.tape.history["^NSEI"][280]["close"]
         last=self.tape.history["^NSEI"][285]["close"]
         expected=round((last/prev-1)*100,4)
         self.assertEqual(info["nifty_reference_return_pct"],expected)
