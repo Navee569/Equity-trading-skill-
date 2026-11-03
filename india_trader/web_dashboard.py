@@ -235,13 +235,39 @@ def snapshot(root, now=None):
                         re.fullmatch(r"[0-9a-f]{64}", archived["source_sha256"]) is None):
                         raise ValueError("INVALID_UNCERTIFIED_RESEARCH_REPORT")
                     folds = archived.get("walk_forward")
-                    if not isinstance(folds,list) or len(folds)>6:
+                    oos=archived.get("oos")
+                    if archived.get("status") not in (
+                            "REPLAY_COMPLETE_UNCERTIFIED","REPLAY_BLOCKED") or (
+                            not isinstance(folds,list) or not 2<=len(folds)<=6) or (
+                            not isinstance(oos,dict)) or (
+                            not isinstance(archived.get("acceptance_blockers"),list)):
                         raise ValueError("INVALID_WALK_FORWARD_REPORT")
+                    metric_fields=("return_pct","max_drawdown_pct","modeled_fees_inr",
+                                   "nifty_reference_return_pct",
+                                   "excess_vs_nifty_pct_points","simulated_fills")
+                    import math
+                    for item in folds:
+                        if not isinstance(item,dict) or not isinstance(item.get("metrics"),dict):
+                            raise ValueError("INVALID_FOLD_METRICS")
+                        for name in metric_fields:
+                            value=item["metrics"].get(name)
+                            if isinstance(value,bool) or not isinstance(value,(int,float)) or (
+                                    not math.isfinite(value)):
+                                raise ValueError("INVALID_FOLD_METRICS")
+                    curve=[{"session":point.get("session"),
+                            "equity_inr":point.get("equity_inr")}
+                           for fold in folds for point in (
+                               fold.get("equity_curve") or [])[:120]
+                           if isinstance(point,dict)
+                           and isinstance(point.get("equity_inr"),(int,float))
+                           and not isinstance(point.get("equity_inr"),bool)
+                           and math.isfinite(point["equity_inr"]) and point["equity_inr"]>=0
+                           and isinstance(point.get("session"),str)]
                     backtest = {"status":archived.get("status"),
                         "acceptance":"NOT_ACCEPTED",
                         "source_sha256":archived["source_sha256"],
                         "reason":"Retrospective research only: price, constituents, and corporate actions are not independently PIT-certified",
-                        "oos":archived.get("oos"),
+                        "oos":oos,"curve":curve[:720],
                         "folds":[{
                             "status":item.get("status"),
                             "start_session":item.get("start_session"),

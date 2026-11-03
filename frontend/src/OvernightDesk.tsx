@@ -6,6 +6,30 @@ const money = (v:number|null|undefined) => v == null || !Number.isFinite(v)
   ? '—' : new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(v);
 const signed = (v:number|null|undefined) => v==null?'—':(v>0?'+':'')+money(v);
 
+
+function BacktestEquityCurve({ points }: {points:{session:string;equity_inr:number}[]}) {
+  const clean=points.filter(x=>Number.isFinite(x.equity_inr) && x.equity_inr>=0);
+  if(clean.length<2) return null;
+  const all=clean.map(x=>x.equity_inr);
+  const min=Math.min(...all);
+  const range=Math.max(1,Math.max(...all)-min);
+  const polyline=clean.map((x,i)=>{
+    const xx=10+380*i/(clean.length-1);
+    const yy=94-84*(x.equity_inr-min)/range;
+    return xx.toFixed(2)+','+yy.toFixed(2);
+  }).join(' ');
+  return <figure className="backtest-equity-chart">
+    <svg viewBox="0 0 400 105" role="img"
+      aria-label="Exploratory paper equity over out-of-sample sessions; not a verified historical return">
+      <line x1="10" x2="390" y1="94" y2="94" stroke="#b8ccc9" strokeWidth="1"/>
+      <polyline points={polyline} fill="none" stroke="#237e74"
+        strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round"/>
+    </svg>
+    <figcaption className="hint">Exploratory simulated equity. Independent capital resets at
+      each fold, so the connecting line is not a continuously invested account.</figcaption>
+  </figure>;
+}
+
 export default function OvernightDesk({data,strategy,token}:{
   data:Snapshot;strategy:OvernightKind;token:string;
 }) {
@@ -117,14 +141,19 @@ export default function OvernightDesk({data,strategy,token}:{
             <div className="metric"><span>Closed paper trades</span>
               <strong>{view.backtest.oos.realized_trades}</strong>
               <small>Not live executions</small></div></div>}
+          {Boolean(view.backtest.curve?.length) &&
+            <BacktestEquityCurve points={view.backtest.curve||[]} />}
           {Boolean(view.backtest.folds?.length) && <details className="cost-settings">
             <summary>Inspect each out-of-sample simulation</summary>
             <div className="table-scroll"><table><thead><tr><th>Window</th><th>Return</th>
-            <th>Drawdown</th><th>Sharpe</th><th>Trades</th><th>Win rate</th><th>Costs</th></tr></thead>
+            <th>Drawdown</th><th>Nifty reference</th><th>Excess (pp)</th>
+            <th>Sharpe</th><th>Trades</th><th>Win rate</th><th>Costs</th></tr></thead>
             <tbody>{view.backtest.folds?.map((f,i)=><tr key={f.start_session+'-'+i}>
               <td>{f.start_session}–{f.end_session}</td>
               <td>{f.metrics.return_pct.toFixed(2)}%</td>
               <td>{f.metrics.max_drawdown_pct.toFixed(2)}%</td>
+              <td>{f.metrics.nifty_reference_return_pct.toFixed(2)}%</td>
+              <td>{f.metrics.excess_vs_nifty_pct_points.toFixed(2)}</td>
               <td>{f.metrics.sharpe?.toFixed(2)??'Insufficient variance'}</td>
               <td>{f.metrics.realized_trades}</td>
               <td>{f.metrics.win_rate_pct?.toFixed(1)??'No trades'}%</td>

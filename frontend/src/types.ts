@@ -259,13 +259,16 @@ export interface OvernightView {
   account:OvernightAccount|null; research:OvernightResearch|null;
   backtest:{
     status:string;reason?:string;acceptance?:string;source_sha256?:string;
+    curve?:{session:string;equity_inr:number}[];
     oos?:{test_sessions:number;realized_trades:number;compounded_fold_return_pct:number;
       worst_fold_drawdown_pct:number;worst_fold_stress_return_pct:number|null};
     folds?:{status:string;start_session:string;end_session:string;
       completed_sessions:number;expected_sessions:number;
       metrics:{return_pct:number;max_drawdown_pct:number;sharpe:number|null;
         realized_trades:number;win_rate_pct:number|null;profit_factor:number|null;
-        expectancy_inr:number|null;modeled_fees_inr:number}}[];
+        expectancy_inr:number|null;modeled_fees_inr:number;
+        nifty_reference_return_pct:number;excess_vs_nifty_pct_points:number;
+        simulated_fills:number}}[];
     acceptance_blockers?:string[];
     price_policy?:string;membership_policy?:string;
   };
