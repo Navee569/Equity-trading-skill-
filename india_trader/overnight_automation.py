@@ -15,7 +15,7 @@ from .market_scanner import trading_day
 from .overnight_settings import load as load_settings
 from .overnight_paper import (_path, _load, initialize, monitor_eod,
                               overview, settle, snapshot, stage)
-from .paper_lifecycle import _read, _save, _state_lock
+from .paper_lifecycle import _read, _state_lock
 from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan
 
@@ -188,7 +188,7 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
         state["last_cycle"]=response
         state["recent_events"]=(state["recent_events"]+[{
             "at":clock.isoformat(),"strategies":details}])[-40:]
-        _save(path,state)
+        _atomic_bytes(path,json.dumps(state,sort_keys=True,allow_nan=False).encode('utf-8'))
         return response
 
 
