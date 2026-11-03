@@ -304,6 +304,31 @@ class ResearchArchive:
         return {"snapshot_id": identity, "kind": "CORPORATE_ACTION",
                 "observed_at": observed.isoformat(), "independently_verified": False}
 
+    def describe(self, snapshot_id):
+        """Bounded read-only receipt with all unverified claims clearly shown."""
+        record = self.read(snapshot_id)
+        info = {"snapshot_id": snapshot_id, "type": record["type"],
+                "hash_verified": True, "backtest_ready": False,
+                "orders_possible": False}
+        if record["type"] == "DAILY_BARS":
+            info.update({"symbol": record["symbol"], "as_of": record["as_of"],
+                         "captured_at": record["captured_at"],
+                         "bars": len(record["bars"]),
+                         "corporate_actions_verified": False,
+                         "historically_point_in_time_verified": False})
+        elif record["type"] == "OBSERVED_UNIVERSE":
+            info.update({"kind": record["universe_kind"],
+                         "observed_at": record["observed_at"],
+                         "effective_date": record["effective_date"],
+                         "members": len(record["members"]),
+                         "membership_independently_verified": False})
+        else:
+            info.update({"symbol": record["symbol"], "action": record["action"],
+                         "ex_date": record["ex_date"],
+                         "independently_verified": False,
+                         "applied_to_ohlcv": False})
+        return info
+
     def require_backtest_ready(self, *identifiers):
         if not identifiers:
             raise ProvenanceError("NO_BACKTEST_INPUT_SNAPSHOTS")
@@ -312,3 +337,29 @@ class ResearchArchive:
             if record.get("backtest_ready") is not True:
                 raise ProvenanceError("POINT_IN_TIME_BACKTEST_NOT_VERIFIED")
         return True
+
+
+def main(argv=None):
+    """Verify one saved artifact's bytes/schema without networking or writes."""
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(
+        prog="python -m india_trader research-archive",
+        description="Read-only verification of an immutable research snapshot")
+    parser.add_argument("--archive-dir", required=True)
+    parser.add_argument("--snapshot-id", required=True)
+    args = parser.parse_args(argv)
+    try:
+        receipt = ResearchArchive(args.archive_dir).describe(args.snapshot_id)
+        print(json.dumps({"status": "VERIFIED", **receipt}, sort_keys=True,
+                         allow_nan=False))
+        return 0
+    except (ProvenanceError, OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"status": "REJECTED", "hash_verified": False,
+                          "orders_possible": False,
+                          "reason": type(exc).__name__}, sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

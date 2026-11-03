@@ -424,3 +424,40 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(po["ai_calls"],0)
         self.assertIs(sw["orders_possible"],False)
         self.assertIs(po["orders_possible"],False)
+
+    def test_38_read_only_archive_receipt_has_no_raw_bars_or_secrets(self):
+        identity=self.capture()["snapshot_id"]
+        report=self.store.describe(identity)
+        self.assertEqual(report["snapshot_id"],identity)
+        self.assertEqual(report["bars"],330)
+        self.assertTrue(report["hash_verified"])
+        self.assertFalse(report["backtest_ready"])
+        self.assertFalse(report["orders_possible"])
+        self.assertNotIn("source_quality",report)
+        self.assertNotIn("bars_data",report)
+
+    def test_39_archive_cli_receipt_verifies_hash_and_has_nonzero_failure(self):
+        identity=self.capture()["snapshot_id"]
+        from io import StringIO
+        with patch("sys.stdout",new_callable=StringIO) as printer:
+            rc=provenance.main(["--archive-dir",str(self.root),
+                                "--snapshot-id",identity])
+            report=json.loads(printer.getvalue())
+        self.assertEqual(rc,0)
+        self.assertEqual(report["status"],"VERIFIED")
+        self.assertFalse(report["backtest_ready"])
+        with patch("sys.stdout",new_callable=StringIO) as printer:
+            rc=provenance.main(["--archive-dir",str(self.root),
+                                "--snapshot-id","a"*64])
+            bad=json.loads(printer.getvalue())
+        self.assertEqual(rc,2)
+        self.assertEqual(bad["status"],"REJECTED")
+        self.assertFalse(bad["hash_verified"])
+
+    def test_40_primary_cli_routes_archive_without_changing_other_modes(self):
+        from india_trader import __main__ as cli
+        with patch.object(provenance,"main",return_value=0) as runner:
+            rc=cli.main(["research-archive","--archive-dir",str(self.root),
+                         "--snapshot-id","a"*64])
+        self.assertEqual(rc,0)
+        runner.assert_called_once()
