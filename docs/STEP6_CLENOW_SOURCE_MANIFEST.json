@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "step": 6,
+  "upstream_repository": "G1BS/nse-momentum-clenow",
+  "upstream_commit": "c3f9e226abe8ef868f12cb70e1ab737df58d7aac",
+  "license": "MIT",
+  "files": [
+    {
+      "path": "LICENSE",
+      "upstream_blob_sha": "6c2af5a52917669d9424992cba0fe0333f420c9a",
+      "local_path": "vendor/clenow/LICENSE",
+      "modification": "none"
+    },
+    {
+      "path": "README.md",
+      "upstream_blob_sha": "30f2a94ea607a8b1aab76bbd1e755916a1cef4fc",
+      "local_path": "vendor/clenow/README.md",
+      "modification": "none"
+    },
+    {
+      "path": "nse_momentum_clenow.py",
+      "upstream_blob_sha": "2a85eacb1cc3599e5d242f8065969b598b750221",
+      "local_path": "vendor/clenow/nse_momentum_clenow.py",
+      "modification": "none"
+    },
+    {
+      "path": "paper_trade.py",
+      "upstream_blob_sha": "5c9ef410864fe0f0d48bc88980da137f197690fc",
+      "local_path": "vendor/clenow/paper_trade.py",
+      "modification": "single absolute-to-relative import; algorithms unchanged"
+    },
+    {
+      "path": "requirements.txt",
+      "upstream_blob_sha": "894d0b258e2b13184c626449052f64316ae4d080",
+      "local_path": "vendor/clenow/requirements.txt",
+      "modification": "none"
+    }
+  ],
+  "exclusions": [
+    ".gitignore",
+    ".codegraph",
+    ".gitignore",
+    "dashboard.py",
+    "docs/index.html",
+    "paper_state.json",
+    "docs/paper_state.json",
+    "docs/paper_equity_history.csv",
+    "results_check/"
+  ],
+  "safety": {
+    "allowed_imports": [
+      "exp_regression_momentum",
+      "average_true_range",
+      "compute_signals",
+      "generate_actions"
+    ],
+    "forbidden_runtime": [
+      "apply_actions",
+      "save_state",
+      "append_log",
+      "git_push_state",
+      "download_data",
+      "run_backtest"
+    ],
+    "orders_possible": false
+  }
+}
