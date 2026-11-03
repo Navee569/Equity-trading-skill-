@@ -123,7 +123,7 @@ class NSEFormatImportTests(unittest.TestCase):
             (self.bhav / f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip").unlink()
             price = 100 + n * 0.14
             (self.bhav / f"sec_bhavdata_full_{day:%d%m%Y}.csv").write_text(
-                ("SYMBOL,SERIES,DATE1,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,"
+                ("SYMBOL, SERIES, DATE1, OPEN_PRICE, HIGH_PRICE, LOW_PRICE,"
                  "CLOSE_PRICE,TTL_TRD_QNTY\n") +
                 (f"TCS,EQ,{day:%d-%b-%Y},{price:.2f},{price + 2:.2f},"
                  f"{price - 2:.2f},{price:.2f},1000000\n"), encoding="utf-8")
