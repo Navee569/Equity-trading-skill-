@@ -243,5 +243,33 @@ class Step11Preflight(unittest.TestCase):
                          "PAPER_RUNTIME_INTEGRITY_PASSED")
 
 
+    def test_16_nonexistent_or_symlink_root_never_reports_safe(self):
+        missing = self.root / "missing-project"
+        with self.assertRaisesRegex(audit.PreflightError,
+                                    "ROOT_DIRECTORY_UNAVAILABLE"):
+            audit.inspect(missing)
+        with contextlib.redirect_stdout(io.StringIO()) as buffer:
+            code = audit.main(["--root", str(missing)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(buffer.getvalue())["status"], "ATTENTION_REQUIRED")
+        target = self.root / "link-project"
+        try:
+            target.symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            with self.assertRaises(audit.PreflightError):
+                audit.inspect(target)
+
+    def test_17_primary_python_cli_dispatches_existing_preflight(self):
+        from india_trader.__main__ import main
+        with contextlib.redirect_stdout(io.StringIO()) as buffer:
+            self.assertEqual(main(["step11-preflight", "--root", str(self.root)]), 0)
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["status"], "SAFE_NOT_CONFIGURED")
+        self.assertEqual(payload["step10_historical_acceptance"],
+                         "DELEGATED_TO_CODEX_EXCEPTION_NOT_PASSED")
+
+
 if __name__ == "__main__":
     unittest.main()
