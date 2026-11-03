@@ -144,7 +144,9 @@ def inspect(root):
 
     if issues:
         status = "ATTENTION_REQUIRED"
-    elif active == 0 and config is not None and not config["automation_enabled"]:
+    elif active == 0:
+        # No initialized account means this is not an operationally ready system,
+        # even if the global master switch was enabled with both modes disabled.
         status = "SAFE_NOT_CONFIGURED"
     else:
         status = "PAPER_RUNTIME_INTEGRITY_PASSED"
