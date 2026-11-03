@@ -23,7 +23,7 @@ from .overnight_backtest import BacktestError, MAX_SESSIONS, MIN_WARMUP, ReplayT
 from .swing_scan import _universe
 
 _BHAV = re.compile(r"BhavCopy_NSE_CM_0_0_0_(\d{8})_F_0000\.csv\.zip", re.I)
-_FULL = re.compile(r"sec_bhavdata_full_(\\d{8})\\.csv", re.I)
+_FULL = re.compile(r"sec_bhavdata_full_(\d{8})\.csv", re.I)
 _INDEX = re.compile(r"ind_close_all_(\d{8})\.csv", re.I)
 _REQUIRED = {"TradDt", "TckrSymb", "SctySrs", "OpnPric", "HghPric",
              "LwPric", "ClsPric", "TtlTradgVol"}
