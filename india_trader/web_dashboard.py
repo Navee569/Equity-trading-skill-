@@ -218,7 +218,7 @@ def snapshot(root, now=None):
                 "ai_calls": saved.get("ai_calls", 0),
                 "backtest_ready": False,
             }
-            backtest = {"status":"NOT_RUN",
+            backtest = {"status":"NOT_VERIFIED",
                 "acceptance":"NOT_ACCEPTED",
                 "reason":"Run offline walk-forward against a local tape; history not independently certified"}
             backtest_path = root / "trader/state/overnight/backtests" / (strategy + ".json")

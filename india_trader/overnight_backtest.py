@@ -225,12 +225,9 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
         root=Path(directory)
         started=datetime.combine(sessions[first],time(19,0),IST)
         overnight_paper.initialize(root,strategy,capital,now=started)
-        if slippage_bps is not None:
-            ledger=overnight_paper._path(root,strategy)
-            with overnight_paper._state_lock(ledger):
-                state=overnight_paper._load(ledger,strategy)
-                state["overnight_risk_policy"]["slippage_bps_per_side"]=slippage_bps
-                overnight_paper._save(ledger,state)
+        # Step 8 freezes the illustrative fee/risk policy against mutation.
+        # Stress is evaluated as additional AFTER-THE-FACT broker friction,
+        # not by forging an executable changed policy in its ledger.
         for i in range(first,last+1):
             day=sessions[i]
             clock=datetime.combine(day,time(19,0),IST)
@@ -289,6 +286,34 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
         accounting=accounting_report(ledger)
         trades=accounting["trade_history"]
         full_points=len(points)==last-first+1
+        stress_kind="BASELINE_STEP8_EXECUTION_AND_FEES"
+        if slippage_bps is not None:
+            stress_kind="EX_POST_ADDITIONAL_FRICTION_NO_ORDER_RESIZING"
+            from collections import defaultdict
+            additional=defaultdict(float)
+            for event in ledger["events"]:
+                if event.get("kind")=="SIMULATED_FILL":
+                    day=event["at"][:10]
+                    notional=float(event["fill_price_inr"])*event["quantity"]
+                    additional[day]+=notional*slippage_bps/10000.0
+            spent=0.0
+            adjusted=[]
+            for p in points:
+                spent+=additional[p["session"]]
+                adjusted.append({**p,"equity_inr":_money(p["equity_inr"]-spent)})
+            points=adjusted
+            shadow=[]
+            for trade in trades:
+                extra=trade["quantity"]*(
+                    trade["entry_price_inr"]+trade["exit_price_inr"])*slippage_bps/10000
+                shadow.append({**trade,"net_pnl_inr":_money(
+                    trade["net_pnl_inr"]-extra)})
+            trades=shadow
+            accounting={**accounting,
+                "daily":[{**d,
+                    "total_modeled_charges_inr":_money(
+                        d["total_modeled_charges_inr"]+additional[d["date"]])}
+                    for d in accounting["daily"]]}
         metrics=_metrics(points,capital,trades,accounting)
         return {"status":"REPLAY_COMPLETE" if full_points else "REPLAY_BLOCKED",
                 "strategy":strategy,"capital_inr":_money(capital),
@@ -299,6 +324,7 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                 "expected_sessions":last-first+1,
                 "fill_model":"NEXT_COMPLETED_SESSION_CLOSE_RETROSPECTIVE",
                 "price_source":"OFFLINE_UNVERIFIED_TAPE_NOT_LIVE_NSE",
+                "friction_model":stress_kind,
                 "orders_possible":False,"paper_only":True}
 
 

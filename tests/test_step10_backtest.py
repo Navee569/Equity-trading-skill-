@@ -97,7 +97,10 @@ class TapeValidationTests(unittest.TestCase):
         tape=b.ReplayTape(q)
         with self.assertRaisesRegex(ValueError,"NO_MEMBERSHIP_KNOWN_AT_DECISION"):
             tape.members_at(tape.sessions[270])
-        self.assertEqual(tape.members_at(tape.sessions[-1]),["TEST.NS"])
+        # Captured at 19:00 cannot be used in the same day's 18:00 decision.
+        with self.assertRaisesRegex(ValueError,"NO_MEMBERSHIP_KNOWN_AT_DECISION"):
+            tape.members_at(tape.sessions[-1])
+        self.assertEqual(tape.members_at(tape.sessions[-1]+timedelta(days=1)),["TEST.NS"])
     def test_07_static_membership_labeled_biased_and_not_certified(self):
         tape=b.ReplayTape(self.payload)
         self.assertEqual(tape.members_at(tape.sessions[260]),["TEST.NS"])
