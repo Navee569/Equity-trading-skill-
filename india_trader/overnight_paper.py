@@ -295,7 +295,8 @@ def stage(root, strategy, report, *, now=None):
     with _state_lock(path):
         state = _load(path, strategy)
         session, source_created, actions = _report_actions(report, strategy, state, clock)
-        if not actions:
+        review_only = strategy == "positional" and not actions
+        if not actions and not review_only:
             return {"status": "NO_ACTIONS", "strategy": strategy, "orders_possible": False}
         canonical = json.dumps(
             {"v": 1, "strategy": strategy, "session": session.isoformat(),
@@ -311,13 +312,24 @@ def stage(root, strategy, report, *, now=None):
         if len(state["overnight_batches"]) >= MAX_BATCHES:
             raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
         batch = {
-            "id": identifier, "status": "STAGED", "source_date": session.isoformat(),
+            "id": identifier, "status": "REVIEWED" if review_only else "STAGED",
+            "source_date": session.isoformat(),
             "source_generated_at": source_created.isoformat(),
             "staged_at": clock.isoformat(), "actions": actions,
-            "settlement_session": None, "settled_at": None,
+            "settlement_session": None,
+            "settled_at": clock.isoformat() if review_only else None,
         }
         state["overnight_batches"].append(batch)
+        if review_only:
+            # A valid source review with no orders is still a completed
+            # weekly Clenow review. Do not freeze its alternating resize
+            # cadence just because no position changes occurred.
+            state["weekly_reviews"] += 1
         _save(path, state)
+        if review_only:
+            return {"status": "REVIEWED_NO_ACTIONS", "strategy": strategy,
+                    "batch_id": identifier, "orders_possible": False,
+                    "weekly_reviews": state["weekly_reviews"]}
         return {"status": "STAGED", "strategy": strategy, "batch_id": identifier,
                 "actions": len(actions), "earliest_fill": "NEXT_COMPLETED_NSE_SESSION_CLOSE",
                 "orders_possible": False}

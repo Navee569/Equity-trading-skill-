@@ -651,3 +651,31 @@ class OvernightPaperTests(unittest.TestCase):
             swing_scan.screen_swing([NAME],manager=ScreenManager(),
                                     history_fetcher=swing_source(),
                                     now=SIGNAL_TIME,held_tickers=["TEST.BO"])
+
+    def test_56_no_action_positional_review_still_advances_weekly_counter(self):
+        self._init("positional")
+        report=copy.deepcopy(self.preport)
+        report["status"]="RISK_OFF"
+        report["regime"]["state"]="RISK-OFF"
+        report["proposals"]=[{"action":"NOTE","reason":"no entries in regime off"}]
+        review=self._stage("positional",report)
+        self.assertEqual(review["status"],"REVIEWED_NO_ACTIONS")
+        self.assertEqual(review["weekly_reviews"],1)
+        self.assertEqual(ov.snapshot(self.root,"positional")["week_count"],1)
+        self.assertEqual(self._state("positional")["positions"],[])
+        self.assertEqual(ov.settle(self.root,"positional",
+            manager=NextDayFeed(),now=SETTLE_TIME)["status"],"NO_STAGED_BATCH")
+        self.assertEqual(paper_accounting.reconcile(self._state("positional"))["status"],"BALANCED")
+
+    def test_57_replay_of_no_action_review_does_not_double_increment(self):
+        self._init("positional")
+        report=copy.deepcopy(self.preport)
+        report["status"]="RISK_OFF"
+        report["regime"]["state"]="RISK-OFF"
+        report["proposals"]=[{"action":"NOTE","reason":"risk off"}]
+        first=self._stage("positional",report)
+        before=self._state("positional")
+        replay=self._stage("positional",report)
+        self.assertEqual(replay["status"],"ALREADY_REVIEWED")
+        self.assertEqual(replay["batch_id"],first["batch_id"])
+        self.assertEqual(self._state("positional"),before)
