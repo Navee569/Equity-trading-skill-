@@ -330,13 +330,18 @@ class ResearchArchive:
         return info
 
     def require_backtest_ready(self, *identifiers):
+        """No v1 snapshot can certify point-in-time prices or membership.
+
+        A hash is self-checking, not a trusted signature. Even a perfectly
+        hashed, caller-created JSON with backtest_ready=true must fail.
+        A later validated corporate-action/member source can add an audited
+        approval mechanism; never trust arbitrary stored boolean flags.
+        """
         if not identifiers:
             raise ProvenanceError("NO_BACKTEST_INPUT_SNAPSHOTS")
         for identifier in identifiers:
-            record = self.read(identifier)
-            if record.get("backtest_ready") is not True:
-                raise ProvenanceError("POINT_IN_TIME_BACKTEST_NOT_VERIFIED")
-        return True
+            self.read(identifier)
+        raise ProvenanceError("POINT_IN_TIME_BACKTEST_NOT_VERIFIED")
 
 
 def main(argv=None):
