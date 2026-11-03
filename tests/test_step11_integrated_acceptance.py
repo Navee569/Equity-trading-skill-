@@ -207,11 +207,38 @@ class Step11Preflight(unittest.TestCase):
         self.assertFalse(paper.snapshot(self.root, "positional")["positions"])
         positional_entry = float(next(x for x in positional["proposals"]
                                       if x["action"] == "BUY")["reference_close"])
+        original_swing = a.read_bytes()
         second = paper.settle(self.root, "positional",
                              manager=NextDayFeed({NAME:positional_entry}), now=SETTLE_TIME)
         self.assertEqual(second["status"], "SETTLED")
         self.assertTrue(paper.snapshot(self.root, "positional")["positions"])
-        self.assertEqual(a.read_bytes(), a.read_bytes())
+        self.assertEqual(a.read_bytes(), original_swing)
+        self.assertEqual(audit.inspect(self.root)["status"],
+                         "PAPER_RUNTIME_INTEGRITY_PASSED")
+
+
+    def test_15_protective_exit_never_uses_AI_or_mutates_other_strategy(self):
+        self.account("swing", 500000)
+        positional = self.account("positional", 350000)
+        swing = swing_report()
+        paper.stage(self.root, "swing", swing, now=SIGNAL_TIME)
+        price = float(swing["signals"][0]["entry"])
+        filled = paper.settle(self.root, "swing",
+                             manager=NextDayFeed({NAME:price}), now=SETTLE_TIME)
+        self.assertEqual(filled["status"], "SETTLED")
+        before = positional.read_bytes()
+        with patch("india_trader.overnight_ai.veto_buys",
+                   side_effect=AssertionError("AI must never gate a protective sell")):
+            triggered = paper.monitor_eod(
+                self.root, "swing",
+                manager=NextDayFeed({NAME:price * .65}, day=SECOND_TIME.date()),
+                now=SECOND_TIME)
+        self.assertEqual(triggered["status"], "STOP_EXITS_STAGED")
+        self.assertEqual(positional.read_bytes(), before)
+        self.assertTrue(paper.snapshot(self.root, "swing")["positions"])
+        swing_state = paper._load(paper._path(self.root, "swing"), "swing")
+        self.assertEqual(swing_state["overnight_batches"][-1]["status"], "STAGED")
+        self.assertEqual(swing_state["overnight_batches"][-1]["actions"][0]["side"], "SELL")
         self.assertEqual(audit.inspect(self.root)["status"],
                          "PAPER_RUNTIME_INTEGRITY_PASSED")
 
