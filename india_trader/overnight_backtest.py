@@ -174,15 +174,25 @@ class OfflineFeed:
     def __init__(self,tape):
         self.tape=tape
         self.calls=[]
-    def fetch_daily(self,ticker,end_day=None):
-        if not isinstance(end_day,date) or isinstance(end_day,datetime):
+        self.current_session=None
+    def set_session(self,day):
+        if day not in self.tape.session_index:
+            raise BacktestError("UNRECOGNIZED_REPLAY_SESSION")
+        self.current_session=day
+    def _check_cutoff(self,day):
+        if not isinstance(day,date) or isinstance(day,datetime):
             raise BacktestError("REPLAY_REQUIRES_COMPLETED_SESSION")
+        if self.current_session is not None and day>self.current_session:
+            raise BacktestError("LOOKAHEAD_DAILY_SOURCE_REQUEST")
+    def fetch_daily(self,ticker,end_day=None):
+        self._check_cutoff(end_day)
         rows=self.tape.bars(ticker,end_day)[-70:]
         self.calls.append((ticker,end_day.isoformat()))
         # NSE is an *adapter interface enum*, NOT a claim of live NSE source.
         return {"provider":"NSE","source":"OFFLINE_UNVERIFIED_TAPE_NOT_NSE_FEED",
                 "bars":rows,"orders_possible":False,"entry_ready":False}
     def history(self,ticker,day):
+        self._check_cutoff(day)
         return self.tape.bars(ticker,day)
 
 
@@ -231,6 +241,7 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
         for i in range(first,last+1):
             day=sessions[i]
             clock=datetime.combine(day,time(19,0),IST)
+            feed.set_session(day)
             try:
                 members=tape.members_at(day)
                 if not members:
