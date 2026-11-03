@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "upstream_repository": "kumrohit/momentum_swing_india",
+  "upstream_commit": "7e3443bc00fb8f0639406dcfcf4e4e39a08968bb",
+  "license": "MIT",
+  "preserved_files": [
+    {
+      "path": "backend/app.py",
+      "sha": "713d14216ca329ee16329a66491fa272d5fa882c"
+    },
+    {
+      "path": "backend/data_fetcher.py",
+      "sha": "38ff1816930bc7482caa0c5329316d0005d08031"
+    },
+    {
+      "path": "backend/position_sizing.py",
+      "sha": "4c79bfca9bbd27bcc3c97e7b2f3467c77516d934"
+    },
+    {
+      "path": "backend/strategy.py",
+      "sha": "2de610141ba044fa969bfdd963babdf66f5b2a20"
+    },
+    {
+      "path": "backend/universe.py",
+      "sha": "2a7968df0b48f1e13fac09b306340ad1d6f96a18"
+    },
+    {
+      "path": "docs/research_notes.md",
+      "sha": "714b8661a55843e2d662a0ccf401fcf4455336d6"
+    },
+    {
+      "path": "docs/strategy.md",
+      "sha": "99d39d632096a14760bb49afc0053edabad09470"
+    },
+    {
+      "path": "LICENSE",
+      "sha": "756830b17f7ddfbc55affbf883b6c3f621eb66ad"
+    },
+    {
+      "path": "README.md",
+      "sha": "01321f9023e6add0fb3d3af5762015739045a0dd"
+    },
+    {
+      "path": "requirements.txt",
+      "sha": "6c56f7eff582277ef00d5dd4c832efd861affa70"
+    },
+    {
+      "path": "scripts/update_universe.py",
+      "sha": "b193e960e00e8a866ff04f0e91ec362b193c3223"
+    }
+  ],
+  "excluded_upstream_paths": [
+    ".gitignore",
+    "frontend/index.html"
+  ],
+  "production_service_registered": false,
+  "orders_possible": false
+}
