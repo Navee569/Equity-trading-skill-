@@ -239,6 +239,60 @@ class Step5DailySwingTests(unittest.TestCase):
             self.assertEqual(command.main(["swing-scan","--symbols",SYMBOL]),0)
         run.assert_called_once_with(["--symbols",SYMBOL])
 
+    def test_21_yahoo_parser_error_is_fail_closed_at_symbol_boundary(self):
+        from india_trader.market_scanner import ScanError
+        def broken(ticker, cutoff):
+            if ticker == swing_scan.BENCHMARK:
+                return _index()
+            raise ScanError("Yahoo rate limited")
+        doc = swing_scan.screen_swing([SYMBOL], manager=FakeManager(),
+                                      history_fetcher=broken, now=NOW)
+        self.assertEqual(doc["status"], "NO_ELIGIBLE_HISTORY")
+        self.assertEqual(doc["skipped"][0]["reason"], "HISTORICAL_BACKFILL_UNAVAILABLE")
+        self.assertIs(doc["orders_possible"], False)
+
+    def test_22_yahoo_parser_error_blocks_nifty_gate(self):
+        from india_trader.market_scanner import ScanError
+        manager = FakeManager()
+        def broken(ticker, cutoff):
+            raise ScanError("No benchmark chart")
+        doc = swing_scan.screen_swing([SYMBOL], manager=manager,
+                                      history_fetcher=broken, now=NOW)
+        self.assertEqual(doc["status"], "BLOCKED")
+        self.assertEqual(doc["reason"], "BENCHMARK_UNAVAILABLE_OR_INVALID")
+        self.assertEqual(manager.calls, [])
+
+    def test_23_long_gap_in_daily_history_is_rejected(self):
+        bars = _rows()
+        bars = bars[:160] + bars[180:]
+        with self.assertRaisesRegex(swing_scan.SwingDataError,
+                                    "UNREASONABLE_DAILY_HISTORY_GAP"):
+            swing_scan._validated_rows(bars, LATEST)
+
+    def test_24_nonfinite_source_indicators_are_json_null_not_nan(self):
+        doc = swing_scan.screen_swing([SYMBOL], manager=FakeManager(),
+                                      history_fetcher=fetch_source(), now=NOW)
+        self.assertEqual(len(doc["signals"]), 1)
+        self.assertIsNone(doc["signals"][0]["rsi"])
+        self.assertIn("rsi", doc["signals"][0]["nonfinite_source_fields"])
+        self.assertNotIn("NaN", json.dumps(doc, allow_nan=False))
+
+    def test_25_upstream_eval_error_does_not_generate_order(self):
+        with patch.object(swing_scan.upstream, "evaluate", side_effect=RuntimeError("strategy")):
+            doc = swing_scan.screen_swing([SYMBOL], manager=FakeManager(),
+                                          history_fetcher=fetch_source(), now=NOW)
+        self.assertEqual(doc["signals"], [])
+        self.assertEqual(doc["skipped"][0]["reason"], "SOURCE_EVALUATION_FAILED")
+        self.assertIs(doc["orders_possible"], False)
+
+    def test_26_upstream_sizing_error_does_not_generate_order(self):
+        with patch.object(swing_scan, "size_position", side_effect=RuntimeError("sizing")):
+            doc = swing_scan.screen_swing([SYMBOL], manager=FakeManager(),
+                                          history_fetcher=fetch_source(), now=NOW)
+        self.assertEqual(doc["signals"], [])
+        self.assertEqual(doc["skipped"][0]["reason"], "SOURCE_SIZING_FAILED")
+        self.assertIs(doc["orders_possible"], False)
+
 
 if __name__=="__main__":
     unittest.main()

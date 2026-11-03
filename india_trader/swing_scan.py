@@ -94,6 +94,8 @@ def _validated_rows(rows, cutoff: date, *, max_age=LATEST_MAX_AGE_DAYS) -> pd.Da
             raise SwingDataError("INVALID_DAILY_DATE") from exc
         if last_day is not None and day <= last_day:
             raise SwingDataError("DUPLICATE_OR_NONCHRONOLOGICAL_DATE")
+        if last_day is not None and (day - last_day).days > 11:
+            raise SwingDataError("UNREASONABLE_DAILY_HISTORY_GAP")
         last_day = day
         if day > cutoff:
             raise SwingDataError("UNFINISHED_OR_FUTURE_DAILY_BAR")
@@ -159,7 +161,9 @@ def _history_for(ticker: str, cutoff: date, manager,
         primary_error = type(exc).__name__
     try:
         historical = _validated_rows(fetch_history(ticker, cutoff), cutoff)
-    except (DataError, ValueError, TypeError, KeyError, OSError) as exc:
+    except Exception as exc:
+        # Existing market_scanner.ScanError is not a DataError subclass.
+        # Provider/parser exceptions must never escape the research boundary.
         raise SwingDataError("HISTORICAL_BACKFILL_UNAVAILABLE") from exc
     if recent is not None:
         common = recent.index.intersection(historical.index)
@@ -242,8 +246,8 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
             raise SwingDataError("INVALID_NIFTY_REGIME")
         result["as_of"] = benchmark_day.isoformat()
         result["regime"] = regime
-    except (DataError, ValueError, TypeError, KeyError, OSError, OverflowError,
-            IndexError, ZeroDivisionError) as exc:
+    except Exception as exc:
+        # Even third-party parser failures block the full screen safely.
         result["reason"] = "BENCHMARK_UNAVAILABLE_OR_INVALID"
         result["benchmark_error_category"] = type(exc).__name__
         return result
@@ -271,7 +275,11 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     top = candidates[:max(10, int(len(candidates) * upstream.PARAMS["mom_top_pct"]))]
     for rank, (ticker, score, frame) in enumerate(top, start=1):
         row = {"ticker": ticker, "momentum_rank": rank, "momentum_score": round(score, 6)}
-        signal = upstream.evaluate(ticker, frame, score)
+        try:
+            signal = upstream.evaluate(ticker, frame, score)
+        except Exception:
+            result["skipped"].append({"ticker": ticker, "reason": "SOURCE_EVALUATION_FAILED"})
+            continue
         if signal is None:
             result["watchlist"].append(row)
             continue
@@ -283,8 +291,12 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
             result["watchlist"].append({**row, "blocked_by_limit": True})
             continue
         effective_risk_pct = risk_pct / 100.0 * (0.5 if regime["state"] == "CAUTION" else 1.0)
-        sized = size_position(signal.entry, signal.stop, signal.t1, signal.t2,
-                              SizingConfig(capital=float(capital), risk_pct=effective_risk_pct))
+        try:
+            sized = size_position(signal.entry, signal.stop, signal.t1, signal.t2,
+                                  SizingConfig(capital=float(capital), risk_pct=effective_risk_pct))
+        except Exception:
+            result["skipped"].append({"ticker": ticker, "reason": "SOURCE_SIZING_FAILED"})
+            continue
         if sized["qty"] <= 0:
             result["watchlist"].append({**row, "blocked_by_zero_quantity": True})
             continue
