@@ -1,0 +1,139 @@
+"""Bounded local handoff for read-only broker stream quotes.
+
+The cache is advisory market data, never a candle or an order. A disconnected
+stream clears its quotes; readers ignore stale, malformed and mismatched data.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import math
+import os
+import time
+from pathlib import Path
+from threading import Lock
+
+from .core import IST
+
+
+DEFAULT_STREAM_CACHE = Path("trader/state/market-stream-quotes.json")
+MAX_BYTES = 100_000
+
+
+def _time(value):
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("timezone required")
+    return parsed.astimezone(IST)
+
+
+def read_snapshot(path):
+    path = Path(path)
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_BYTES:
+            return None
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(doc, dict) or doc.get("version") != 1 or
+                doc.get("orders_possible") is not False or
+                doc.get("provider") not in ("UPSTOX", "FYERS", None) or
+                doc.get("status") not in ("CONNECTED", "CONNECTING", "DISCONNECTED",
+                                          "UNAVAILABLE", "NO_CANDIDATES", "MARKET_CLOSED") or
+                not isinstance(doc.get("symbols"), list) or len(doc["symbols"]) > 100 or
+                not isinstance(doc.get("quotes"), dict) or len(doc["quotes"]) > 100 or
+                not isinstance(doc.get("updated_at"), str)):
+            return None
+        _time(doc["updated_at"])
+        return doc
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+        return None
+
+
+def fresh_quote(path, ticker, now, max_age_seconds=30):
+    doc = read_snapshot(path)
+    if not doc or doc["status"] != "CONNECTED" or ticker not in doc["symbols"]:
+        return None
+    row = doc["quotes"].get(ticker)
+    if not isinstance(row, dict) or row.get("ticker") != ticker or \
+            row.get("provider") != doc["provider"] or row.get("orders_possible") is not False:
+        return None
+    try:
+        if not 0 <= (now - _time(doc["updated_at"])).total_seconds() <= max_age_seconds:
+            return None
+        if not 0 <= (now - _time(row["received_at"])).total_seconds() <= max_age_seconds:
+            return None
+        if not 0 <= (now - _time(row["time"])).total_seconds() <= max_age_seconds:
+            return None
+        price, bid, ask = (float(row[key]) for key in ("price", "bid", "ask"))
+        if not all(math.isfinite(x) and x > 0 for x in (price, bid, ask)) or \
+                ask < bid or abs(price / ((ask + bid) / 2) - 1) > 0.02:
+            return None
+        return {"ticker": ticker, "provider": row["provider"], "source":
+                row["provider"] + " read-only WebSocket", "price": price,
+                "bid": bid, "ask": ask, "time": _time(row["time"]).isoformat(),
+                "currency": "INR", "stream_received_at": row["received_at"],
+                "orders_possible": False}
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+class StreamQuoteCache:
+    def __init__(self, path=DEFAULT_STREAM_CACHE, now=None):
+        self.path = Path(path)
+        self.now = now or (lambda: datetime.now(IST))
+        self.lock = Lock()
+        self._last_quote_write = 0.0
+        self.doc = {"version": 1, "provider": None, "status": "NO_CANDIDATES",
+                    "symbols": [], "quotes": {}, "updated_at": self.now().isoformat(),
+                    "orders_possible": False}
+
+    def _write(self):
+        self.doc["updated_at"] = self.now().isoformat()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name(self.path.name + ".tmp")
+        try:
+            temporary.write_text(json.dumps(self.doc, sort_keys=True, allow_nan=False) + "\n",
+                                 encoding="utf-8")
+            os.replace(temporary, self.path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def reset(self, symbols=(), status="NO_CANDIDATES"):
+        with self.lock:
+            self.doc.update(provider=None, status=status, symbols=list(symbols), quotes={})
+            self._write()
+
+    def on_status(self, event):
+        with self.lock:
+            provider = event.get("provider")
+            status = event.get("status")
+            if provider in ("UPSTOX", "FYERS") and status in ("CONNECTING", "CONNECTED"):
+                if provider != self.doc["provider"]:
+                    self.doc["quotes"] = {}
+                self.doc["provider"] = provider
+                self.doc["status"] = status
+            elif status in ("DISCONNECTED", "INVALID_DATA", "UNAVAILABLE") and \
+                    provider == self.doc["provider"]:
+                self.doc["quotes"] = {}
+                self.doc["status"] = "DISCONNECTED"
+            elif provider == "ALL":
+                self.doc["quotes"] = {}
+                self.doc["status"] = "UNAVAILABLE"
+                self.doc["provider"] = None
+            self._write()
+
+    def on_quote(self, quote):
+        with self.lock:
+            if (quote.get("ticker") not in self.doc["symbols"] or
+                    quote.get("provider") != self.doc["provider"] or
+                    self.doc["status"] != "CONNECTED"):
+                return
+            row = {key: quote.get(key) for key in ("ticker", "provider", "price",
+                                                   "bid", "ask", "time")}
+            row["received_at"] = self.now().isoformat()
+            row["orders_possible"] = False
+            first = quote["ticker"] not in self.doc["quotes"]
+            self.doc["quotes"][quote["ticker"]] = row
+            clock = time.monotonic()
+            if first or clock - self._last_quote_write >= 0.5:
+                self._write()
+                self._last_quote_write = clock

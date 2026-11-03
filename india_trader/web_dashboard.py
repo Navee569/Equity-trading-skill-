@@ -1,0 +1,234 @@
+"""Read-only, sanitized dashboard projection of the local paper components."""
+from __future__ import annotations
+
+from datetime import datetime, time
+import os
+from pathlib import Path
+
+from .core import IST
+from .market_engine import _read_state as read_market_state
+from .market_scanner import trading_day
+from .paper_accounting import report as paper_report
+from .paper_lifecycle import _state as read_paper_state, load_config as load_paper_config
+from .entry_control import control_path, read_control
+from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
+from .market_data_manager import provider_token_status
+from .web_settings import load_settings
+
+
+def _clock(value):
+    try:
+        at = datetime.fromisoformat(value)
+        return at.astimezone(IST) if at.tzinfo else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _age(value, now):
+    at = _clock(value)
+    return round((now - at).total_seconds()) if at else None
+
+
+def _json_state(path, limit=5_000_000):
+    import json
+    path = Path(path)
+    if not path.is_file():
+        return None
+    if path.stat().st_size > limit:
+        raise ValueError("state file too large")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("orders_possible") is not False:
+        raise ValueError("state is not paper-only")
+    return doc
+
+
+def snapshot(root, now=None):
+    root = Path(root)
+    from .paper_portfolios import recover_transition
+    recover_transition(root)
+    now = datetime.now(IST) if now is None else now.astimezone(IST)
+    day = now.date().isoformat()
+    open_day, calendar_reason = trading_day(now.date())
+    market_open = open_day and time(9, 15) <= now.time() < time(15, 15)
+    market_status = "OPEN" if market_open else "CLOSED"
+    errors = []
+    try:
+        engine = read_market_state(root / "trader/state/market-engine.json")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        engine = {}
+        errors.append("scanner state: " + type(exc).__name__)
+    try:
+        committee = _json_state(root / "trader/state/ai-committee.json") or {}
+        if committee.get("day") != day:
+            committee = {}
+    except (OSError, ValueError, TypeError) as exc:
+        committee = {}
+        errors.append("AI state: " + type(exc).__name__)
+    try:
+        ledger_started = (root / "trader/state/paper-lifecycle.json").is_file()
+        config = load_paper_config(root / "trader/settings/paper_lifecycle.json"
+                                   if (root / "trader/settings/paper_lifecycle.json").is_file()
+                                   else root / "examples/paper_lifecycle_config.json")
+        paper = read_paper_state(root / "trader/state/paper-lifecycle.json", config)
+        account = paper_report(paper, now=now,
+                               max_mark_age_seconds=config["max_quote_age_seconds"])
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        paper, account, ledger_started = {}, None, False
+        errors.append("paper account: " + type(exc).__name__)
+    settings = {}
+    for kind in ("ai", "paper", "market", "notifications"):
+        try:
+            settings[kind] = load_settings(root, kind)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            settings[kind] = None
+            errors.append(kind + " settings: " + type(exc).__name__)
+    candidates = engine.get("candidates") or {}
+    if not isinstance(candidates, dict):
+        candidates = {}
+    candidate_rows = []
+    for ticker, row in candidates.items():
+        if not isinstance(row, dict):
+            continue
+        candidate_rows.append({"ticker": ticker, "status": row.get("status"),
+                               "setup": row.get("setup"), "metrics": row.get("metrics"),
+                               "checks": row.get("checks") or [],
+                               "feed_details": row.get("feed_details") or [],
+                               "last_verified_at": row.get("last_verified_at"),
+                               "five_minute_status": row.get("five_minute_status"),
+                               "five_minute_reason": row.get("five_minute_reason"),
+                               "breakout_level": row.get("breakout_level"),
+                               "five_minute_last_close": row.get("five_minute_last_close"),
+                               "distance_pct": row.get("distance_pct"),
+                               "trigger_at": row.get("trigger_at"),
+                               "five_minute_provider": row.get("five_minute_provider"),
+                               "one_minute_provider": row.get("one_minute_provider"),
+                               "quote_provider": row.get("quote_provider")})
+    candidate_rows.sort(key=lambda row: row.get("last_verified_at") or "", reverse=True)
+    debate_enabled = (settings.get("paper") or {}).get("ai_debate_enabled", True)
+    decisions = [row for row in committee.get("decisions", []) if isinstance(row, dict)] if debate_enabled else []
+    decisions.sort(key=lambda row: row.get("decided_at") or "", reverse=True)
+    signals = [row for row in engine.get("signals", []) if isinstance(row, dict)]
+    signals.sort(key=lambda row: row.get("recorded_at") or "", reverse=True)
+    live_provider = next((row for row in candidate_rows
+                          if row.get("quote_provider") in ("UPSTOX", "FYERS") and
+                          _age(row.get("last_verified_at"), now) is not None and
+                          0 <= _age(row.get("last_verified_at"), now) <= 120), None)
+    paper_positions = []
+    marks = paper.get("last_marks") or {}
+    for position in paper.get("positions", []):
+        if not isinstance(position, dict):
+            continue
+        mark = marks.get(position.get("ticker")) or {}
+        age = _age(mark.get("at"), now)
+        max_mark_age = config["max_quote_age_seconds"] if account else 30
+        paper_positions.append({**position, "mark_price_inr": mark.get("price_inr")
+                                if age is not None and 0 <= age <= max_mark_age else None,
+                                "mark_at": mark.get("at"),
+                                "mark_fresh": age is not None and 0 <= age <= max_mark_age})
+    today = next((row for row in (account or {}).get("daily", [])
+                  if row["date"] == day), None)
+    last_paper = paper.get("last_cycle") or {}
+    equity_age = _age(last_paper.get("at"), now)
+    portfolio_value = (None if not ledger_started else
+                       paper.get("cash_inr") if not paper_positions else
+                       last_paper.get("marked_equity_inr") if equity_age is not None and
+                       0 <= equity_age <= (config["max_quote_age_seconds"] if account else 30) and
+                       last_paper.get("valuation_status") == "FRESH_BROKER_MARK"
+                       else None)
+    engine_last = engine.get("last_cycle") or {}
+    ai_last = committee.get("last_run") or {}
+    scanner_age = _age(engine_last.get("at"), now)
+    ai_age = _age(ai_last.get("at"), now)
+    paper_age = _age(last_paper.get("at"), now)
+    def health(age, has_state):
+        if not has_state:
+            return "NOT_STARTED"
+        if market_open and (age is None or age < 0 or age > 120):
+            return "STALE"
+        return "RUNNING" if market_open else "IDLE_MARKET_CLOSED"
+    stream = read_stream_snapshot(root / "trader/state/market-stream-quotes.json")
+    stream_age = _age(stream.get("updated_at"), now) if stream else None
+    stream_status = (stream.get("status") if stream_age is not None and
+                     0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
+    stream_quotes = (sum(fresh_stream_quote(root / "trader/state/market-stream-quotes.json",
+                                             ticker, now) is not None
+                         for ticker in stream["quotes"])
+                     if stream_status == "CONNECTED" else 0)
+    credentials = provider_token_status(root, now=now, compose_dir="/run/secrets")
+    from .ai_credentials import status as ai_key_status
+    from .paper_portfolios import list_portfolios
+    try:
+        portfolio_list = list_portfolios(root)
+    except (OSError, ValueError, TypeError):
+        portfolio_list = {"active": None, "archived": []}
+    coordination = "NOT_STARTED"
+    if os.environ.get("DAY_TRADER_DATABASE_URL") or (root / "trader/state/operations.sqlite3").is_file():
+        try:
+            from .orchestrator import health as orchestration_health
+            orchestration_health(root, now)
+            coordination = "RUNNING"
+        except (OSError, ValueError):
+            coordination = "STALE"
+    return {"as_of": now.isoformat(), "paper_only": True,
+            "market": {"status": market_status, "reason": calendar_reason if not open_day else None,
+                       "timezone": "Asia/Kolkata", "session": "09:15–15:15 IST"},
+            "summary": {"portfolio_value_inr": portfolio_value,
+                        "ledger_started": ledger_started,
+                        "portfolio_id": (portfolio_list.get("active") or {}).get("id"),
+                        "starting_capital_inr": paper.get("initial_capital_inr", config.get("initial_capital_inr") if 'config' in locals() else None),
+                        "cash_inr": paper.get("cash_inr"),
+                        "reserved_cash_inr": ((account or {}).get("balance") or {}).get("reserved_inr"),
+                        "available_cash_inr": ((account or {}).get("balance") or {}).get("available_cash_inr"),
+                        "invested_inr": sum(float(p.get("cost_basis_inr", 0)) for p in paper_positions),
+                        "today_realized_pnl_inr": today["realized_net_pnl_inr"] if today else 0.0,
+                        "total_realized_pnl_inr": paper.get("realized_pnl_inr", 0.0),
+                        "unrealized_pnl_inr": (account or {}).get("unrealized_pnl_inr"),
+                        "unrealized_status": (account or {}).get("valuation_status", "UNAVAILABLE"),
+                        "open_positions": len(paper_positions)},
+            "scanner": {"status": engine_last.get("status", "NOT_STARTED"),
+                        "updated_at": engine_last.get("at"),
+                        "coverage": engine_last.get("coverage") or {},
+                        "premarket": engine.get("premarket") or
+                        {"status": "NOT_RUN", "watchlist": []},
+                        "candidates": candidate_rows[:50], "signals": signals[:30]},
+            "committee": {"status": ai_last.get("status", "NOT_STARTED") if debate_enabled else "DISABLED",
+                          "updated_at": ai_last.get("at"),
+                          "analyst_count": sum(bool(x.get("enabled")) for x in
+                                               (settings.get("ai") or {}).get("analysts", [])),
+                          "agents": (settings.get("ai") or {}).get("analysts", []) +
+                                    ([(settings["ai"]["judge"])] if settings.get("ai") else []),
+                          "decisions": decisions[:30],
+                          "last_reason": ai_last.get("reason"),
+                          "usage": committee.get("usage") or {}},
+            "ai_providers": ai_key_status(root),
+            "paper_portfolios": portfolio_list,
+            "trading": {"positions": paper_positions,
+                        "orders": (paper.get("orders") or [])[-30:],
+                        "trades": (paper.get("trades") or [])[-30:],
+                        "daily": (account or {}).get("daily", [])[-14:],
+                        "balance": (account or {}).get("balance"),
+                        "last_cycle": last_paper},
+            "providers": {"active": live_provider.get("quote_provider") if live_provider else None,
+                          "stream_status": stream_status,
+                          "stream_provider": stream.get("provider") if stream else None,
+                          "stream_quotes": stream_quotes,
+                          "upstox_configured": credentials["upstox"]["configured"],
+                          "upstox_source": credentials["upstox"]["source"],
+                          "upstox_status": credentials["upstox"]["status"],
+                          "upstox_expiry_at": credentials["upstox"]["expiry_at"],
+                          "upstox_auth_status": credentials["upstox"]["auth_status"],
+                          "fyers_configured": credentials["fyers"]["configured"],
+                          "fyers_source": credentials["fyers"]["source"],
+                          "fyers_status": credentials["fyers"]["status"],
+                          "fyers_expiry_at": credentials["fyers"]["expiry_at"],
+                          "fyers_auth_status": credentials["fyers"]["auth_status"],
+                          "entry_data_available": any(credentials[name]["eligible_for_probe"]
+                                                      for name in ("upstox", "fyers")),
+                          "yahoo_research_available": True},
+            "settings": settings,
+            "entry_control": read_control(control_path(root / "trader/state/paper-lifecycle.json")),
+            "health": {"scanner": health(scanner_age, bool(engine_last)),
+                       "committee": health(ai_age, bool(ai_last)) if debate_enabled else "DISABLED",
+                       "paper": health(paper_age, bool(last_paper)),
+                       "orchestrator": coordination,
+                       "errors": errors}}

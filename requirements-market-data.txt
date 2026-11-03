@@ -1,0 +1,4 @@
+# Official SDKs for read-only quote WebSockets (included in Docker; optional on Windows).
+# REST candle/quote/status adapters and offline tests use Python stdlib.
+upstox-python-sdk
+fyers-apiv3
