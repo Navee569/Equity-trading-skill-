@@ -1,0 +1,305 @@
+"""Deterministic offline checks for the Stage 3 paper-market controller."""
+from datetime import datetime, timedelta
+import tempfile
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from india_trader.core import IST
+from india_trader import entry_timer
+from india_trader.market_data_manager import FeedUnavailable
+from india_trader.market_engine import ContinuousMarketEngine, EngineError, _metrics
+
+
+NOW = datetime(2026, 10, 28, 9, 41, tzinfo=IST)
+
+
+def _bars(interval):
+    start = NOW.replace(hour=9, minute=15, second=0, microsecond=0)
+    count = 25 if interval == 1 else 5
+    result = []
+    for i in range(count):
+        at = start + timedelta(minutes=i * interval)
+        px = 100 + (3 if i == count - 1 else i * 0.2)
+        result.append({"timestamp": at.isoformat(), "open": px, "high": px + 0.2,
+                       "low": px - 0.2, "close": px, "volume": 3000.0})
+    return result
+
+
+def _series():
+    bars = _bars(5)
+    return {"t": [int(datetime.fromisoformat(b["timestamp"]).timestamp()) for b in bars],
+            "o": [b["open"] for b in bars], "h": [b["high"] for b in bars],
+            "l": [b["low"] for b in bars], "c": [b["close"] for b in bars],
+            "v": [b["volume"] for b in bars],
+            "meta": {"data_provider": "Yahoo Finance unofficial"}}
+
+
+class FakeManager:
+    def __init__(self, fail=False, ask=103.1, one=None):
+        self.fail, self.ask, self.one = fail, ask, one
+        self.calls = []
+
+    def fetch_candles(self, ticker, range_, interval, require_entry_ready, allow_yahoo):
+        self.calls.append((ticker, interval, require_entry_ready, allow_yahoo))
+        if self.fail:
+            raise FeedUnavailable([{"source": "UPSTOX", "status": "FAILED"}])
+        return {"source": "Upstox read-only", "provider": "UPSTOX", "entry_ready": True,
+                "bars": _bars(interval) if interval == 5 else self.one or _bars(1)}
+
+    def fetch_quote(self, ticker, require_fresh):
+        self.calls.append((ticker, "quote", require_fresh))
+        return {"ticker": ticker, "provider": "UPSTOX", "entry_ready": True,
+                "price": 103.0, "bid": 102.9, "ask": self.ask,
+                "time": (NOW - timedelta(seconds=2)).isoformat()}
+
+
+class MarketEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "market-engine.json"
+
+    def _engine(self, manager=None, symbols=None, fetch=None, **settings):
+        def broad(batch, now):
+            return ({ticker: _series() for ticker in batch}, {})
+        return ContinuousMarketEngine(symbols or ["RELIANCE.NS"], self.state,
+                                      manager or FakeManager(), fetch or broad, **settings)
+
+    def test_closed_session_does_not_fetch_market_data(self):
+        calls = []
+        engine = self._engine(fetch=lambda batch, now: calls.append(batch))
+        result = engine.cycle(datetime(2026, 11, 1, 10, 0, tzinfo=IST))
+        self.assertEqual(result["status"], "MARKET_CLOSED")
+        self.assertEqual(calls, [])
+        self.assertEqual(result["coverage"]["not_proven_reliable_live"], 1)
+
+    def test_broad_rotation_and_explicit_coverage(self):
+        batches = []
+        def fetch(batch, now):
+            batches.append(batch)
+            return {}, {ticker: "NO_FEED" for ticker in batch}
+        engine = self._engine(symbols=["RELIANCE.NS", "TCS.NS", "INFY.NS"],
+                              fetch=fetch, broad_batch_size=1)
+        first = engine.cycle(NOW)
+        second = engine.cycle(NOW + timedelta(minutes=5))
+        self.assertEqual(batches, [["RELIANCE.NS"], ["TCS.NS"]])
+        self.assertEqual(first["coverage"]["universe"], 3)
+        self.assertEqual(second["broad"]["not_attempted_this_cycle"], 2)
+        self.assertEqual(second["broad"]["failed"], 1)
+        self.assertEqual(first["coverage"]["securities_scanned"], 1)
+        self.assertEqual(first["coverage"]["securities_reliable_live"], 0)
+        self.assertEqual(first["coverage"]["securities_not_covered"], 2)
+        self.assertEqual(second["coverage"]["securities_scanned"], 2)
+        self.assertEqual(second["coverage"]["securities_not_covered"], 1)
+        restarted = self._engine(symbols=["RELIANCE.NS", "TCS.NS", "INFY.NS"],
+                                 fetch=fetch, broad_batch_size=1)
+        self.assertEqual(restarted.cycle(NOW + timedelta(minutes=5, seconds=30))
+                         ["coverage"]["securities_scanned"], 2)
+
+    def test_failed_candidates_make_room_for_new_broad_hits(self):
+        symbols = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS"]
+        engine = self._engine(FakeManager(fail=True), symbols=symbols,
+                              broad_batch_size=2, detailed_batch_size=2,
+                              max_candidates=2)
+        with patch("india_trader.market_engine.scanner.usable", return_value=True), \
+                patch("india_trader.market_engine.scanner.orb_candidate", return_value=True):
+            engine.cycle(NOW)
+            self.assertEqual(set(engine.state["candidates"]), set(symbols[:2]))
+            self.assertTrue(all(row["status"] == "DATA_UNAVAILABLE"
+                                for row in engine.state["candidates"].values()))
+            engine.cycle(NOW + timedelta(minutes=5))
+        self.assertEqual(set(engine.state["candidates"]), set(symbols[2:]))
+
+    def test_monitoring_explains_the_missing_completed_breakout(self):
+        class WaitingManager(FakeManager):
+            def fetch_candles(self, ticker, range_, interval, require_entry_ready, allow_yahoo):
+                result = super().fetch_candles(ticker, range_, interval,
+                                               require_entry_ready, allow_yahoo)
+                for bar in result["bars"]:
+                    bar.update(open=100, high=101, low=99, close=100)
+                return result
+
+            def fetch_quote(self, ticker, require_fresh):
+                return {**super().fetch_quote(ticker, require_fresh),
+                        "price": 100, "bid": 99.95, "ask": 100.05}
+
+        result = self._engine(WaitingManager()).cycle(NOW)
+        self.assertEqual(result["detailed"]["new_signals"], [])
+        candidate = self._engine(WaitingManager()).state["candidates"]["RELIANCE.NS"]
+        self.assertEqual(candidate["status"], "MONITORING")
+        self.assertEqual(candidate["five_minute_status"], "WAIT")
+        self.assertEqual(candidate["breakout_level"], 101)
+        self.assertEqual(candidate["five_minute_last_close"], 100)
+
+    def test_premarket_daily_setups_prioritize_broad_watchlist(self):
+        calls, batches = [], []
+        symbols = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ITC.NS", "SBIN.NS"]
+        tags = ["breakout_20d", "bull_flag", "reclaim_ma20", "oversold", "oversold_bounce"]
+        watched = list(reversed(symbols[:5]))
+        def daily_fetch(**kwargs):
+            calls.append(kwargs)
+            return {"status": "OK", "reports": 35, "latest_report": "2026-10-27",
+                    "total_hits": 5, "hits": [{"symbol": ticker.removesuffix(".NS"), "date": "2026-10-27",
+                                                  "setups": [tag]}
+                                                 for ticker, tag in zip(watched, tags)]}
+        def broad(batch, now):
+            batches.append(batch)
+            return {}, {ticker: "NO_FEED" for ticker in batch}
+        engine = self._engine(symbols=symbols, fetch=broad, daily_fetch=daily_fetch,
+                              broad_batch_size=2)
+        before = engine.cycle(NOW.replace(hour=8, minute=40))
+        self.assertEqual(before["status"], "WAIT_SESSION")
+        self.assertEqual(len(engine.state["premarket"]["watchlist"]), 5)
+        self.assertEqual(engine.state["premarket"]["status"], "READY")
+        self.assertEqual(calls, [{"as_of": "2026-10-27", "count": 35, "max_hits": 50}])
+        during = engine.cycle(NOW)
+        self.assertEqual(batches, [watched[:2]])
+        self.assertEqual(during["coverage"]["securities_scanned"], 2)
+        self.assertEqual(during["coverage"]["securities_not_covered"], 4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([item["setups"][0] for item in engine.state["premarket"]["watchlist"]], tags)
+
+    def test_stale_daily_report_does_not_displace_universe_rotation(self):
+        batches = []
+        def daily_fetch(**_kwargs):
+            return {"status": "OK", "reports": 35, "latest_report": "2026-10-10",
+                    "hits": [{"symbol": "TCS.NS", "date": "2026-10-10",
+                              "setups": ["breakout_20d"]}]}
+        engine = self._engine(symbols=["RELIANCE.NS", "TCS.NS"], daily_fetch=daily_fetch,
+                              fetch=lambda batch, now: (batches.append(batch) or {}, {}),
+                              broad_batch_size=1)
+        engine.cycle(NOW.replace(hour=8, minute=40))
+        self.assertEqual(engine.state["premarket"]["status"], "STALE_OR_INCOMPLETE")
+        engine.cycle(NOW)
+        self.assertEqual(batches, [["RELIANCE.NS"]])
+
+    def test_two_symbols_are_monitored_without_stopping_after_first_signal(self):
+        engine = self._engine(symbols=["RELIANCE.NS", "TCS.NS"], detailed_batch_size=2)
+        result = engine.cycle(NOW)
+        self.assertEqual(result["broad"]["shortlisted"], 2)
+        self.assertEqual(result["detailed"]["attempted"], 2)
+        self.assertEqual({s["ticker"] for s in result["detailed"]["new_signals"]},
+                         {"RELIANCE.NS", "TCS.NS"})
+
+    def test_special_session_is_not_scanned_as_normal_market(self):
+        calls = []
+        engine = self._engine(fetch=lambda batch, now: calls.append(batch))
+        with patch("india_trader.market_engine.scanner.trading_day",
+                   return_value=(False, "NSE special session")):
+            result = engine.cycle(NOW)
+        self.assertEqual(result["status"], "MARKET_CLOSED")
+        self.assertEqual(result["reason"], "NSE special session")
+        self.assertEqual(calls, [])
+
+    def test_candidate_signal_is_once_only_across_restart(self):
+        manager = FakeManager()
+        engine = self._engine(manager)
+        first = engine.cycle(NOW)
+        self.assertEqual(first["broad"]["shortlisted"], 1)
+        self.assertEqual(first["detailed"]["verified_live"], 1)
+        self.assertEqual(len(first["detailed"]["new_signals"]), 1)
+        self.assertEqual(first["detailed"]["new_signals"][0]["status"], "AWAITING_AI_REVIEW")
+        self.assertEqual(first["detailed"]["new_signals"][0]["metrics"]["spread_pct"], 0.1942)
+        self.assertTrue(all(call[2] and call[3] is False for call in manager.calls[:2]))
+        between_slots = engine.cycle(NOW + timedelta(seconds=30))
+        self.assertIsNone(between_slots["broad"])
+        self.assertEqual(between_slots["coverage"]["latest_broad_scanned"], 1)
+        self.assertEqual(between_slots["coverage"]["reliable_live_now"], 1)
+        reopened = self._engine(FakeManager())
+        second = reopened.cycle(NOW + timedelta(minutes=1))
+        self.assertEqual(second["detailed"]["new_signals"], [])
+        self.assertEqual(len(reopened.state["signals"]), 1)
+        self.assertFalse(reopened.state["orders_possible"])
+
+    def test_autonomous_entry_timer_rejects_stale_bars_and_bse_symbols(self):
+        with self.assertRaises(EngineError):
+            self._engine(symbols=["500325.BO"])
+        engine = self._engine(FakeManager())
+        engine.cycle(NOW)
+        result = engine.cycle(NOW + timedelta(minutes=5, seconds=31))
+        self.assertEqual(result["detailed"]["new_signals"], [])
+        self.assertEqual(engine.state["candidates"]["RELIANCE.NS"]["five_minute_status"],
+                         "STALE_DATA")
+
+    def test_autonomous_trigger_is_once_only_and_new_signals_stop_at_cutoff(self):
+        engine = self._engine(FakeManager())
+        with patch("india_trader.market_engine.evaluate_entry", wraps=entry_timer.evaluate) as timer:
+            first = engine.cycle(NOW)
+        self.assertEqual(timer.call_count, 1)
+        self.assertTrue(timer.call_args.kwargs["live"])
+        self.assertEqual(len(first["detailed"]["new_signals"]), 1)
+        signal_id = first["detailed"]["new_signals"][0]["id"]
+        repeated = engine.cycle(NOW + timedelta(minutes=1))
+        self.assertEqual(repeated["detailed"]["new_signals"], [])
+        self.assertEqual([item["id"] for item in engine.state["signals"]], [signal_id])
+        cutoff = engine.cycle(NOW.replace(hour=15, minute=10, second=0))
+        self.assertEqual(cutoff["status"], "NEW_SIGNALS_CLOSED")
+        self.assertIsNone(cutoff["detailed"])
+        self.assertIsNone(cutoff["broad"])
+        self.assertEqual([item["id"] for item in engine.state["signals"]], [signal_id])
+
+    def test_stream_quote_transport_is_preserved_in_signal_evidence(self):
+        manager = FakeManager()
+        original = manager.fetch_quote
+        manager.fetch_quote = lambda ticker, require_fresh: {
+            **original(ticker, require_fresh), "quote_transport": "WEBSOCKET"}
+        result = self._engine(manager).cycle(NOW)
+        self.assertEqual(result["detailed"]["new_signals"][0]["quote_transport"],
+                         "WEBSOCKET")
+
+    def test_failed_broker_feed_blocks_signal(self):
+        engine = self._engine(FakeManager(fail=True))
+        result = engine.cycle(NOW)
+        self.assertEqual(result["detailed"]["verified_live"], 0)
+        self.assertEqual(result["detailed"]["new_signals"], [])
+        self.assertEqual(engine.state["candidates"]["RELIANCE.NS"]["status"], "DATA_UNAVAILABLE")
+        self.assertIn("UPSTOX_FAILED", engine.state["candidates"]["RELIANCE.NS"]["checks"])
+
+    def test_failed_broker_feed_explains_validation_failure(self):
+        manager = FakeManager()
+        manager.fetch_candles = lambda *args, **kwargs: (_ for _ in ()).throw(
+            FeedUnavailable([{"source": "UPSTOX", "status": "FAILED",
+                              "reason": "INVALID_DATA", "detail": "last completed candle is stale"}]))
+        engine = self._engine(manager)
+        engine.cycle(NOW)
+        candidate = engine.state["candidates"]["RELIANCE.NS"]
+        self.assertEqual(candidate["checks"], ["UPSTOX_INVALID_DATA"])
+        self.assertEqual(candidate["feed_details"],
+                         ["UPSTOX: last completed candle is stale"])
+
+    def test_wide_or_missing_spread_blocks_signal(self):
+        for ask in (None, 104.0):
+            with self.subTest(ask=ask):
+                engine = self._engine(FakeManager(ask=ask))
+                result = engine.cycle(NOW)
+                self.assertEqual(result["detailed"]["new_signals"], [])
+                self.assertEqual(engine.state["candidates"]["RELIANCE.NS"]["status"],
+                                 "QUALITY_BLOCKED")
+                self.state.unlink()
+
+    def test_candidate_expires_and_no_old_trigger_is_emitted(self):
+        engine = self._engine(FakeManager(), candidate_ttl_minutes=1)
+        engine.cycle(NOW)
+        result = engine.cycle(NOW + timedelta(minutes=2))
+        self.assertEqual(result["expired"], ["RELIANCE.NS"])
+        self.assertEqual(result["detailed"]["attempted"], 0)
+
+    def test_invalid_limits_and_corrupt_state_fail_closed(self):
+        with self.assertRaises(EngineError):
+            self._engine(max_spread_pct=0)
+        with patch.dict("os.environ", {"FYERS_APP_ID": "APP-100", "FYERS_ACCESS_TOKEN": "token"}):
+            with self.assertRaises(EngineError):
+                self._engine(detailed_batch_size=10)
+        self.state.write_text("{broken", encoding="utf-8")
+        with self.assertRaises(EngineError):
+            self._engine()
+
+    def test_metrics_reject_missing_spread_without_inventing_one(self):
+        metrics = _metrics(_bars(5), {"price": 103})
+        self.assertIsNone(metrics["spread_pct"])
+        self.assertGreater(metrics["turnover_inr"], 1_000_000)
+
+
+if __name__ == "__main__":
+    unittest.main()
