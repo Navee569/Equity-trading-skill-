@@ -125,12 +125,18 @@ class AIAndWebStep9(unittest.TestCase):
         config=json.loads((self.root/"examples/ai_committee_config.json").read_text())
         config["max_calls_per_day"]=2
         path.write_text(json.dumps(config))
+        from india_trader.ai_committee import _blank_state, _save
+        usage_path=self.root/overnight_ai.ROOT_STATE
+        state=_blank_state(SIGNAL_TIME.date().isoformat())
+        state["usage"]["calls"]=2
+        _save(usage_path,state)
         adapter=FakeReviewAdapter("SELECT")
         filtered,status=overnight_ai.veto_buys(self.root,"swing",self.sreport,
                                                now=SIGNAL_TIME,adapter=adapter)
         self.assertEqual(filtered["signals"],[])
         self.assertEqual(status["status"],"AI_UNAVAILABLE_NO_NEW_BUYS")
-        self.assertLessEqual(len(adapter.calls),2)
+        self.assertEqual(adapter.calls,[])
+        self.assertEqual(json.loads(usage_path.read_text())["usage"]["calls"],2)
 
     def test_07_malformed_actions_rejected_before_ai_usage(self):
         bad=copy.deepcopy(self.sreport)
