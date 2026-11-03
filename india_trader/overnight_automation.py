@@ -100,8 +100,13 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
             if not completed:
                 details.append({"strategy":strategy,"status":"WAIT_FOR_FINAL_EOD"})
                 continue
-            # Stage8 idempotent settlement happens FIRST. Failed settlement
-            # leaves a pending batch, so no fresh buys can be staged.
+            # Stage8 idempotent settlement happens FIRST, but NEVER for
+            # the just-generated signal day (no same-close paper fills).
+            portfolio=_load(_path(root,strategy),strategy)
+            open_batches=[b for b in portfolio["overnight_batches"] if b["status"]=="STAGED"]
+            if open_batches and open_batches[0]["source_date"]==clock.date().isoformat():
+                details.append({"strategy":strategy,"status":"WAIT_NEXT_COMPLETED_SESSION"})
+                continue
             settlement=settle(root,strategy,manager=manager,now=clock)
             if settlement["status"]=="BLOCKED":
                 details.append({"strategy":strategy,"status":"SETTLEMENT_BLOCKED",
@@ -132,6 +137,10 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 report=_scan(root,strategy,cfg[strategy],clock,manager,history_fetcher)
                 _persist_report(root,strategy,report)
                 ai_status="DISABLED"
+                if report.get("as_of")!=clock.date().isoformat():
+                    details.append({"strategy":strategy,"status":"SCREEN_STALE_EOD"})
+                    state["last_scan"][strategy]=clock.date().isoformat()
+                    continue
                 if report.get("status") not in (
                     ("SCANNED",) if strategy=="swing" else ("SCANNED","RISK_OFF")):
                     details.append({"strategy":strategy,"status":"SCREEN_NOT_ELIGIBLE",
@@ -140,7 +149,19 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     # next session/weekly review will retry. Manual screen remains available.
                     state["last_scan"][strategy]=clock.date().isoformat()
                     continue
-                if cfg["ai_veto_enabled"]:
+                from .entry_control import control_path, read_control
+                halted=read_control(control_path(root / "trader/state/paper-lifecycle.json"))
+                if halted["halted"]:
+                    field="signals" if strategy=="swing" else "proposals"
+                    source_rows=report[field]
+                    if strategy=="swing":
+                        report[field]=[]
+                    else:
+                        report[field]=[row for row in source_rows
+                            if row.get("action")=="NOTE" or row.get("action")=="SELL" or
+                            row.get("action")=="RESIZE" and row.get("change_shares",0)<0]
+                    ai_status="GLOBAL_ENTRY_HALT"
+                if cfg["ai_veto_enabled"] and not halted["halted"]:
                     from .overnight_ai import veto_buys
                     report,decision=veto_buys(root,strategy,report,now=clock,adapter=ai_adapter)
                     ai_status=decision["status"]
