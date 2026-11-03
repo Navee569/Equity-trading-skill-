@@ -194,8 +194,8 @@ class ComposeConfigurationTests(unittest.TestCase):
         for filename in ("compose.upstox.yaml", "compose.fyers.yaml"):
             config = yaml.safe_load((root / filename).read_text(encoding="utf-8"))
             self.assertEqual(set(config["services"]), {"scanner", "paper", "overnight", "backend"})
-            self.assertEqual(config["overnight"]["secrets"],
-                             config["scanner"]["secrets"])
+            self.assertEqual(config["services"]["overnight"]["secrets"],
+                             config["services"]["scanner"]["secrets"])
             self.assertTrue(all(value["file"].startswith("./secrets/")
                                 for value in config["secrets"].values()))
 
