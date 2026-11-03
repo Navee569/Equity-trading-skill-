@@ -402,3 +402,20 @@ class ProfitTargetDeferredExitTests(unittest.TestCase):
             self.assertEqual(post["cash_inr"],before_cash)
             self.assertEqual(len(post["orders"]),before_orders)
             self.assertEqual(len(post["positions"]),1)
+
+class ExplicitCutoffNoLookaheadTests(unittest.TestCase):
+    def test_35_offline_feed_blocks_future_requests_at_every_replay_session(self):
+        tape=b.ReplayTape(sample_tape())
+        feed=b.OfflineFeed(tape)
+        cutoff=tape.sessions[280]
+        feed.set_session(cutoff)
+        allowed=feed.history("TEST.NS",cutoff)
+        self.assertEqual(allowed[-1]["date"],cutoff.isoformat())
+        future=tape.sessions[281]
+        with self.assertRaisesRegex(ValueError,"LOOKAHEAD_DAILY_SOURCE_REQUEST"):
+            feed.history("TEST.NS",future)
+        with self.assertRaisesRegex(ValueError,"LOOKAHEAD_DAILY_SOURCE_REQUEST"):
+            feed.fetch_daily("TEST.NS",end_day=future)
+        self.assertEqual(feed.calls,[])
+        with self.assertRaisesRegex(ValueError,"UNRECOGNIZED_REPLAY_SESSION"):
+            feed.set_session(future+timedelta(days=700))
