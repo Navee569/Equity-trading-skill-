@@ -109,7 +109,8 @@ class ReplayTape:
                 dict(row) for row in rows)  # never mutate caller's bars
         self.sessions=tuple(_date(row["date"]) for row in self.history["^NSEI"])
         self.session_index={day:i for i,day in enumerate(self.sessions)}
-        if any(not trading_day(day)[0] for day in self.sessions):
+        if any(day.weekday()>=5 or (
+                day.year==2026 and not trading_day(day)[0]) for day in self.sessions):
             raise BacktestError("NON_NSE_TRADING_DAY_IN_INDEX_TAPE")
         self.membership=[]
         events=record["membership_events"]
@@ -140,6 +141,8 @@ class ReplayTape:
         # Uncorroborated input can never mark corporate actions or PIT verified.
         self.audit_failures=["INDEPENDENT_CORPORATE_ACTION_AUDIT_NOT_AVAILABLE",
                              "INDEPENDENT_POINT_IN_TIME_PRICE_PROOF_NOT_AVAILABLE"]
+        if any(day.year!=2026 for day in self.sessions):
+            self.audit_failures.append("HISTORICAL_EXCHANGE_CALENDAR_NOT_INDEPENDENTLY_VERIFIED")
         if self.membership_policy=="RETROSPECTIVE_STATIC":
             self.audit_failures.append("STATIC_MEMBERSHIP_SURVIVORSHIP_BIAS")
         else:
@@ -240,7 +243,8 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                 settlement=overnight_paper.settle(root,strategy,manager=feed,now=clock)
                 if settlement["status"]=="BLOCKED":
                     raise BacktestError("REPLAY_SETTLEMENT_BLOCKED:"+settlement.get("reason","UNKNOWN"))
-                stop=overnight_paper.monitor_eod(root,strategy,manager=feed,now=clock)
+                stop=overnight_paper.monitor_eod(root,strategy,manager=feed,
+                    now=clock,replay_sessions=frozenset(tape.sessions))
                 if stop["status"] in ("BLOCKED_MISSING_VERIFIED_EOD","NOT_FINAL_EOD"):
                     raise BacktestError("REPLAY_EOD_MARKS_UNAVAILABLE")
                 if stop["status"]=="STOP_EXITS_STAGED":

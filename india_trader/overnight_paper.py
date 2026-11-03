@@ -561,7 +561,8 @@ def settle(root, strategy, *, manager=None, now=None):
 
 
 
-def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8):
+def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
+                replay_sessions=None):
     """Monitor persisted positions independently of AI; stage future exit only.
 
     Stops are checked only against final EOD broker/NSE closes; no intraday stop
@@ -571,7 +572,9 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8):
     from .market_scanner import trading_day
     path=_path(root,strategy)
     clock=_clock(now)
-    if not trading_day(clock.date())[0] or clock.time()<time(18,0):
+    completed=(trading_day(clock.date())[0] if replay_sessions is None else
+               clock.date() in replay_sessions and clock.date().weekday()<5)
+    if not completed or clock.time()<time(18,0):
         return {"status":"NOT_FINAL_EOD","strategy":strategy,
                 "orders_possible":False,"paper_only":True}
     if type(trailing_pct) not in (int,float) or not 0<=trailing_pct<=20:

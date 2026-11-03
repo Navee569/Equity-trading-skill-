@@ -21,7 +21,8 @@ from india_trader import swing_scan, positional_scan
 
 def sample_tape(n=325):
     dates=[d.date() for d in pd.bdate_range(
-        end="2026-11-03",periods=500) if trading_day(d.date())[0]][-n:]
+        end="2026-11-03",periods=500)
+        if (d.year!=2026 or trading_day(d.date())[0])][-n:]
     if len(dates)!=n:
         raise ValueError("Synthetic calendar fixture too short")
     stock=[]
