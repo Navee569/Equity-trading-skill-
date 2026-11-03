@@ -85,9 +85,18 @@ def _csv_rows(data):
     try:
         text = data.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text, newline=""))
-        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+        if not reader.fieldnames:
             raise BacktestError("INVALID_ARCHIVE_HEADERS")
-        return list(reader), set(reader.fieldnames)
+        # NSE's sec_bhavdata_full headers frequently have leading spaces.
+        # Normalize headers once, then reject collisions after normalization.
+        headers = [h.strip() for h in reader.fieldnames]
+        if not all(headers) or len(set(headers)) != len(headers):
+            raise BacktestError("INVALID_ARCHIVE_HEADERS")
+        reader.fieldnames = headers
+        records = list(reader)
+        if any(None in row for row in records):
+            raise BacktestError("INCONSISTENT_ARCHIVE_COLUMN_COUNT")
+        return records, set(headers)
     except (UnicodeError, csv.Error) as exc:
         raise BacktestError("INVALID_ARCHIVE_CSV") from exc
 
