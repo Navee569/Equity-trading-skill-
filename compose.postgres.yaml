@@ -1,0 +1,55 @@
+# Add with: docker compose -f compose.yaml -f compose.postgres.yaml up -d
+# Keep DAY_TRADER_POSTGRES_PASSWORD in ignored .env; do not commit credentials.
+x-postgres-environment: &postgres-environment
+  DAY_TRADER_DATABASE_URL: postgresql://daytrader@postgres:5432/daytrader
+  PGPASSWORD: ${DAY_TRADER_POSTGRES_PASSWORD:?Set DAY_TRADER_POSTGRES_PASSWORD in .env}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: daytrader
+      POSTGRES_USER: daytrader
+      POSTGRES_PASSWORD: ${DAY_TRADER_POSTGRES_PASSWORD:?Set DAY_TRADER_POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backups:/backup
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U daytrader -d daytrader"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  database:
+    environment: *postgres-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  orchestrator:
+    environment: *postgres-environment
+  scanner:
+    environment: *postgres-environment
+  committee:
+    environment: *postgres-environment
+  paper:
+    environment: *postgres-environment
+  notifications:
+    environment: *postgres-environment
+  backend:
+    environment:
+      <<: *postgres-environment
+      DAY_TRADER_CONTAINER: "1"
+  maintenance:
+    environment: *postgres-environment
+
+volumes:
+  postgres_data:
