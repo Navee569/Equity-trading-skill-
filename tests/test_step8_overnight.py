@@ -679,3 +679,63 @@ class OvernightPaperTests(unittest.TestCase):
         self.assertEqual(replay["status"],"ALREADY_REVIEWED")
         self.assertEqual(replay["batch_id"],first["batch_id"])
         self.assertEqual(self._state("positional"),before)
+
+    def test_58_skipping_first_available_next_session_is_blocked(self):
+        self._init()
+        self._stage()
+        feed=NextDayFeed({NAME:self.entry},day=SECOND_DAY)
+        before=ov._path(self.root,"swing").read_bytes()
+        report=ov.settle(self.root,"swing",manager=feed,now=SECOND_TIME)
+        self.assertEqual(report["status"],"BLOCKED")
+        self.assertEqual(report["reason"],"SKIPPED_AN_INTERVENING_TRADING_SESSION")
+        self.assertEqual(ov._path(self.root,"swing").read_bytes(),before)
+
+    def test_59_report_created_after_next_session_open_cannot_be_backfilled(self):
+        self._init()
+        late=copy.deepcopy(self.sreport)
+        late["generated_at"]="2026-11-04T10:00:00+05:30"
+        self._stage(report=late,now=SETTLE_TIME)
+        report=self._settle()
+        self.assertEqual(report["status"],"BLOCKED")
+        self.assertEqual(report["reason"],"SIGNAL_CREATED_AFTER_NEXT_SESSION_OPEN")
+        self.assertEqual(len(self._state()["events"]),0)
+
+    def test_60_settlement_old_completed_bar_cannot_claim_fresh_fill(self):
+        self._init()
+        self._stage()
+        now=SETTLE_TIME+timedelta(days=5)
+        report=self._settle(when=now)
+        self.assertEqual(report["status"],"BLOCKED")
+        self.assertEqual(report["reason"],"NOT_A_FRESH_NEXT_SESSION")
+        self.assertEqual(len(self._state()["orders"]),0)
+
+    def test_61_zero_swing_signals_create_no_staged_portfolio_order(self):
+        self._init()
+        no_signal=copy.deepcopy(self.sreport)
+        no_signal["signals"]=[]
+        report=self._stage(report=no_signal)
+        self.assertEqual(report["status"],"NO_ACTIONS")
+        self.assertEqual(self._state()["overnight_batches"],[])
+        self.assertFalse(self._state()["orders"])
+
+    def test_62_risk_off_swing_report_never_enters_paper_ledger(self):
+        self._init()
+        blocked=copy.deepcopy(self.sreport)
+        blocked["status"]="RISK_OFF"
+        blocked["regime"]["state"]="RISK-OFF"
+        with self.assertRaises(ov.OvernightError):
+            self._stage(report=blocked)
+        self.assertFalse(self._state()["overnight_batches"])
+
+    def test_63_oversized_signal_quantity_is_bounded_before_any_fill(self):
+        self._init()
+        oversized=copy.deepcopy(self.sreport)
+        oversized["signals"][0]["sizing"]["qty"]=1_000_000
+        self._stage(report=oversized)
+        done=self._settle()
+        self.assertEqual(done["status"],"SETTLED")
+        self.assertEqual(len(done["sizing_reductions"]),1)
+        self.assertEqual(done["sizing_reductions"][0]["requested_shares"],1_000_000)
+        self.assertLess(done["sizing_reductions"][0]["approved_shares"],1_000_000)
+        self.assertGreaterEqual(self._state()["cash_inr"],50000-10)
+        self.assertEqual(paper_accounting.reconcile(self._state())["status"],"BALANCED")
