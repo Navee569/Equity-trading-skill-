@@ -79,3 +79,31 @@ This code **always returns `acceptance=NOT_ACCEPTED`**, `backtest_ready=false`, 
 - Historical exchange calendar for years before 2026 requires separate independent sourcing.
 - Windows-local application/provider acceptance remains delegated to Codex per Rule 3, and it is **NOT_TESTED**, not passed.
 - Therefore Step 10 software may be complete and CI-green while **Step 10 evidence acceptance remains OPEN**. Under Rule 2, do **not** start Step 11 solely because these software tests pass.
+
+
+## Step 10 continuation — local NSE report ingestion (not acceptance)
+
+New, paper-only CLI: `python -m india_trader.nse_eod_archive`. This is an **offline importer** of separately acquired NSE-format archives; it performs NO HTTP fetch and requires NO keys. It does not alter the original scanners, Clenow formula, paper ledger, or original Day-Trader-INDIA repository. It exists because historical prices cannot be certified by the former Yahoo-derived Step 7 tape.
+
+Official source discovery:
+
+- NSE equity daily reports: https://www.nseindia.com/all-reports (CM-UDiFF Common Bhavcopy Final ZIP, introduced in place of older formats).
+- NSE daily and historical reports: https://www.nseindia.com/static/resources/historical-reports-capital-market-daily-monthly-archives
+- NSE Indices historical data: https://www.niftyindices.com/reports/historical-data
+- Corporate actions: https://www.nseindia.com/companies-listing/corporate-filings-actions
+
+Obtain an authorized local set of `BhavCopy_NSE_CM_0_0_0_YYYYMMDD_F_0000.csv.zip` files and corresponding `ind_close_all_DDMMYYYY.csv` index reports. Supply at least 320 consistent historical trading sessions to support the default 260-day warm-up and 3×20-session forward testing (up to 800 accepted), with **every requested equity present in every report**. The importer rejects missing daily pairs, malformed/future dates, duplicate securities, incompatible prices, unsafe ZIPs, and symlinked inputs. It cannot infer historical holidays absent from both folders. The index report may omit volume: the tape stores **0 = unavailable index volume**, never a fabricated positive figure.
+
+Example (Windows path names illustrative):
+
+```powershell
+python -m india_trader.nse_eod_archive --bhavcopy-dir .\official_raw\equities --index-dir .\official_raw\indices --symbols RELIANCE.NS,TCS.NS --out .\research-official-format.tape.json
+python -m india_trader overnight-backtest --input .\research-official-format.tape.json --strategy swing --folds 3 --holdout-sessions 20 --out .\swing.backtest.json
+python -m india_trader overnight-backtest --input .\research-official-format.tape.json --strategy positional --folds 3 --holdout-sessions 20 --out .\positional.backtest.json
+```
+
+The output is always `price_policy=RAW_UNVERIFIED`. Without a membership event file it uses `RETROSPECTIVE_STATIC` and explicitly reports survivorship bias. `--membership-json` may supply strictly schema-valid `[{ "effective_date": "YYYY-MM-DD", "observed_at": "...+05:30", "members": ["TCS.NS"], "source": "..." }]` events; these are **caller declarations, not independently verified timestamps**. Events unavailable as of a decision are rejected, and no metadata from a caller can mark provenance or corporate actions certified. Raw prices may include unadjusted split/bonus discontinuities; results therefore remain `NOT_ACCEPTED`.
+
+Imported file SHA-256 digests and content hashes establish local repeatability, **not NSE signatures, proof of availability when a past trade was decided, or authorized reproducibility for live execution**. Do not add raw exchange archives, personal credentials or generated research tape data to the Git repository without explicit data redistribution permission.
+
+Acceptance still requires independently timestamped/traceable prices, historical constituent/suspension/delisting coverage, verified corporate-action event adjustments and cash dividends, historical calendars, contract-note-level fee and execution feasibility, and genuinely performed non-synthetic forward tests. Existing Step 10 acceptance blockers are **not** waived. Windows-local validation remains delegated to Codex per Rule 3.
