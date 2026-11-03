@@ -315,6 +315,11 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                         d["total_modeled_charges_inr"]+additional[d["date"]])}
                     for d in accounting["daily"]]}
         metrics=_metrics(points,capital,trades,accounting)
+        begin=float(tape.history["^NSEI"][first-1]["close"])
+        end=float(tape.history["^NSEI"][last]["close"])
+        bench=round((end/begin-1)*100,4)
+        metrics["nifty_reference_return_pct"]=bench
+        metrics["excess_vs_nifty_pct_points"]=round(metrics["return_pct"]-bench,4)
         return {"status":"REPLAY_COMPLETE" if full_points else "REPLAY_BLOCKED",
                 "strategy":strategy,"capital_inr":_money(capital),
                 "start_session":sessions[first].isoformat(),
@@ -456,8 +461,23 @@ def main(argv=None):
         if args.out:
             from .paper_portfolios import _atomic_bytes
             dest=Path(args.out)
-            if dest.is_symlink():
+            permitted=(dest.name==args.strategy+".json" and
+                       dest.parent.name=="backtests") or (
+                       dest.name.endswith(".backtest.json"))
+            if not permitted or dest.is_symlink() or any(
+                    part in (".git","settings","secrets") for part in dest.parts):
                 raise BacktestError("UNSAFE_REPORT_OUTPUT")
+            if dest.is_file():
+                try:
+                    existing=json.loads(dest.read_text(encoding="utf-8"))
+                except (OSError,UnicodeError,ValueError) as exc:
+                    raise BacktestError("REFUSE_OVERWRITE_NON_BACKTEST_FILE") from exc
+                if not isinstance(existing,dict) or (
+                    existing.get("strategy")!=args.strategy) or (
+                    existing.get("backtest_ready") is not False) or (
+                    existing.get("orders_possible") is not False) or (
+                    existing.get("schema")!=1):
+                    raise BacktestError("REFUSE_OVERWRITE_NON_BACKTEST_FILE")
             _atomic_bytes(dest,body.encode("utf-8"))
         else:
             print(body)

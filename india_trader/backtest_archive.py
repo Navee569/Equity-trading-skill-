@@ -77,8 +77,12 @@ def main(argv=None):
         record=archive_tape(args.archive_dir,args.universe_id,args.benchmark_id,manifest)
         from .paper_portfolios import _atomic_bytes
         destination=Path(args.out)
-        if destination.is_symlink():
+        if destination.is_symlink() or (
+                not destination.name.endswith(".tape.json")) or (
+                any(part in (".git","settings","secrets") for part in destination.parts)):
             raise BacktestError("UNSAFE_TAPE_OUTPUT")
+        if destination.exists():
+            raise BacktestError("REFUSE_OVERWRITE_EXISTING_TAPE")
         _atomic_bytes(destination,json.dumps(record,sort_keys=True,
                                             allow_nan=False).encode("utf-8"))
         print(json.dumps({"status":"UNVERIFIED_TAPE_CREATED",

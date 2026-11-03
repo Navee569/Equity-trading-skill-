@@ -256,7 +256,7 @@ class CLIContractTests(unittest.TestCase):
     def test_26_local_json_report_file_and_no_live_ledger(self):
         with tempfile.TemporaryDirectory() as t:
             source=Path(t)/"prices.json"
-            out=Path(t)/"report.json"
+            out=Path(t)/"swing.backtest.json"
             source.write_text(json.dumps(sample_tape()),encoding="utf-8")
             code=b.main(["--input",str(source),"--strategy","swing",
                          "--folds","2","--holdout-sessions","10","--out",str(out)])
@@ -275,3 +275,42 @@ class CLIContractTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class SafetyAndBenchmarkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.record=sample_tape()
+        cls.tape=b.ReplayTape(cls.record)
+
+    def test_28_folds_compare_against_same_period_nifty_index_not_future(self):
+        result=b._run_one(self.tape,"swing",first=280,last=285)
+        info=result["metrics"]
+        prev=self.tape.history["^NSEI"][279]["close"]
+        last=self.tape.history["^NSEI"][285]["close"]
+        expected=round((last/prev-1)*100,4)
+        self.assertEqual(info["nifty_reference_return_pct"],expected)
+        self.assertEqual(info["excess_vs_nifty_pct_points"],
+                         round(info["return_pct"]-expected,4))
+    def test_29_incremental_stress_can_only_lower_or_match_reported_equity(self):
+        normal=b._run_one(self.tape,"swing",first=280,last=291)
+        stress=b._run_one(self.tape,"swing",first=280,last=291,slippage_bps=40)
+        self.assertEqual(stress["status"],"REPLAY_COMPLETE")
+        self.assertEqual(stress["friction_model"],
+                         "EX_POST_ADDITIONAL_FRICTION_NO_ORDER_RESIZING")
+        self.assertLessEqual(stress["metrics"]["final_equity_inr"],
+                             normal["metrics"]["final_equity_inr"])
+    def test_30_report_cli_rejects_overwriting_an_existing_ledger(self):
+        with tempfile.TemporaryDirectory() as t:
+            source=Path(t)/"tape.json"
+            source.write_text(json.dumps(self.record))
+            target=Path(t)/"ledger.json"
+            target.write_text("DO NOT MODIFY")
+            code=b.main(["--input",str(source),"--strategy","swing","--folds","2",
+                         "--holdout-sessions","10","--out",str(target)])
+            self.assertEqual(code,2)
+            self.assertEqual(target.read_text(),"DO NOT MODIFY")
+    def test_31_protected_policy_never_mutates_step8_fee_assumptions(self):
+        from india_trader.overnight_paper import RISK_POLICY,DELIVERY_SCHEDULE
+        before=(dict(RISK_POLICY),dict(DELIVERY_SCHEDULE))
+        b._run_one(self.tape,"swing",first=280,last=283,slippage_bps=50)
+        self.assertEqual((RISK_POLICY,DELIVERY_SCHEDULE),before)
