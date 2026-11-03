@@ -581,3 +581,73 @@ class OvernightPaperTests(unittest.TestCase):
         self.assertEqual(code,2)
         self.assertEqual(response["status"],"REJECTED")
         self.assertFalse(response["orders_possible"])
+
+    def test_49_swing_scanner_filters_held_ticker_without_ordering_it(self):
+        self._roundtrip("swing")
+        held=ov.snapshot(self.root,"swing")["positions"]
+        report=swing_scan.screen_swing([NAME],manager=ScreenManager(),
+                 history_fetcher=swing_source(),now=SIGNAL_TIME,
+                 held_tickers=list(held))
+        self.assertEqual(report["signals"],[])
+        self.assertTrue(report["watchlist"][0]["blocked_by_existing_position"])
+        self.assertFalse(report["orders_possible"])
+
+    def test_50_swing_cli_reads_owned_cash_and_never_reinitializes_account(self):
+        ov.initialize(self.root,"swing",420000,now=SIGNAL_TIME)
+        original=ov._path(self.root,"swing").read_bytes()
+        with patch.object(swing_scan,"screen_swing",
+                return_value={"status":"SCANNED","orders_possible":False}) as scanner, \
+             patch("sys.stdout",new_callable=StringIO):
+            rc=swing_scan.main(["--symbols",NAME,"--overnight-root",str(self.root)])
+        self.assertEqual(rc,0)
+        self.assertEqual(scanner.call_args.kwargs["capital"],420000.0)
+        self.assertEqual(scanner.call_args.kwargs["held_tickers"],[])
+        self.assertEqual(original,ov._path(self.root,"swing").read_bytes())
+
+    def test_51_swing_cli_passes_existing_position_list_to_original_scanner(self):
+        self._roundtrip()
+        with patch.object(swing_scan,"screen_swing",
+                return_value={"status":"SCANNED","orders_possible":False}) as scanner, \
+             patch("sys.stdout",new_callable=StringIO):
+            rc=swing_scan.main(["--symbols",NAME,"--overnight-root",str(self.root)])
+        self.assertEqual(rc,0)
+        self.assertEqual(scanner.call_args.kwargs["held_tickers"],[NAME])
+        self.assertEqual(scanner.call_args.kwargs["capital"],500000.0)
+
+    def test_52_positional_cli_reuses_owned_state_instead_of_fake_empty_ledger(self):
+        ov.initialize(self.root,"positional",380000,now=SIGNAL_TIME)
+        with patch.object(positional_scan,"screen_positional",
+             return_value={"status":"SCANNED","orders_possible":False}) as scanner, \
+             patch("sys.stdout",new_callable=StringIO):
+            rc=positional_scan.main(["--symbols",NAME,"--overnight-root",str(self.root)])
+        self.assertEqual(rc,0)
+        self.assertEqual(scanner.call_args.kwargs["capital"],380000.0)
+        self.assertEqual(scanner.call_args.kwargs["paper_snapshot"]["positions"],{})
+        self.assertEqual(scanner.call_args.kwargs["paper_snapshot"]["week_count"],0)
+
+    def test_53_positional_cli_sees_real_holdings_and_review_count(self):
+        self._roundtrip("positional")
+        with patch.object(positional_scan,"screen_positional",
+             return_value={"status":"SCANNED","orders_possible":False}) as scanner, \
+             patch("sys.stdout",new_callable=StringIO):
+            rc=positional_scan.main(["--symbols",NAME,"--overnight-root",str(self.root)])
+        self.assertEqual(rc,0)
+        snap=scanner.call_args.kwargs["paper_snapshot"]
+        self.assertGreater(snap["positions"][NAME]["shares"],0)
+        self.assertEqual(snap["week_count"],1)
+        self.assertEqual(scanner.call_args.kwargs["capital"],500000.0)
+
+    def test_54_manual_capital_cannot_override_existing_account(self):
+        ov.initialize(self.root,"positional",500000,now=SIGNAL_TIME)
+        with patch("sys.stdout",new_callable=StringIO) as printer:
+            rc=positional_scan.main(["--symbols",NAME,
+                 "--overnight-root",str(self.root),"--capital","800000"])
+        self.assertEqual(rc,2)
+        self.assertIn("CAPITAL_IS_OWNED_BY_OVERNIGHT_ACCOUNT",printer.getvalue())
+        self.assertEqual(self._state("positional")["cash_inr"],500000.0)
+
+    def test_55_malformed_held_tickers_rejected_instead_of_replaced(self):
+        with self.assertRaises(swing_scan.SwingDataError):
+            swing_scan.screen_swing([NAME],manager=ScreenManager(),
+                                    history_fetcher=swing_source(),
+                                    now=SIGNAL_TIME,held_tickers=["TEST.BO"])
