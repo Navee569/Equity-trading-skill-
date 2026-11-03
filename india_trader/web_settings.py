@@ -12,7 +12,8 @@ from .paper_lifecycle import load_config as load_paper_config
 
 
 FILES = {"ai": "ai_committee.json", "paper": "paper_lifecycle.json",
-         "market": "market_engine.json", "notifications": "notifications.json"}
+         "market": "market_engine.json", "notifications": "notifications.json",
+         "overnight": "overnight_automation.json"}
 DEFAULTS = {"ai": Path("examples/ai_committee_config.json"),
             "paper": Path("examples/paper_lifecycle_config.json")}
 NOTIFICATION_DEFAULT = {"browser_events": False, "show_feed_warnings": True}
@@ -50,6 +51,9 @@ def _read(path, max_bytes=64_000):
 
 
 def load_settings(root, kind):
+    if kind == "overnight":
+        from .overnight_settings import load
+        return load(root)
     if kind == "ai":
         return load_ai_config(effective_path(root, kind))
     if kind == "paper":
@@ -67,7 +71,10 @@ def load_settings(root, kind):
 def _validate(kind, payload, temporary):
     if not isinstance(payload, dict):
         raise SettingsError("settings must be a JSON object")
-    if kind == "ai":
+    if kind == "overnight":
+        from .overnight_settings import validate
+        validate(payload)
+    elif kind == "ai":
         load_ai_config(temporary)
     elif kind == "paper":
         load_paper_config(temporary)

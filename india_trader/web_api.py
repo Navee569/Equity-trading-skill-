@@ -251,6 +251,49 @@ def create_app(root=None, token=None, frontend_dist=None):
         except (PortfolioError, OSError, ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/overnight/{strategy}", dependencies=[Depends(authorize)])
+    def overnight_account_view(strategy: str):
+        if strategy not in ("swing", "positional"):
+            raise HTTPException(status_code=404, detail="Unknown overnight strategy")
+        return snapshot(root)["overnight"][strategy]
+
+    @app.post("/api/overnight/{strategy}/init", dependencies=[Depends(authorize)])
+    async def overnight_account_create(strategy: str, request: Request):
+        if strategy not in ("swing", "positional"):
+            raise HTTPException(status_code=404, detail="Unknown overnight strategy")
+        raw = await request.body()
+        if len(raw) > 2048:
+            raise HTTPException(status_code=413, detail="Overnight account request too large")
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or set(payload) != {
+                "confirmation", "initial_capital_inr"} or (
+                payload["confirmation"] != "CREATE OVERNIGHT PAPER ACCOUNT"):
+                raise ValueError("Explicit paper-only account confirmation required")
+            from .overnight_paper import initialize
+            return await asyncio.to_thread(initialize, root, strategy,
+                                           payload["initial_capital_inr"])
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=type(exc).__name__) from exc
+
+    @app.post("/api/overnight/{strategy}/cancel", dependencies=[Depends(authorize)])
+    async def overnight_batch_cancel(strategy: str, request: Request):
+        if strategy not in ("swing", "positional"):
+            raise HTTPException(status_code=404, detail="Unknown overnight strategy")
+        raw = await request.body()
+        if len(raw) > 2048:
+            raise HTTPException(status_code=413, detail="Cancellation request too large")
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or set(payload) != {
+                "batch_id", "reason"}:
+                raise ValueError("Explicit cancellation fields required")
+            from .overnight_paper import cancel_staged
+            return await asyncio.to_thread(cancel_staged,root,strategy,
+                                           payload["batch_id"],payload["reason"])
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=type(exc).__name__) from exc
+
     @app.get("/api/push/key", dependencies=[Depends(authorize)])
     def push_key():
         try:

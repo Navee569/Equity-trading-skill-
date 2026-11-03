@@ -76,7 +76,7 @@ def snapshot(root, now=None):
         paper, account, ledger_started = {}, None, False
         errors.append("paper account: " + type(exc).__name__)
     settings = {}
-    for kind in ("ai", "paper", "market", "notifications"):
+    for kind in ("ai", "paper", "market", "notifications", "overnight"):
         try:
             settings[kind] = load_settings(root, kind)
         except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -169,7 +169,52 @@ def snapshot(root, now=None):
             coordination = "RUNNING"
         except (OSError, ValueError):
             coordination = "STALE"
+    overnight_projection = {}
+    from .overnight_paper import _path as overnight_path, overview as overnight_overview
+    last_overnight = None
+    try:
+        last_overnight = _json_state(root / "trader/state/overnight-automation.json", 2_000_000)
+    except (OSError, ValueError, TypeError) as exc:
+        errors.append("overnight automation state: " + type(exc).__name__)
+    for strategy in ("swing", "positional"):
+        if not overnight_path(root, strategy).is_file():
+            overnight_projection[strategy] = {"status": "NOT_INITIALIZED",
+                "strategy": strategy, "paper_only": True,"orders_possible": False,
+                "account": None, "research": None, "backtest": {"status":"NOT_VERIFIED"}}
+            continue
+        try:
+            account = overnight_overview(root, strategy)
+            saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
+                                2_000_000)
+            saved = saved or {}
+            research = {
+                "status": saved.get("status", "NOT_RUN"),
+                "as_of": saved.get("as_of"),
+                "regime": saved.get("regime"),
+                "ranked": (saved.get("ranked") or [])[:30],
+                "signals": (saved.get("signals") or [])[:30] if strategy == "swing" else
+                           (saved.get("proposals") or [])[:30],
+                "watchlist": (saved.get("watchlist") or [])[:30],
+                "skipped": (saved.get("skipped") or [])[:30],
+                "source_quality": saved.get("source_quality") or {},
+                "ai_calls": saved.get("ai_calls", 0),
+                "backtest_ready": False,
+            }
+            overnight_projection[strategy] = {
+                "status": "ACTIVE", "strategy": strategy, "paper_only": True,
+                "orders_possible": False, "account": account,
+                "research": research, "backtest": {"status":"NOT_VERIFIED",
+                    "reason":"Point-in-time history and costs not independently certified"},
+            }
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append(strategy + " overnight account: " + type(exc).__name__)
+            overnight_projection[strategy] = {
+                "status":"LEDGER_UNAVAILABLE","strategy":strategy,
+                "paper_only":True,"orders_possible":False,
+                "account":None,"research":None,"backtest":{"status":"NOT_VERIFIED"}}
     return {"as_of": now.isoformat(), "paper_only": True,
+            "overnight": overnight_projection,
+            "overnight_automation": (last_overnight or {}).get("last_cycle"),
             "market": {"status": market_status, "reason": calendar_reason if not open_day else None,
                        "timezone": "Asia/Kolkata", "session": "09:15–15:15 IST"},
             "summary": {"portfolio_value_inr": portfolio_value,
