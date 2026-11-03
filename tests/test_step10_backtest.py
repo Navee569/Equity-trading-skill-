@@ -1,0 +1,273 @@
+"""Step 10: retrospective-only NSE cash research replay and walk-forward contracts."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, time, timedelta
+import json
+import math
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+from india_trader.core import IST
+from india_trader.market_scanner import trading_day
+from india_trader import overnight_backtest as b
+from india_trader import overnight_paper
+from india_trader import swing_scan, positional_scan
+
+
+def sample_tape(n=325):
+    dates=[d.date() for d in pd.bdate_range(
+        end="2026-11-03",periods=500) if trading_day(d.date())[0]][-n:]
+    if len(dates)!=n:
+        raise ValueError("Synthetic calendar fixture too short")
+    stock=[]
+    index=[]
+    for i,d in enumerate(dates):
+        p=110+i*0.70+math.sin(i/6)*0.45
+        if i in (290,310,323):
+            p*=1.07
+        if i>0 and stock and stock[-1]["close"]>p*1.04:
+            # Keep post-breakout path physically plausible.
+            p=stock[-1]["close"]*0.997
+        def row(price,vol):
+            return {"date":d.isoformat(),"open":round(price*.998,4),
+                "high":round(price*1.012,4),
+                "low":round(price*.986,4),"close":round(price,4),
+                "volume":vol}
+        stock.append(row(p,6_000_000 if i in (290,310,323) else 2_000_000))
+        index.append(row(150+i*.45+math.sin(i/9)*.35,5_000_000))
+    captured=datetime.combine(dates[-1],time(19,0),IST)
+    return {
+        "schema":1,"market":"NSE_CASH_DELIVERY",
+        "price_policy":"RAW_UNVERIFIED",
+        "membership_policy":"RETROSPECTIVE_STATIC",
+        "source_description":"Synthetic offline fixture, not market prices",
+        "captured_at":captured.isoformat(),
+        "membership_events":[{"observed_at":captured.isoformat(),
+            "effective_date":dates[-1].isoformat(),
+            "source":"Synthetic static symbol membership, hindsight biased",
+            "members":["TEST.NS"]}],
+        "history":{"^NSEI":index,"TEST.NS":stock},
+    }
+
+
+class TapeValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.payload=sample_tape()
+    def test_01_tape_preserves_original_source_and_immutable_sha(self):
+        first=b.ReplayTape(self.payload)
+        second=b.ReplayTape(deepcopy(self.payload))
+        self.assertEqual(first.digest,second.digest)
+        self.assertEqual(first.source,self.payload["source_description"])
+        self.assertIn("STATIC_MEMBERSHIP_SURVIVORSHIP_BIAS",first.audit_failures)
+    def test_02_rejects_unknown_tape_fields_or_live_market(self):
+        for key,value in (("api_key","secret"),("market","NSE_FUTURES"),
+                          ("price_policy","CERTIFIED"),("schema",2)):
+            with self.subTest(key=key):
+                q=deepcopy(self.payload);q[key]=value
+                with self.assertRaises(ValueError):
+                    b.ReplayTape(q)
+    def test_03_rejects_duplicate_or_reversed_history(self):
+        for mutation in ("duplicate","reverse"):
+            q=deepcopy(self.payload)
+            rows=q["history"]["TEST.NS"]
+            if mutation=="duplicate":
+                rows[-1]=rows[-2]
+            else:rows.reverse()
+            with self.assertRaises(ValueError):
+                b.ReplayTape(q)
+    def test_04_rejects_fraudulent_future_or_bad_volume(self):
+        q=deepcopy(self.payload)
+        q["captured_at"]="2022-11-03T19:00:00+05:30"
+        with self.assertRaises(ValueError): b.ReplayTape(q)
+        q=deepcopy(self.payload);q["history"]["TEST.NS"][-1]["volume"]=-1
+        with self.assertRaises(ValueError): b.ReplayTape(q)
+    def test_05_no_index_or_non_nse_equity_is_rejected(self):
+        q=deepcopy(self.payload);q["history"].pop("^NSEI")
+        with self.assertRaises(ValueError): b.ReplayTape(q)
+        q=deepcopy(self.payload);q["history"]["AAPL.US"]=q["history"].pop("TEST.NS")
+        with self.assertRaises(ValueError): b.ReplayTape(q)
+    def test_06_historical_membership_prevents_a_future_list_leak(self):
+        q=deepcopy(self.payload);q["membership_policy"]="OBSERVED_AS_OF"
+        tape=b.ReplayTape(q)
+        with self.assertRaisesRegex(ValueError,"NO_MEMBERSHIP_KNOWN_AT_DECISION"):
+            tape.members_at(tape.sessions[270])
+        self.assertEqual(tape.members_at(tape.sessions[-1]),["TEST.NS"])
+    def test_07_static_membership_labeled_biased_and_not_certified(self):
+        tape=b.ReplayTape(self.payload)
+        self.assertEqual(tape.members_at(tape.sessions[260]),["TEST.NS"])
+        self.assertTrue(any("BIAS" in item for item in tape.audit_failures))
+    def test_08_membership_event_cannot_be_future_observed_or_duplicate(self):
+        q=deepcopy(self.payload)
+        q["membership_events"][0]["observed_at"]="2027-01-01T19:00:00+05:30"
+        with self.assertRaises(ValueError):b.ReplayTape(q)
+        q=deepcopy(self.payload)
+        q["membership_events"].append(deepcopy(q["membership_events"][0]))
+        with self.assertRaises(ValueError):b.ReplayTape(q)
+    def test_09_missing_real_session_fails_closed_no_forward_fill(self):
+        tape=b.ReplayTape(self.payload)
+        doc=tape.bars("TEST.NS",tape.sessions[275])
+        self.assertEqual(doc[-1]["date"],tape.sessions[275].isoformat())
+        self.assertLessEqual(len(doc),800)
+        no=deepcopy(self.payload)
+        deleted=no["history"]["TEST.NS"].pop(275)
+        other=b.ReplayTape(no)
+        with self.assertRaisesRegex(ValueError,"MISSING_COMPLETED_REPLAY_SESSION"):
+            other.bars("TEST.NS",other.sessions[275])
+        self.assertNotEqual(deleted["date"],other.bars("TEST.NS",other.sessions[274])[-1]["date"])
+    def test_10_offline_feed_prohibits_future_access_and_real_orders(self):
+        tape=b.ReplayTape(self.payload)
+        feed=b.OfflineFeed(tape)
+        day=tape.sessions[280]
+        raw=feed.fetch_daily("TEST.NS",end_day=day)
+        self.assertEqual(raw["bars"][-1]["date"],day.isoformat())
+        self.assertFalse(raw["orders_possible"])
+        self.assertIn("OFFLINE",raw["source"])
+        with self.assertRaises(ValueError):
+            feed.history("TEST.NS",tape.sessions[-1]+timedelta(days=7))
+        self.assertEqual(feed.calls,[("TEST.NS",day.isoformat())])
+    def test_11_canonical_sha_changes_after_one_ohlcv_mutation(self):
+        q=deepcopy(self.payload)
+        q["history"]["TEST.NS"][-1]["volume"]+=100
+        self.assertNotEqual(b.ReplayTape(q).digest,b.ReplayTape(self.payload).digest)
+    def test_12_zero_or_nan_cash_and_non_integer_folds_rejected(self):
+        for capital in (0,float("nan"),True,-1):
+            with self.assertRaises(ValueError):
+                b.evaluate(self.payload,"swing",capital=capital)
+        with self.assertRaises(ValueError):
+            b.evaluate(self.payload,"swing",folds=True)
+    def test_13_cannot_evaluate_without_260_session_warmup_and_test_slices(self):
+        q=sample_tape(270)
+        with self.assertRaisesRegex(ValueError,"INSUFFICIENT_WALK_FORWARD"):
+            b.evaluate(q,"swing")
+    def test_14_invalid_review_weekday_and_stress_setting_rejected(self):
+        tape=b.ReplayTape(self.payload)
+        for setting in (True,-1,5):
+            with self.assertRaises(ValueError):
+                b._run_one(tape,"positional",review_weekday=setting)
+        for slip in (-1,101,True):
+            with self.assertRaises(ValueError):
+                b._run_one(tape,"swing",slippage_bps=slip)
+
+
+class ResearchReplayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.record=sample_tape()
+        cls.tape=b.ReplayTape(cls.record)
+    def test_15_swing_replays_pinned_source_and_step8_broker_only(self):
+        with patch.object(swing_scan,"screen_swing",wraps=swing_scan.screen_swing) as spy:
+            report=b._run_one(self.tape,"swing",first=280,last=291)
+        self.assertGreater(spy.call_count,0)
+        self.assertEqual(report["status"],"REPLAY_COMPLETE",report["diagnostics"])
+        self.assertEqual(report["expected_sessions"],12)
+        self.assertEqual(report["completed_sessions"],12)
+        self.assertEqual(report["fill_model"],"NEXT_COMPLETED_SESSION_CLOSE_RETROSPECTIVE")
+        self.assertFalse(report["orders_possible"])
+        self.assertEqual(len(report["equity_curve"]),12)
+    def test_16_positional_reuses_clenow_and_weekly_gate(self):
+        with patch.object(positional_scan,"screen_positional",
+                          wraps=positional_scan.screen_positional) as spy:
+            report=b._run_one(self.tape,"positional",first=280,last=292,
+                              review_weekday=4)
+        self.assertGreater(spy.call_count,0)
+        self.assertEqual(report["status"],"REPLAY_COMPLETE",report["diagnostics"])
+        self.assertTrue(any(x["status"]=="WAIT_POSITIONAL_WEEKLY_REVIEW"
+                            for x in report["equity_curve"]))
+    def test_17_no_scan_accesses_future_bars_during_replay(self):
+        seen=[]
+        original=self.tape.bars
+        def guard(ticker,day):
+            seen.append((ticker,day))
+            return original(ticker,day)
+        with patch.object(self.tape,"bars",side_effect=guard):
+            report=b._run_one(self.tape,"swing",first=280,last=285)
+        self.assertEqual(report["status"],"REPLAY_COMPLETE",report["diagnostics"])
+        self.assertTrue(all(day<=self.tape.sessions[285] for _,day in seen))
+    def test_18_identical_run_has_identical_equity_and_costs(self):
+        x=b._run_one(self.tape,"swing",first=280,last=284)
+        y=b._run_one(self.tape,"swing",first=280,last=284)
+        self.assertEqual(x["metrics"],y["metrics"])
+        self.assertEqual(x["equity_curve"],y["equity_curve"])
+        self.assertEqual(x["status"],"REPLAY_COMPLETE")
+    def test_19_missing_broker_bar_cannot_be_hidden_as_flat_pnl(self):
+        altered=deepcopy(self.record)
+        altered["history"]["TEST.NS"].pop(282)
+        tape=b.ReplayTape(altered)
+        result=b._run_one(tape,"swing",first=280,last=285)
+        self.assertEqual(result["status"],"REPLAY_BLOCKED")
+        self.assertFalse(result["completed_sessions"]==result["expected_sessions"])
+        self.assertTrue(result["diagnostics"])
+    def test_20_returns_and_drawdown_are_math_consistent(self):
+        curve=[{"equity_inr":100},{"equity_inr":110},{"equity_inr":90}]
+        accounting={"daily":[]}
+        result=b._metrics(curve,100,[],accounting)
+        self.assertEqual(result["return_pct"],-10)
+        self.assertEqual(result["max_drawdown_pct"],round((1-90/110)*100,4))
+        self.assertIsNone(result["win_rate_pct"])
+        self.assertIsNone(result["profit_factor"])
+    def test_21_profitable_backtest_cannot_override_missing_PIT_evidence(self):
+        report=b.evaluate(self.record,"swing",folds=2,holdout_sessions=10)
+        self.assertEqual(report["acceptance"],"NOT_ACCEPTED")
+        self.assertFalse(report["backtest_ready"])
+        self.assertFalse(report["source_provenance_independently_verified"])
+        self.assertIn("STATIC_MEMBERSHIP_SURVIVORSHIP_BIAS",
+                      report["acceptance_blockers"])
+        self.assertEqual(report["upstream_revision"],overnight_paper.PINS["swing"])
+    def test_22_walk_forward_is_deterministic_and_independently_reset(self):
+        a=b.evaluate(self.record,"swing",folds=2,holdout_sessions=10)
+        z=b.evaluate(self.record,"swing",folds=2,holdout_sessions=10)
+        self.assertEqual(a,z)
+        self.assertEqual(len(a["walk_forward"]),2)
+        self.assertEqual(len(a["slippage_stress"]),2)
+        self.assertLess(a["walk_forward"][0]["end_session"],
+                        a["walk_forward"][1]["start_session"])
+        self.assertTrue(all(x["capital_inr"]==500000 for x in a["walk_forward"]))
+    def test_23_incomplete_price_evidence_can_never_pass(self):
+        q=deepcopy(self.record)
+        q["membership_policy"]="OBSERVED_AS_OF"
+        result=b.evaluate(q,"swing",folds=2,holdout_sessions=10)
+        self.assertEqual(result["acceptance"],"NOT_ACCEPTED")
+        self.assertTrue(any(x["status"]=="REPLAY_BLOCKED" for x in result["walk_forward"]))
+    def test_24_never_uses_nvidia_or_remote_api_in_offline_replay(self):
+        with patch("india_trader.ai_committee.AICommittee.review",
+                   side_effect=AssertionError("AI invoked")), \
+             patch("india_trader.market_data_manager.MarketDataManager.fetch_daily",
+                   side_effect=AssertionError("Live provider invoked")):
+            result=b._run_one(self.tape,"swing",first=280,last=283)
+        self.assertEqual(result["status"],"REPLAY_COMPLETE",result["diagnostics"])
+    def test_25_all_reports_are_serializable_without_special_nan_values(self):
+        result=b.evaluate(self.record,"positional",folds=2,holdout_sessions=10)
+        payload=json.dumps(result,allow_nan=False)
+        self.assertNotIn("api_key",payload.lower())
+        self.assertNotIn("access_token",payload.lower())
+        self.assertFalse(result["orders_possible"])
+
+
+class CLIContractTests(unittest.TestCase):
+    def test_26_local_json_report_file_and_no_live_ledger(self):
+        with tempfile.TemporaryDirectory() as t:
+            source=Path(t)/"prices.json"
+            out=Path(t)/"report.json"
+            source.write_text(json.dumps(sample_tape()),encoding="utf-8")
+            code=b.main(["--input",str(source),"--strategy","swing",
+                         "--folds","2","--holdout-sessions","10","--out",str(out)])
+            self.assertEqual(code,0)
+            doc=json.loads(out.read_text())
+            self.assertEqual(doc["acceptance"],"NOT_ACCEPTED")
+            self.assertFalse((Path(t)/"trader").exists())
+    def test_27_cli_rejects_malformed_tape_without_secrets(self):
+        with tempfile.TemporaryDirectory() as t:
+            path=Path(t)/"tape.json"
+            path.write_text('{"auth_token":"not-accepted"}')
+            code=b.main(["--input",str(path),"--strategy","swing"])
+            self.assertEqual(code,2)
+            self.assertFalse((Path(t)/"trader").exists())
+
+
+if __name__=="__main__":
+    unittest.main()
