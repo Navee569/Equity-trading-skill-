@@ -121,7 +121,7 @@ class Step9Automation(unittest.TestCase):
     def test_09_pre_eod_does_not_scan_ai_or_settle(self):
         self._account()
         early=datetime(2026,11,3,16,0,tzinfo=IST)
-        with patch.object(runner,"_scan",side_effect=AssertionError("scan")),
+        with patch.object(runner,"_scan",side_effect=AssertionError("scan")), \
              patch("india_trader.overnight_ai.veto_buys",side_effect=AssertionError("AI")):
             response=self._run(at=early)
         self.assertEqual(response["strategies"][0]["status"],"WAIT_FOR_FINAL_EOD")
