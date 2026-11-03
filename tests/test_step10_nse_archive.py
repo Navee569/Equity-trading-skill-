@@ -1,0 +1,134 @@
+"""Step 10 NSE-format raw file ingestion; synthetic files are NOT evidence of NSE authenticity."""
+from __future__ import annotations
+
+from datetime import datetime, time
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from zipfile import ZipFile, ZIP_DEFLATED
+
+import pandas as pd
+
+from india_trader.core import IST
+from india_trader.nse_eod_archive import build_tape, main
+from india_trader.overnight_backtest import BacktestError, ReplayTape
+
+BHAV_HEADER = ("TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,"
+               "ClsPric,TtlTradgVol\n")
+INDEX_HEADER = ("Index Name,Index Date,Open Index Value,High Index Value,"
+                "Low Index Value,Closing Index Value\n")
+
+
+class NSEFormatImportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="step10-nse-research-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bhav = self.root / "bhav"
+        self.index = self.root / "index"
+        self.bhav.mkdir()
+        self.index.mkdir()
+        self.dates = [d.date() for d in pd.bdate_range(end="2025-12-30", periods=320)]
+        self.now = datetime(2026, 11, 3, 19, tzinfo=IST)
+        for n, day in enumerate(self.dates):
+            self.write_day(n, day)
+
+    def write_day(self, n, day, *, ticker="TCS", report_date=None,
+                  malformed_zip=False, missing_index=False):
+        report_date = report_date or day
+        price = 100 + n * 0.14
+        csv_text = BHAV_HEADER + (
+            f"{report_date.isoformat()},{ticker},EQ,{price:.2f},"
+            f"{price + 2:.2f},{price - 2:.2f},{price:.2f},1000000\n")
+        archive_path = (self.bhav /
+                        f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip")
+        if malformed_zip:
+            archive_path.write_bytes(b"not a zip")
+        else:
+            with ZipFile(archive_path, "w", ZIP_DEFLATED) as archive:
+                archive.writestr("cm.csv", csv_text)
+        index_path = self.index / f"ind_close_all_{day:%d%m%Y}.csv"
+        if missing_index:
+            index_path.unlink(missing_ok=True)
+        else:
+            index_path.write_text(INDEX_HEADER + (
+                f"NIFTY 50,{report_date:%d-%b-%Y},{200 + n:.2f},"
+                f"{202 + n:.2f},{198 + n:.2f},{200 + n:.2f}\n"),
+                encoding="utf-8")
+
+    def build(self, **kwargs):
+        return build_tape(self.bhav, self.index, ["TCS.NS"],
+                          now=self.now, **kwargs)
+
+    def test_complete_offline_raw_archive_respects_existing_replay_contract(self):
+        record, receipts = self.build()
+        validated = ReplayTape(record)
+        self.assertEqual(len(validated.sessions), 320)
+        self.assertEqual(len(receipts), 320)
+        self.assertEqual(len(record["history"]["TCS.NS"]), 320)
+        self.assertEqual(record["history"]["^NSEI"][0]["volume"], 0.0)
+        self.assertEqual(record["price_policy"], "RAW_UNVERIFIED")
+        self.assertEqual(record["membership_policy"], "RETROSPECTIVE_STATIC")
+        self.assertIn("STATIC_MEMBERSHIP_SURVIVORSHIP_BIAS", validated.audit_failures)
+        self.assertIn("INDEPENDENT_CORPORATE_ACTION_AUDIT_NOT_AVAILABLE",
+                      validated.audit_failures)
+        self.assertEqual(len(receipts[0]["bhavcopy_sha256"]), 64)
+
+    def test_local_csv_is_not_independent_price_pit_or_corporate_action_proof(self):
+        tape, _ = self.build()
+        self.assertEqual(tape["captured_at"], "2026-11-03T19:00:00+05:30")
+        self.assertFalse("ACCEPTED" in tape)
+        self.assertNotIn("historical_corporate_actions_verified", tape)
+
+    def test_missing_exchange_report_fails_closed(self):
+        self.write_day(13, self.dates[13], missing_index=True)
+        with self.assertRaisesRegex(BacktestError, "SESSION_MISMATCH"):
+            self.build()
+
+    def test_missing_equity_fails_closed_no_survivor_backfill(self):
+        self.write_day(25, self.dates[25], ticker="UNRELATED")
+        with self.assertRaisesRegex(BacktestError, "EQUITY_MISSING"):
+            self.build()
+
+    def test_archive_filename_and_internal_dates_must_agree(self):
+        self.write_day(20, self.dates[20], report_date=self.dates[21])
+        with self.assertRaisesRegex(BacktestError, "DATE_MISMATCH"):
+            self.build()
+
+    def test_corrupted_zip_is_rejected(self):
+        self.write_day(30, self.dates[30], malformed_zip=True)
+        with self.assertRaisesRegex(BacktestError, "INVALID_NSE_BHAVCOPY_ZIP"):
+            self.build()
+
+    def test_future_report_rejected_without_fake_timestamp(self):
+        future = datetime(2027, 11, 3, tzinfo=IST).date()
+        self.write_day(999, future)
+        with self.assertRaisesRegex(BacktestError, "UNPUBLISHED_FUTURE"):
+            self.build()
+
+    def test_membership_observed_after_decision_cannot_be_used(self):
+        timeline = [{"effective_date":"2025-12-30",
+                     "observed_at":"2026-11-03T19:00:00+05:30",
+                     "members":["TCS.NS"],
+                     "source":"Retrospective local membership statement"}]
+        record, _ = self.build(membership_events=timeline)
+        self.assertEqual(record["membership_policy"], "OBSERVED_AS_OF")
+        with self.assertRaisesRegex(BacktestError, "NO_MEMBERSHIP_KNOWN"):
+            ReplayTape(record).members_at(self.dates[290])
+
+    def test_cli_cannot_overwrite_existing_or_write_trading_ledger(self):
+        args = ["--bhavcopy-dir", str(self.bhav),
+                "--index-dir", str(self.index), "--symbols", "TCS.NS",
+                "--out", str(self.root / "raw.tape.json")]
+        self.assertEqual(main(args), 0)
+        original = (self.root / "raw.tape.json").read_bytes()
+        self.assertEqual(main(args), 2)
+        self.assertEqual((self.root / "raw.tape.json").read_bytes(), original)
+        args[-1] = str(self.root / "overnight" / "swing.tape.json")
+        self.assertEqual(main(args), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
