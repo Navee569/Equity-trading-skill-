@@ -162,9 +162,20 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                             row.get("action")=="RESIZE" and row.get("change_shares",0)<0]
                     ai_status="GLOBAL_ENTRY_HALT"
                 if cfg["ai_veto_enabled"] and not halted["halted"]:
-                    from .overnight_ai import veto_buys
-                    report,decision=veto_buys(root,strategy,report,now=clock,adapter=ai_adapter)
-                    ai_status=decision["status"]
+                    from .overnight_ai import veto_buys, _active_buy
+                    field="signals" if strategy=="swing" else "proposals"
+                    to_review=[row for row in report[field]
+                               if _active_buy(row,strategy)]
+                    if len(to_review)>cfg["max_report_candidates"]:
+                        # A configured EOD cap must never silently truncate
+                        # the committee's risk view or permit unreviewed buys.
+                        report[field]=[row for row in report[field]
+                                       if not _active_buy(row,strategy)]
+                        ai_status="AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS"
+                    else:
+                        report,decision=veto_buys(root,strategy,report,
+                            now=clock,adapter=ai_adapter)
+                        ai_status=decision["status"]
                 # Retain report *after* vetos for displaying what reached
                 # the authoritative paper stage gate, not just its initial ideas.
                 _persist_report(root,strategy,report)

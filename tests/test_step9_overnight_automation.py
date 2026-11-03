@@ -332,3 +332,20 @@ class Step9Automation(unittest.TestCase):
         other=account._path(self.root,"positional").read_bytes()
         self._run()
         self.assertEqual(account._path(self.root,"positional").read_bytes(),other)
+
+    def test_31_configured_ai_eod_candidate_limit_blocks_unreviewed_buys(self):
+        self._account()
+        self.cfg["ai_veto_enabled"]=True
+        self.cfg["max_report_candidates"]=1
+        source=copy.deepcopy(swing_report())
+        second=copy.deepcopy(source["signals"][0])
+        second["ticker"]="OTHER.NS"
+        source["signals"].append(second)
+        with patch.object(runner,"_scan",return_value=source), \
+             patch("india_trader.overnight_ai.veto_buys",
+                   side_effect=AssertionError("Model should not be called")):
+            result=self._run()
+        self.assertEqual(result["strategies"][0]["status"],"NO_ACTIONS")
+        self.assertEqual(result["strategies"][0]["ai_status"],
+                         "AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS")
+        self.assertEqual(self._batches(),[])
