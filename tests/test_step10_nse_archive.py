@@ -138,6 +138,19 @@ class NSEFormatImportTests(unittest.TestCase):
         with self.assertRaisesRegex(BacktestError, "AMBIGUOUS_NSE_REPORT_FORMAT"):
             self.build()
 
+    def test_offline_import_feeds_both_existing_strategies_without_acceptance_spoofing(self):
+        from india_trader.overnight_backtest import evaluate
+        tape, _ = self.build()
+        for strategy in ("swing", "positional"):
+            with self.subTest(strategy=strategy):
+                report = evaluate(tape, strategy, folds=3, holdout_sessions=20)
+                self.assertEqual(report["source_sha256"], ReplayTape(tape).digest)
+                self.assertEqual(report["acceptance"], "NOT_ACCEPTED")
+                self.assertFalse(report["backtest_ready"])
+                self.assertFalse(report["orders_possible"])
+                self.assertFalse(report["historical_corporate_actions_verified"])
+                self.assertEqual(len(report["walk_forward"]), 3)
+
     def test_cli_cannot_overwrite_existing_or_write_trading_ledger(self):
         args = ["--bhavcopy-dir", str(self.bhav),
                 "--index-dir", str(self.index), "--symbols", "TCS.NS",
