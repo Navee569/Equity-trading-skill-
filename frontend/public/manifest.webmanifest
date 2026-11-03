@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "Day Trader India Paper Desk",
+  "short_name": "Paper Desk",
+  "description": "Private paper-only trading dashboard",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#12292e",
+  "theme_color": "#12292e"
+}
