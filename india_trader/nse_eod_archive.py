@@ -23,9 +23,12 @@ from .overnight_backtest import BacktestError, MAX_SESSIONS, MIN_WARMUP, ReplayT
 from .swing_scan import _universe
 
 _BHAV = re.compile(r"BhavCopy_NSE_CM_0_0_0_(\d{8})_F_0000\.csv\.zip", re.I)
+_FULL = re.compile(r"sec_bhavdata_full_(\\d{8})\\.csv", re.I)
 _INDEX = re.compile(r"ind_close_all_(\d{8})\.csv", re.I)
 _REQUIRED = {"TradDt", "TckrSymb", "SctySrs", "OpnPric", "HghPric",
              "LwPric", "ClsPric", "TtlTradgVol"}
+_FULL_REQUIRED = {"SYMBOL", "SERIES", "DATE1", "OPEN_PRICE",
+                  "HIGH_PRICE", "LOW_PRICE", "CLOSE_PRICE", "TTL_TRD_QNTY"}
 _INDEX_HEADERS = {
     "index": ("Index Name",),
     "date": ("Index Date", "Date"),
@@ -125,6 +128,29 @@ def _bhav_rows(path, expected, symbols):
     return found, hashlib.sha256(raw).hexdigest()
 
 
+def _full_bhav_rows(path, expected, symbols):
+    """Read NSE sec_bhavdata_full_DDMMYYYY.csv (unadjusted legacy report)."""
+    raw = _bytes(path, 40_000_000)
+    records, columns = _csv_rows(raw)
+    if not _FULL_REQUIRED.issubset(columns):
+        raise BacktestError("UNRECOGNIZED_NSE_FULL_BHAVCOPY_SCHEMA")
+    found = {}
+    target = {ticker[:-3] for ticker in symbols}
+    for row in records:
+        symbol = row["SYMBOL"].strip()
+        if symbol not in target or row["SERIES"].strip() != "EQ":
+            continue
+        if symbol in found:
+            raise BacktestError("DUPLICATE_NSE_EQUITY_ROW")
+        if _day(row["DATE1"]) != expected:
+            raise BacktestError("NSE_BHAVCOPY_DATE_MISMATCH")
+        found[symbol] = _bar(expected, row["OPEN_PRICE"], row["HIGH_PRICE"],
+                             row["LOW_PRICE"], row["CLOSE_PRICE"], row["TTL_TRD_QNTY"])
+    if set(found) != target:
+        raise BacktestError("NSE_EQUITY_MISSING_FOR_SESSION")
+    return found, hashlib.sha256(raw).hexdigest()
+
+
 def _index_row(path, expected):
     raw = _bytes(path, 8_000_000)
     rows, columns = _csv_rows(raw)
@@ -184,7 +210,16 @@ def build_tape(bhavcopy_dir, index_dir, symbols, *, now=None,
     if current.tzinfo is None or current.utcoffset() is None:
         raise BacktestError("INVALID_ARCHIVE_CAPTURE_TIME")
     current = current.astimezone(IST)
-    bhav = _files(Path(bhavcopy_dir), _BHAV, "%Y%m%d")
+    base = Path(bhavcopy_dir)
+    if base.is_symlink() or not base.is_dir():
+        raise BacktestError("ARCHIVE_DIRECTORY_MISSING_OR_SYMLINKED")
+    filenames = [p.name for p in base.iterdir() if p.is_file()]
+    has_udiff = any(_BHAV.fullmatch(n) for n in filenames)
+    has_full = any(_FULL.fullmatch(n) for n in filenames)
+    if has_udiff == has_full:
+        raise BacktestError("AMBIGUOUS_NSE_REPORT_FORMAT")
+    bhav = _files(base, _BHAV if has_udiff else _FULL,
+                  "%Y%m%d" if has_udiff else "%d%m%Y")
     index = _files(Path(index_dir), _INDEX, "%d%m%Y")
     if set(bhav) != set(index):
         raise BacktestError("NSE_BHAVCOPY_INDEX_SESSION_MISMATCH")
@@ -195,7 +230,8 @@ def build_tape(bhavcopy_dir, index_dir, symbols, *, now=None,
     rows.update({ticker: [] for ticker in tickers})
     sources = []
     for day in dates:
-        equities, b_hash = _bhav_rows(bhav[day], day, tickers)
+        equities, b_hash = (_bhav_rows(bhav[day], day, tickers) if has_udiff
+                            else _full_bhav_rows(bhav[day], day, tickers))
         benchmark, i_hash = _index_row(index[day], day)
         rows["^NSEI"].append(benchmark)
         for ticker in tickers:
@@ -217,7 +253,9 @@ def build_tape(bhavcopy_dir, index_dir, symbols, *, now=None,
             "price_policy": "RAW_UNVERIFIED",
             "membership_policy": policy,
             "source_description":
-                "Local NSE-format equity UDiFF ZIP and daily index CSV; source authenticity and PIT NOT VERIFIED",
+                ("Local NSE-format UDiFF ZIP" if has_udiff else
+                 "Local NSE-format full bhavcopy CSV") +
+                " and daily index CSV; source authenticity and PIT NOT VERIFIED",
             "captured_at": current.isoformat(), "history": rows,
             "membership_events": membership}
     ReplayTape(tape)  # Strict existing Step 10 schema and fail-closed validators.
