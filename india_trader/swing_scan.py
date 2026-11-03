@@ -211,7 +211,8 @@ def _universe(symbols) -> list[str]:
 
 
 def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
-                 as_of=None, capital=500_000, risk_pct=1.0, max_signals=30) -> dict:
+                 as_of=None, capital=500_000, risk_pct=1.0, max_signals=30,
+                 archive=None) -> dict:
     """End-of-day, long-only screen. All output is NON-EXECUTABLE research.
 
     One session of NSE index history is sufficient only if the original
@@ -237,7 +238,10 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
               "as_of": None, "safe_cutoff": cutoff.isoformat(), "generated_at": clock.isoformat(),
               "benchmark": BENCHMARK, "regime": None, "requested": len(tickers),
               "eligible": 0, "ranked": 0, "signals": [], "watchlist": [],
-              "skipped": [], "source_quality": {}, "ai_calls": 0}
+              "skipped": [], "source_quality": {}, "ai_calls": 0,
+              "corporate_actions_verified": False,
+              "historically_point_in_time_verified": False,
+              "backtest_ready": False, "research_archive": None}
     try:
         index = _validated_rows(fetch(BENCHMARK, cutoff), cutoff)
         if len(index) < INDEX_MIN:
@@ -248,6 +252,10 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
             raise SwingDataError("INVALID_NIFTY_REGIME")
         result["as_of"] = benchmark_day.isoformat()
         result["regime"] = regime
+        if archive is not None:
+            result["research_archive"] = archive.capture_screen_context(
+                tickers, index, benchmark_day, observed_at=clock,
+                universe_source="Momentum Swing India pinned static or caller NSE equity selection")
     except Exception as exc:
         # Even third-party parser failures block the full screen safely.
         result["reason"] = "BENCHMARK_UNAVAILABLE_OR_INVALID"
@@ -259,6 +267,11 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
             frame, quality = _history_for(ticker, benchmark_day, feed, fetch)
             if frame.index[-1].date() != benchmark_day:
                 raise SwingDataError("EOD_DATE_MISMATCH_WITH_NIFTY")
+            if archive is not None:
+                receipt = archive.capture_daily(
+                    ticker, frame, benchmark_day, quality, observed_at=clock)
+                quality["research_snapshot_id"] = receipt["snapshot_id"]
+                result["research_archive"]["stocks"][ticker] = receipt["snapshot_id"]
             score = upstream.momentum_score(frame)
             if score is None or not math.isfinite(score):
                 raise SwingDataError("MOMENTUM_UNAVAILABLE")
@@ -327,11 +340,18 @@ def main(argv=None) -> int:
     parser.add_argument("--risk-pct", type=float, default=1.0,
                         help="Percentage of capital at risk, 0.1–1.5")
     parser.add_argument("--max-signals", type=int, default=30)
+    parser.add_argument("--archive-dir", help="Opt-in immutable daily research snapshots; no orders")
     args = parser.parse_args(argv)
     try:
         syms = None if args.symbols is None else args.symbols.split(",")
+        if args.archive_dir:
+            from .research_history import ResearchArchive
+            archive = ResearchArchive(args.archive_dir)
+        else:
+            archive = None
         result = screen_swing(syms, as_of=args.as_of, capital=args.capital,
-                              risk_pct=args.risk_pct, max_signals=args.max_signals)
+                              risk_pct=args.risk_pct, max_signals=args.max_signals,
+                              archive=archive)
     except (SwingDataError, ValueError) as exc:
         print(json.dumps({"status": "REJECTED", "mode": "PAPER_RESEARCH_ONLY",
                           "orders_possible": False, "reason": str(exc)}, allow_nan=False))

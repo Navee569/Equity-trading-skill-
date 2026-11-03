@@ -146,7 +146,8 @@ def _integer_proposals(raw_actions, sig, state):
 
 
 def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
-                      now=None, as_of=None, capital=500_000, paper_snapshot=None) -> dict:
+                      now=None, as_of=None, capital=500_000, paper_snapshot=None,
+                      archive=None) -> dict:
     """Invoke the unchanged Clenow regression, ranking and weekly action code.
 
     Caller supplies any existing portfolio snapshot explicitly. The primary
@@ -172,6 +173,9 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
         "ranked": [], "proposals": [], "skipped": [],
         "source_quality": {}, "resize_due": bool(state["week_count"] % 2),
         "weekly_review_required": True,
+        "corporate_actions_verified": False,
+        "historically_point_in_time_verified": False,
+        "backtest_ready": False, "research_archive": None,
     }
     try:
         index = swing_scan._validated_rows(fetch("^NSEI", cutoff), cutoff)
@@ -179,6 +183,10 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
             raise PositionalDataError("BENCHMARK_TOO_SHORT")
         latest = index.index[-1].date()
         report["as_of"] = latest.isoformat()
+        if archive is not None:
+            report["research_archive"] = archive.capture_screen_context(
+                tickers, index, latest, observed_at=now_ist,
+                universe_source="Clenow pinned static or caller NSE equity selection")
     except Exception as exc:
         report["reason"] = "BENCHMARK_UNAVAILABLE_OR_INVALID"
         report["benchmark_error_category"] = type(exc).__name__
@@ -190,6 +198,11 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
             frame, quality = swing_scan._history_for(ticker, latest, manager, fetch)
             if frame.index[-1].date() != latest:
                 raise PositionalDataError("EQUITY_BENCHMARK_DATE_MISMATCH")
+            if archive is not None:
+                receipt = archive.capture_daily(
+                    ticker, frame, latest, quality, observed_at=now_ist)
+                quality["research_snapshot_id"] = receipt["snapshot_id"]
+                report["research_archive"]["stocks"][ticker] = receipt["snapshot_id"]
             data[ticker] = _source_dataframe(frame)
             report["source_quality"][ticker] = quality
         except Exception as exc:
@@ -245,10 +258,17 @@ def main(argv=None):
     parser.add_argument("--symbols", help="Comma-separated NSE equity symbols")
     parser.add_argument("--as-of", help="Final EOD YYYY-MM-DD")
     parser.add_argument("--capital", type=float, default=500_000)
+    parser.add_argument("--archive-dir", help="Opt-in immutable daily research snapshots; no orders")
     args = parser.parse_args(argv)
     try:
         symbols = None if args.symbols is None else args.symbols.split(",")
-        result = screen_positional(symbols, as_of=args.as_of, capital=args.capital)
+        if args.archive_dir:
+            from .research_history import ResearchArchive
+            archive = ResearchArchive(args.archive_dir)
+        else:
+            archive = None
+        result = screen_positional(symbols, as_of=args.as_of, capital=args.capital,
+                                   archive=archive)
     except (DataError, ValueError, TypeError) as exc:
         print(json.dumps({"status": "REJECTED", "mode": "PAPER_RESEARCH_ONLY",
                           "orders_possible": False, "reason": str(exc)}, allow_nan=False))
