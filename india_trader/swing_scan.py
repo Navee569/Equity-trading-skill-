@@ -212,7 +212,7 @@ def _universe(symbols) -> list[str]:
 
 def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
                  as_of=None, capital=500_000, risk_pct=1.0, max_signals=30,
-                 archive=None) -> dict:
+                 archive=None, held_tickers=None) -> dict:
     """End-of-day, long-only screen. All output is NON-EXECUTABLE research.
 
     One session of NSE index history is sufficient only if the original
@@ -223,6 +223,10 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     clock = _clock(now)
     cutoff = _cutoff(clock, as_of)
     tickers = _universe(symbols)
+    if held_tickers is not None and not isinstance(held_tickers, (list, tuple, set, frozenset)):
+        raise SwingDataError("INVALID_PAPER_HOLDINGS")
+    held_list = [] if held_tickers is None else list(held_tickers)
+    held = set(_universe(held_list)) if held_list else set()
     for label, value, floor, ceiling in (("capital", capital, 1_000, 100_000_000),
                                          ("risk_pct", risk_pct, 0.1, 1.5)):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not (
@@ -298,6 +302,9 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
         if signal is None:
             result["watchlist"].append(row)
             continue
+        if ticker in held:
+            result["watchlist"].append({**row, "blocked_by_existing_position": True})
+            continue
         if regime["state"] == "RISK-OFF" or (
                 regime["state"] == "CAUTION" and signal.setup != "BREAKOUT"):
             result["watchlist"].append({**row, "blocked_by_regime": True})
@@ -336,11 +343,13 @@ def main(argv=None) -> int:
                                      description="Completed-EOD swing research only; no orders or AI calls")
     parser.add_argument("--symbols", help="Comma-delimited NSE symbols; omit for original curated universe")
     parser.add_argument("--as-of", help="Completed session YYYY-MM-DD; default latest safe EOD")
-    parser.add_argument("--capital", type=float, default=500_000)
+    parser.add_argument("--capital", type=float,
+                        help="Research capital; omit when --overnight-root is used")
     parser.add_argument("--risk-pct", type=float, default=1.0,
                         help="Percentage of capital at risk, 0.1–1.5")
     parser.add_argument("--max-signals", type=int, default=30)
     parser.add_argument("--archive-dir", help="Opt-in immutable daily research snapshots; no orders")
+    parser.add_argument("--overnight-root", help="Read existing isolated swing account cash and holdings")
     args = parser.parse_args(argv)
     try:
         syms = None if args.symbols is None else args.symbols.split(",")
@@ -349,10 +358,20 @@ def main(argv=None) -> int:
             archive = ResearchArchive(args.archive_dir)
         else:
             archive = None
-        result = screen_swing(syms, as_of=args.as_of, capital=args.capital,
+        if args.overnight_root is not None:
+            if args.capital is not None:
+                raise SwingDataError("CAPITAL_IS_OWNED_BY_OVERNIGHT_ACCOUNT")
+            from .overnight_paper import snapshot
+            owned = snapshot(args.overnight_root, "swing")
+            capital = owned["initial_capital_inr"]
+            held_tickers = list(owned["positions"])
+        else:
+            capital = 500_000 if args.capital is None else args.capital
+            held_tickers = None
+        result = screen_swing(syms, as_of=args.as_of, capital=capital,
                               risk_pct=args.risk_pct, max_signals=args.max_signals,
-                              archive=archive)
-    except (SwingDataError, ValueError) as exc:
+                              archive=archive, held_tickers=held_tickers)
+    except (SwingDataError, ValueError, OSError) as exc:
         print(json.dumps({"status": "REJECTED", "mode": "PAPER_RESEARCH_ONLY",
                           "orders_possible": False, "reason": str(exc)}, allow_nan=False))
         return 2

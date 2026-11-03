@@ -257,8 +257,10 @@ def main(argv=None):
                                      description="Read-only weekly Clenow positional research")
     parser.add_argument("--symbols", help="Comma-separated NSE equity symbols")
     parser.add_argument("--as-of", help="Final EOD YYYY-MM-DD")
-    parser.add_argument("--capital", type=float, default=500_000)
+    parser.add_argument("--capital", type=float,
+                        help="Research capital; omit when --overnight-root is used")
     parser.add_argument("--archive-dir", help="Opt-in immutable daily research snapshots; no orders")
+    parser.add_argument("--overnight-root", help="Read existing isolated positional cash/holdings")
     args = parser.parse_args(argv)
     try:
         symbols = None if args.symbols is None else args.symbols.split(",")
@@ -267,9 +269,18 @@ def main(argv=None):
             archive = ResearchArchive(args.archive_dir)
         else:
             archive = None
-        result = screen_positional(symbols, as_of=args.as_of, capital=args.capital,
-                                   archive=archive)
-    except (DataError, ValueError, TypeError) as exc:
+        if args.overnight_root is not None:
+            if args.capital is not None:
+                raise PositionalDataError("CAPITAL_IS_OWNED_BY_OVERNIGHT_ACCOUNT")
+            from .overnight_paper import snapshot
+            owned = snapshot(args.overnight_root, "positional")
+            capital = owned["initial_capital_inr"]
+        else:
+            owned = None
+            capital = 500_000 if args.capital is None else args.capital
+        result = screen_positional(symbols, as_of=args.as_of, capital=capital,
+                                   paper_snapshot=owned, archive=archive)
+    except (DataError, ValueError, TypeError, OSError) as exc:
         print(json.dumps({"status": "REJECTED", "mode": "PAPER_RESEARCH_ONLY",
                           "orders_possible": False, "reason": str(exc)}, allow_nan=False))
         return 2

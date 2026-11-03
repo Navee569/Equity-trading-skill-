@@ -583,6 +583,7 @@ def snapshot(root, strategy):
         state = _load(path, strategy)
         return {
             "cash": float(money(state["cash_inr"])),
+            "initial_capital_inr": float(money(state["initial_capital_inr"])),
             "positions": {p["ticker"]: {"shares": p["quantity"],
                                          "entry_price": p["average_cost_inr"]}
                           for p in state["positions"]},
