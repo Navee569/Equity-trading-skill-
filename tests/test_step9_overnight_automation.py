@@ -261,6 +261,11 @@ class Step9Automation(unittest.TestCase):
     def test_24_web_snapshot_shows_fresh_strategy_signal_and_batches(self):
         self._account()
         self._run()
+        # Explicitly isolate underlying account and report projection failures.
+        from india_trader.web_dashboard import _json_state
+        account.overview(self.root,"swing")
+        self.assertIsNotNone(_json_state(
+            self.root / runner.REPORT_DIR / "swing.json",2_000_000))
         view=web_snapshot(self.root,SIGNAL_TIME)
         self.assertEqual(view["overnight"]["swing"]["status"],"ACTIVE",
                          view["health"]["errors"])
