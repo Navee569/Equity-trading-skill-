@@ -315,6 +315,14 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                         d["total_modeled_charges_inr"]+additional[d["date"]])}
                     for d in accounting["daily"]]}
         metrics=_metrics(points,capital,trades,accounting)
+        fills=[e for e in ledger["events"] if e.get("kind")=="SIMULATED_FILL"]
+        metrics["simulated_fills"]=len(fills)
+        metrics["filled_buy_shares"]=sum(e["quantity"] for e in fills
+            if next((order for order in ledger["orders"]
+                     if order["id"]==e["order_id"]),{}).get("side")=="BUY")
+        metrics["filled_sell_shares"]=sum(e["quantity"] for e in fills
+            if next((order for order in ledger["orders"]
+                     if order["id"]==e["order_id"]),{}).get("side")=="SELL")
         begin=float(tape.history["^NSEI"][first-1]["close"])
         end=float(tape.history["^NSEI"][last]["close"])
         bench=round((end/begin-1)*100,4)

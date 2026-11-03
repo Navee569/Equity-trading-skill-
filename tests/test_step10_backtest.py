@@ -314,3 +314,54 @@ class SafetyAndBenchmarkTests(unittest.TestCase):
         before=(dict(RISK_POLICY),dict(DELIVERY_SCHEDULE))
         b._run_one(self.tape,"swing",first=280,last=283,slippage_bps=50)
         self.assertEqual((RISK_POLICY,DELIVERY_SCHEDULE),before)
+
+class FillTimingAndCostsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.raw=sample_tape()
+        cls.tape=b.ReplayTape(cls.raw)
+
+    def test_32_real_step8_broker_fills_earliest_following_day_only(self):
+        from tests.test_step8_overnight import swing_report
+        original=swing_report()
+        decision_day=self.tape.sessions[280].isoformat()
+        expected_next=self.tape.sessions[281].isoformat()
+        observed=[]
+        def force_first_day(*args,**kwargs):
+            today=kwargs["as_of"].isoformat()
+            entry=float(self.tape.bars("TEST.NS",kwargs["as_of"])[-1]["close"])
+            report=deepcopy(original)
+            report["as_of"]=today
+            report["generated_at"]=datetime.combine(
+                kwargs["as_of"],time(19,0),IST).isoformat()
+            report["source_quality"]["TEST.NS"]["latest_date"]=today
+            if today!=decision_day:
+                report["signals"]=[]
+            else:
+                row=report["signals"][0]
+                row["as_of"]=today
+                row["entry"]=round(entry,2)
+                row["stop"]=round(entry*.95,2)
+                row["t1"]=round(entry*1.10,2)
+                row["t2"]=round(entry*1.15,2)
+                row["sizing"]["qty"]=10
+                observed.append(today)
+            return report
+        with patch.object(swing_scan,"screen_swing",side_effect=force_first_day):
+            before=b._run_one(self.tape,"swing",first=280,last=280)
+            after=b._run_one(self.tape,"swing",first=280,last=282)
+        self.assertEqual(before["metrics"]["simulated_fills"],0)
+        self.assertEqual(after["status"],"REPLAY_COMPLETE",after["diagnostics"])
+        self.assertEqual(after["metrics"]["simulated_fills"],1)
+        self.assertGreater(after["metrics"]["filled_buy_shares"],0)
+        self.assertEqual(after["metrics"]["filled_sell_shares"],0)
+        self.assertIn(decision_day,observed)
+        self.assertIn(expected_next,[x["session"] for x in after["equity_curve"]])
+
+    def test_33_same_candles_higher_frictions_cannot_increase_profit(self):
+        main=b._run_one(self.tape,"swing",first=280,last=290)
+        stress=b._run_one(self.tape,"swing",first=280,last=290,slippage_bps=80)
+        self.assertLessEqual(stress["metrics"]["final_equity_inr"],
+                             main["metrics"]["final_equity_inr"])
+        self.assertLessEqual(stress["metrics"]["return_pct"],
+                             main["metrics"]["return_pct"])
