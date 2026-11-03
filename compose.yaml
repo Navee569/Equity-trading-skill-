@@ -90,6 +90,23 @@ services:
       retries: 3
       start_period: 5m
 
+  overnight:
+    <<: *paper-service
+    stop_grace_period: 22m
+    command: ["python", "-m", "india_trader", "deploy", "worker", "overnight", "--event-driven"]
+    volumes:
+      - trader_data:/app/trader
+      - codex_home:/data/codex
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "india_trader", "deploy", "health", "overnight"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 25m
+
   notifications:
     <<: *paper-service
     command: ["python", "-m", "india_trader", "deploy", "notifications", "--event-driven"]

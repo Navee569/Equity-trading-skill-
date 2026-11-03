@@ -20,7 +20,7 @@ ROUTES = {"SCANNER_SIGNAL": ("committee", "notifications"),
           "PAPER_FILL": ("notifications",),
           "EXIT_DATA_WARNING": ("notifications",),
           "SESSION_CHANGED": ("scanner", "paper")}
-JOB_ROLES = ("scanner", "committee", "paper", "notifications")
+JOB_ROLES = ("scanner", "committee", "paper", "notifications", "overnight")
 
 
 def _db(root):
@@ -125,6 +125,14 @@ def step(root, now=None):
     if paper_settings["ai_debate_enabled"]:
         intervals["committee"] = ai_config(ai_path if ai_path.is_file() else
                                            root / "examples/ai_committee_config.json")["poll_seconds"]
+    from .overnight_settings import load as overnight_settings
+    overnight = overnight_settings(root)
+    has_accounts = any(
+        (root / "trader/state/overnight" / strat / "ledger.json").is_file()
+        for strat in ("swing", "positional"))
+    if overnight["automation_enabled"] or (overnight["monitor_stops"] and has_accounts):
+        # Reuse existing queue/lease/retry DB, not an independent scheduler.
+        intervals["overnight"] = 900
     queued = routed = 0
     with closing(_db(root)) as db:
         _begin_write(db)

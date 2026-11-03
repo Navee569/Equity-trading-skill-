@@ -30,6 +30,7 @@ ROLES = {
     "scanner": ("market-engine", "market-engine.json", 300),
     "committee": ("ai-committee", "ai-committee.json", 240),
     "paper": ("paper-lifecycle", "paper-lifecycle.json", 120),
+    "overnight": ("overnight-automation", "overnight-automation.json", 1200),
 }
 SECRET_FILES = dict(COMPOSE_FILES)
 STALE_SECONDS = 420
@@ -224,6 +225,12 @@ def _checked_state(root, role):
         cfg = load_config(setting if setting.is_file() else
                           root / "examples/paper_lifecycle_config.json")
         _state(path, cfg)  # Full cash, fills and holdings reconciliation.
+    if role == "overnight":
+        from .overnight_paper import _load, _path
+        for strategy in ("swing", "positional"):
+            ledger = _path(root, strategy)
+            if ledger.is_file():
+                _load(ledger, strategy)  # Reuse original full reconciliation.
     return content
 
 
@@ -284,7 +291,8 @@ def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
     root = Path(root)
     command_name, _, timeout = ROLES[role]
     started = time.monotonic()
-    environment = _secret_environment(directory=secret_dir, root=root) if role in ("scanner", "paper") else dict(os.environ)
+    environment = _secret_environment(directory=secret_dir, root=root) if role in (
+        "scanner", "paper", "overnight") else dict(os.environ)
     status, code = "PROCESS_FAILED", 2
     content = None
     try:

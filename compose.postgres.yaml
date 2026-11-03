@@ -42,6 +42,8 @@ services:
     environment: *postgres-environment
   paper:
     environment: *postgres-environment
+  overnight:
+    environment: *postgres-environment
   notifications:
     environment: *postgres-environment
   backend:
