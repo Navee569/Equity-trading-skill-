@@ -68,6 +68,8 @@ def _check_backtest(root, strategy):
 def inspect(root):
     """Sanitized diagnostics; no secrets, symbols, positions, prices or P&L."""
     root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise PreflightError("ROOT_DIRECTORY_UNAVAILABLE_OR_SYMLINKED")
     checks = []
     issues = []
 
