@@ -58,6 +58,9 @@ def load_bars(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "overnight-backtest":
+        from . import overnight_backtest
+        return overnight_backtest.main(argv[1:])
     if argv and argv[0] == "overnight-automation":
         from . import overnight_automation
         return overnight_automation.main(argv[1:])
