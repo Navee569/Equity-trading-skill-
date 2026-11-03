@@ -255,8 +255,9 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                     now=clock,replay_sessions=frozenset(tape.sessions))
                 if stop["status"] in ("BLOCKED_MISSING_VERIFIED_EOD","NOT_FINAL_EOD"):
                     raise BacktestError("REPLAY_EOD_MARKS_UNAVAILABLE")
-                if stop["status"]=="STOP_EXITS_STAGED":
-                    status="PROTECTIVE_EXIT_QUEUED"
+                if stop["status"] in ("STOP_EXITS_STAGED",
+                                       "TARGET_EXITS_STAGED","MIXED_EOD_EXITS_STAGED"):
+                    status="EOD_EXIT_QUEUED"
                 elif strategy=="positional" and day.weekday()!=review_weekday:
                     status="WAIT_POSITIONAL_WEEKLY_REVIEW"
                 else:

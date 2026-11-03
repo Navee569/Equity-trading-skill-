@@ -117,7 +117,9 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 if monitor["status"].startswith("BLOCKED"):
                     details.append({"strategy":strategy,"status":"MONITOR_DATA_BLOCKED"})
                     continue
-                if monitor["status"]=="STOP_EXITS_STAGED":
+                if monitor["status"] in (
+                        "STOP_EXITS_STAGED","TARGET_EXITS_STAGED",
+                        "MIXED_EOD_EXITS_STAGED"):
                     details.append({"strategy":strategy,"status":"PROTECTIVE_EXITS_STAGED",
                                     "triggers":monitor["triggers"]})
                     continue

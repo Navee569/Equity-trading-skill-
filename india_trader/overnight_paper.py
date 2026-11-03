@@ -606,6 +606,8 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                     "orders_possible":False}
         working=copy.deepcopy(state)
         triggers=[]
+        stop_count=0
+        target_count=0
         for pos in working["positions"]:
             quote=quotes[pos["ticker"]]
             last=quote["close"]
@@ -616,11 +618,19 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             stop=max(base,_num(pos.get("trailing_stop_inr",base),"trail"),trailing)
             pos["high_water_inr"]=float(high)
             pos["trailing_stop_inr"]=float(money(stop))
+            target=_num(pos["target_inr"],"target") if pos.get("target_inr") else None
+            reason=None
             if last<=stop:
+                reason="EOD_STOP_MONITOR"
+                stop_count+=1
+            elif target is not None and last>=target:
+                reason="EOD_TARGET_MONITOR"
+                target_count+=1
+            if reason:
                 triggers.append({
                     "ticker":pos["ticker"],"side":"SELL",
                     "quantity":pos["quantity"],"reference_close":float(last),
-                    "stop":None,"target":None,"source_action":"EOD_STOP_MONITOR",
+                    "stop":None,"target":None,"source_action":reason,
                     "expected_held_shares":pos["quantity"],
                     "source_date":cutoff.isoformat(),
                 })
@@ -638,7 +648,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             if len(working["overnight_batches"])>=MAX_BATCHES:
                 raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
             digest=hashlib.sha256(json.dumps({
-                "strategy":strategy,"source":"EOD_STOP_MONITOR",
+                "strategy":strategy,"source":"EOD_EXIT_MONITOR",
                 "as_of":cutoff.isoformat(),"actions":triggers},
                 sort_keys=True,allow_nan=False).encode()).hexdigest()[:32]
             working["overnight_batches"].append({
@@ -647,13 +657,17 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                 "source_generated_at":clock.isoformat(),
                 "staged_at":clock.isoformat(),"actions":triggers,
                 "settlement_session":None,"settled_at":None,
-                "source_kind":"EOD_PROTECTIVE_MONITOR",
+                "source_kind":"EOD_PROTECTIVE_OR_TARGET_MONITOR",
             })
         reconcile(working)
         _save(path,working)
-        return {"status":"STOP_EXITS_STAGED" if triggers else "EOD_MONITORED",
+        status=("STOP_EXITS_STAGED" if stop_count and not target_count else
+                "TARGET_EXITS_STAGED" if target_count and not stop_count else
+                "MIXED_EOD_EXITS_STAGED" if triggers else "EOD_MONITORED")
+        return {"status":status,
                 "strategy":strategy,"session":cutoff.isoformat(),
-                "triggers":len(triggers),
+                "triggers":len(triggers),"stop_exits":stop_count,
+                "target_exits":target_count,
                 "orders_possible":False,"paper_only":True}
 
 
