@@ -27,7 +27,7 @@
       "path": "paper_trade.py",
       "upstream_blob_sha": "5c9ef410864fe0f0d48bc88980da137f197690fc",
       "local_path": "vendor/clenow/paper_trade.py",
-      "modification": "single absolute-to-relative import; algorithms unchanged"
+      "modification": "relative-import compatibility plus direct CLI disabled; compute_signals/generate_actions and strategy formulas unchanged"
     },
     {
       "path": "requirements.txt",
@@ -60,7 +60,8 @@
       "append_log",
       "git_push_state",
       "download_data",
-      "run_backtest"
+      "run_backtest",
+      "paper_trade.main"
     ],
     "orders_possible": false
   }

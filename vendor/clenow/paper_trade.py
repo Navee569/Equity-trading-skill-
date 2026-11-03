@@ -365,4 +365,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit("Use python -m india_trader positional-scan; standalone paper writes are disabled")

@@ -86,6 +86,9 @@ class Step6PositionalTests(TestCase):
                 self.assertEqual(content.count(b"from .nse_momentum_clenow import ("),1)
                 content=content.replace(b"from .nse_momentum_clenow import (",
                                         b"from nse_momentum_clenow import (")
+                content=content.replace(
+                    b'if __name__ == "__main__":\n    raise SystemExit("Use python -m india_trader positional-scan; standalone paper writes are disabled")',
+                    b'if __name__ == "__main__":\n    main()')
             blob=hashlib.sha1(b"blob "+str(len(content)).encode()+b"\0"+content).hexdigest()
             with self.subTest(file=item["path"]):
                 self.assertEqual(blob,item["upstream_blob_sha"])
@@ -244,7 +247,7 @@ class Step6PositionalTests(TestCase):
 
     def test_19_rounded_source_actions_are_non_executable(self):
         state={"cash":50000.0,"positions":{},"week_count":0}
-        sig={"prices":{NAME:100.0}}
+        sig={"prices":{NAME:100.0},"sma_by_ticker":{NAME:90.0}}
         actions,skips=ps._integer_proposals([
             {"action":"BUY","ticker":NAME,"reason":"top_momentum_new",
              "price":100.0,"target_shares":3.75}],sig,state)
@@ -335,3 +338,28 @@ class Step6PositionalTests(TestCase):
             doc=scan()
         self.assertEqual(doc["ai_calls"],0)
         self.assertIs(doc["entry_ready"],False)
+
+    def test_31_new_buy_below_100_day_sma_is_blocked(self):
+        # Original generate_actions ranks but does not apply its 100d trend rule on BUY.
+        falling=history(rising=False)
+        doc=ps.screen_positional([NAME],manager=Manager(stock=falling),
+                history_fetcher=historical_source(stocks={NAME:falling}),now=NOW)
+        self.assertEqual(doc["status"],"SCANNED")
+        self.assertFalse([x for x in doc["proposals"] if x["action"]=="BUY"])
+        self.assertIn({"ticker":NAME,"reason":"BELOW_OR_INVALID_TREND_SMA"},doc["skipped"])
+
+    def test_32_standalone_vendor_paper_cli_refuses_to_modify_state(self):
+        import runpy
+        with self.assertRaises(SystemExit) as caught:
+            runpy.run_module("vendor.clenow.paper_trade",run_name="__main__")
+        self.assertIn("standalone paper writes are disabled",str(caught.exception))
+
+    def test_33_buy_with_invalid_trend_does_not_make_proposal(self):
+        for value in (float("nan"),None,120.0):
+            with self.subTest(value=value):
+                actions, skips=ps._integer_proposals([
+                    {"action":"BUY","ticker":NAME,"price":100.0,"target_shares":4.2}],
+                    {"prices":{NAME:100.},"sma_by_ticker":{NAME:value}},
+                    {"cash":10000.0,"positions":{},"week_count":0})
+                self.assertEqual(actions,[])
+                self.assertEqual(skips[0]["reason"],"BELOW_OR_INVALID_TREND_SMA")

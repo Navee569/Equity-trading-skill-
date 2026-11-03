@@ -123,6 +123,13 @@ def _integer_proposals(raw_actions, sig, state):
             if action == "BUY" and target == 0:
                 skipped.append({"ticker": ticker, "reason": "ZERO_WHOLE_SHARE_SIZE"})
                 continue
+            if action == "BUY":
+                trend = sig.get("sma_by_ticker", {}).get(ticker)
+                if (not isinstance(trend, (int, float)) or
+                        not math.isfinite(float(trend)) or original_price <= float(trend)):
+                    # Upstream BUY selection lacks its documented trend gate.
+                    skipped.append({"ticker": ticker, "reason": "BELOW_OR_INVALID_TREND_SMA"})
+                    continue
         out.append({
             "action": action, "ticker": ticker,
             "reason": str(raw.get("reason", "")),
