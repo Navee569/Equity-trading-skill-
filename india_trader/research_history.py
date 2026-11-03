@@ -200,6 +200,34 @@ class ResearchArchive:
                 "captured_at": observed.isoformat(), "as_of": session.isoformat(),
                 "bars": len(records), "backtest_ready": False}
 
+    def capture_screen_context(self, tickers, benchmark_frame, decision_date, *,
+                               observed_at=None, universe_source):
+        """Record the observed (NOT historical/PIT-certified) universe and Nifty."""
+        observed = _clock(observed_at)
+        session = _date(decision_date)
+        if observed.date() == session and observed.time() < datetime.strptime(
+                "18:00", "%H:%M").time():
+            raise ProvenanceError("CURRENT_SESSION_EOD_NOT_FINAL")
+        if not isinstance(universe_source, str) or len(universe_source) < 4:
+            raise ProvenanceError("MISSING_UNIVERSE_SOURCE")
+        # Static constituent lists captured today must never masquerade as
+        # historical membership as known on an earlier signal date.
+        membership = self.capture_universe(
+            tickers, universe_kind="CUSTOM_NSE_EQ",
+            effective_date=observed.date(), source=universe_source,
+            observed_at=observed)
+        quality = {"recent_provider": "YAHOO", "history_provider": "YAHOO",
+                   "recent_bars": 0, "verified_overlap": 0,
+                   "latest_date": session.isoformat(), "bars": len(benchmark_frame),
+                   "corporate_actions_verified": False}
+        benchmark = self.capture_daily("^NSEI", benchmark_frame, session,
+                                       quality, observed_at=observed,
+                                       benchmark=True)
+        return {"universe": membership["snapshot_id"],
+                "benchmark": benchmark["snapshot_id"], "stocks": {},
+                "membership_point_in_time_verified": False,
+                "corporate_actions_verified": False, "backtest_ready": False}
+
     def capture_universe(self, members, *, universe_kind, effective_date,
                          source, observed_at=None):
         observed = _clock(observed_at)
