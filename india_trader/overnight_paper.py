@@ -1,0 +1,619 @@
+"""Isolated overnight cash-equity PAPER accounts using the existing ledger.
+
+Stages read-only swing/Clenow research, then models fills ONLY after the next
+session's completed broker/NSE daily bar exists. This is a retrospective
+NEXT_SESSION_CLOSE paper model, not a live close auction or broker order.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, ROUND_FLOOR
+import hashlib
+import json
+import math
+from pathlib import Path
+
+from . import swing_scan
+from .auto_paper_broker import LocalPaperBroker, dec, money
+from .core import IST, symbol
+from .market_data_manager import MarketDataManager
+from .paper_accounting import reconcile, report as accounting_report
+from .paper_costs import fill_charges, validate_schedule
+from .paper_lifecycle import _blank, _read, _save, _state, _state_lock
+
+
+STRATEGIES = {"swing": "MOMENTUM_SWING_INDIA",
+              "positional": "CLENOW_POSITIONAL_NSE"}
+PINS = {"swing": "7e3443bc00fb8f0639406dcfcf4e4e39a08968bb",
+        "positional": "c3f9e226abe8ef868f12cb70e1ab737df58d7aac"}
+DELIVERY_SCHEDULE = {
+    "market": "NSE_CASH_DELIVERY_ILLUSTRATIVE",
+    "brokerage_bps": 0, "brokerage_cap_inr": 0,
+    "stt_buy_bps": 10, "stt_sell_bps": 10,
+    "exchange_txn_bps": 0.30, "sebi_turnover_bps": 0.01,
+    "gst_pct": 18, "stamp_buy_bps": 1.5,
+    "dp_sell_inr": 15.93, "other_buy_inr": 0, "other_sell_inr": 0,
+}
+RISK_POLICY = {
+    "max_positions": 10, "max_position_pct": 20,
+    "max_portfolio_exposure_pct": 60, "cash_buffer_pct": 10,
+    "max_loss_per_buy_pct": 1, "max_gap_pct": 5,
+    "max_volume_participation_pct": 5, "slippage_bps_per_side": 10,
+}
+MAX_BATCHES = 365
+MAX_ACTIONS = 30
+
+
+class OvernightError(ValueError):
+    """Unverifiable research or unsafe cash-equity paper operation."""
+
+
+def _path(root, strategy):
+    if strategy not in STRATEGIES:
+        raise OvernightError("UNSUPPORTED_OVERNIGHT_STRATEGY")
+    return Path(root).resolve() / "trader" / "state" / "overnight" / strategy / "ledger.json"
+
+
+def _clock(now=None):
+    try:
+        return swing_scan._clock(now)
+    except (ValueError, TypeError) as exc:
+        raise OvernightError("TIMEZONE_AWARE_CLOCK_REQUIRED") from exc
+
+
+def _date(text):
+    if not isinstance(text, str):
+        raise OvernightError("INVALID_RESEARCH_SESSION")
+    try:
+        day = date.fromisoformat(text)
+    except ValueError as exc:
+        raise OvernightError("INVALID_RESEARCH_SESSION") from exc
+    if day.isoformat() != text:
+        raise OvernightError("INVALID_RESEARCH_SESSION")
+    return day
+
+
+def _stamp(raw):
+    if not isinstance(raw, str):
+        raise OvernightError("INVALID_RESEARCH_CAPTURE_TIME")
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise OvernightError("INVALID_RESEARCH_CAPTURE_TIME") from exc
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise OvernightError("INVALID_RESEARCH_CAPTURE_TIME")
+    return value.astimezone(IST)
+
+
+def _num(value, name, *, zero=False):
+    if isinstance(value, bool):
+        raise OvernightError("INVALID_" + name.upper())
+    try:
+        n = dec(value)
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        raise OvernightError("INVALID_" + name.upper()) from exc
+    if n < 0 or (not zero and n == 0):
+        raise OvernightError("INVALID_" + name.upper())
+    return n
+
+
+def _qty(value):
+    if type(value) is not int or value < 0:
+        raise OvernightError("INVALID_WHOLE_SHARE_QUANTITY")
+    return value
+
+
+def _pct_floor(numerator, denominator):
+    if denominator <= 0 or numerator <= 0:
+        return 0
+    return max(0, int((numerator / denominator).to_integral_value(rounding=ROUND_FLOOR)))
+
+
+def _policy(state):
+    if state.get("overnight_cost_schedule") != DELIVERY_SCHEDULE or (
+            state.get("overnight_risk_policy") != RISK_POLICY):
+        raise OvernightError("OVERNIGHT_ASSUMPTIONS_CHANGED")
+    validate_schedule(state["overnight_cost_schedule"])
+    return state["overnight_risk_policy"]
+
+
+def _load(path, strategy):
+    if not path.is_file() or path.is_symlink():
+        raise OvernightError("OVERNIGHT_PORTFOLIO_NOT_INITIALIZED")
+    try:
+        initial = _read(path, "overnight paper portfolio")["initial_capital_inr"]
+        state = _state(path, {"initial_capital_inr": initial})
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        raise OvernightError("INVALID_OVERNIGHT_LEDGER") from exc
+    if state.get("overnight_strategy") != strategy or (
+            state.get("account_kind") != "OVERNIGHT_PAPER") or (
+            state.get("portfolio_id") != f"overnight-{strategy}") or (
+            state.get("mode") != "PAPER_ONLY") or state.get("orders_possible") is not False:
+        raise OvernightError("OVERNIGHT_ACCOUNT_ISOLATION_VIOLATION")
+    if not isinstance(state.get("overnight_batches"), list) or (
+            len(state["overnight_batches"]) > MAX_BATCHES) or (
+            type(state.get("weekly_reviews")) is not int or
+            state["weekly_reviews"] < 0):
+        raise OvernightError("INVALID_OVERNIGHT_BATCH_HISTORY")
+    if not 1000 <= dec(state["initial_capital_inr"]) <= 100_000_000:
+        raise OvernightError("INVALID_OVERNIGHT_CAPITAL")
+    _policy(state)
+    reconcile(state)
+    return state
+
+
+def initialize(root, strategy, capital, *, now=None):
+    """Explicitly create, never reset or replace, one strategy-specific ledger."""
+    path = _path(root, strategy)
+    amount = _num(capital, "initial_capital")
+    if not 1000 <= amount <= 100_000_000 or amount != money(amount):
+        raise OvernightError("CAPITAL_OUT_OF_RANGE_OR_MORE_THAN_PAISE")
+    clock = _clock(now)
+    with _state_lock(path):
+        if path.exists() or path.is_symlink():
+            state = _load(path, strategy)
+            if money(state["initial_capital_inr"]) != amount:
+                raise OvernightError("INITIAL_CAPITAL_IS_IMMUTABLE")
+            return {"status": "ALREADY_INITIALIZED", "strategy": strategy,
+                    "portfolio_id": state["portfolio_id"], "orders_possible": False}
+        state = _blank({"initial_capital_inr": float(amount)})
+        state.update({
+            "account_kind": "OVERNIGHT_PAPER", "overnight_strategy": strategy,
+            "portfolio_id": f"overnight-{strategy}", "created_at": clock.isoformat(),
+            "overnight_cost_schedule": copy.deepcopy(DELIVERY_SCHEDULE),
+            "overnight_risk_policy": copy.deepcopy(RISK_POLICY),
+            "overnight_batches": [], "weekly_reviews": 0,
+            "last_settlement_session": None,
+        })
+        _save(path, state)
+        return {"status": "INITIALIZED", "strategy": strategy,
+                "portfolio_id": state["portfolio_id"], "orders_possible": False}
+
+
+def _report_actions(report, strategy, state, clock):
+    if not isinstance(report, dict) or report.get("strategy") != STRATEGIES[strategy] or (
+            report.get("upstream_revision") != PINS[strategy]) or (
+            report.get("mode") != "PAPER_RESEARCH_ONLY") or (
+            report.get("orders_possible") is not False) or (
+            report.get("entry_ready") is not False) or (
+            report.get("backtest_ready") is True):
+        raise OvernightError("UNTRUSTED_RESEARCH_REPORT")
+    status = report.get("status")
+    if status not in (("SCANNED",) if strategy == "swing" else ("SCANNED", "RISK_OFF")):
+        raise OvernightError("UNUSABLE_RESEARCH_VERDICT")
+    session = _date(report.get("as_of"))
+    created = _stamp(report.get("generated_at"))
+    if created > clock or created < datetime.combine(session, time(18), IST) or (
+            clock.date() - session).days > 7 or session > clock.date():
+        raise OvernightError("RESEARCH_NOT_FINAL_OR_TOO_OLD")
+    regime = report.get("regime")
+    if not isinstance(regime, dict) or regime.get("state") not in (
+            ("RISK-ON", "CAUTION") if strategy == "swing" else ("RISK-ON", "RISK-OFF")):
+        raise OvernightError("INVALID_RESEARCH_REGIME")
+    if strategy == "positional" and (status == "RISK_OFF") != (
+            regime["state"] == "RISK-OFF"):
+        raise OvernightError("INCONSISTENT_RESEARCH_REGIME")
+    quality = report.get("source_quality")
+    if not isinstance(quality, dict):
+        raise OvernightError("MISSING_RESEARCH_PROVENANCE")
+    raw_rows = report.get("signals") if strategy == "swing" else report.get("proposals")
+    if not isinstance(raw_rows, list) or len(raw_rows) > MAX_ACTIONS:
+        raise OvernightError("INVALID_RESEARCH_ACTION_COUNT")
+    held = {p["ticker"]: p["quantity"] for p in state["positions"]}
+    ranks = {row.get("ticker"): row for row in report.get("ranked", [])
+             if isinstance(row, dict)} if strategy == "positional" else {}
+    actions, seen = [], set()
+    for raw in raw_rows:
+        if not isinstance(raw, dict):
+            raise OvernightError("INVALID_RESEARCH_ACTION")
+        if strategy == "positional" and raw.get("action") == "NOTE":
+            continue
+        try:
+            ticker = symbol(raw.get("ticker"), "NSE")
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise OvernightError("INVALID_NSE_RESEARCH_TICKER") from exc
+        if raw.get("ticker") != ticker or ticker in seen:
+            raise OvernightError("DUPLICATE_OR_NONNSE_ACTION")
+        seen.add(ticker)
+        meta = quality.get(ticker)
+        if not isinstance(meta, dict) or meta.get("latest_date") != session.isoformat() or (
+                meta.get("corporate_actions_verified") is not False):
+            raise OvernightError("UNVERIFIED_RESEARCH_SOURCE_QUALITY")
+        if raw.get("orders_possible") is not False or raw.get("entry_ready") is not False:
+            raise OvernightError("RESEARCH_ACTION_MUST_BE_NONEXECUTABLE")
+        if strategy == "swing":
+            if ticker in held or raw.get("setup") not in ("BREAKOUT", "PULLBACK") or (
+                    raw.get("as_of") != session.isoformat()) or (
+                    raw.get("requires_next_session_validation") is not True):
+                raise OvernightError("INVALID_SWING_SOURCE_PROPOSAL")
+            qty = _qty(raw.get("sizing", {}).get("qty"))
+            entry = _num(raw.get("entry"), "entry")
+            stop = _num(raw.get("stop"), "stop")
+            target = _num(raw.get("t2"), "target")
+            if not stop < entry < target or qty < 1:
+                raise OvernightError("INVALID_SWING_BRACKET_OR_SIZE")
+            action, original = "BUY", "SWING"
+        else:
+            if raw.get("action") not in ("BUY", "SELL", "RESIZE") or (
+                    raw.get("next_session_validation_required") is not True):
+                raise OvernightError("INVALID_POSITIONAL_ACTION")
+            action = raw["action"]
+            previous = _qty(raw.get("held_shares"))
+            if previous != held.get(ticker, 0):
+                raise OvernightError("STALE_POSITIONAL_HOLDING_QUANTITY")
+            target_qty = _qty(raw.get("target_shares"))
+            delta = raw.get("change_shares")
+            if type(delta) is not int or delta != target_qty - previous or (
+                    action == "BUY" and (previous != 0 or delta <= 0)) or (
+                    action == "SELL" and (target_qty != 0 or delta >= 0)) or (
+                    action == "RESIZE" and (previous == 0 or delta == 0)):
+                raise OvernightError("INVALID_POSITIONAL_TARGET_DELTA")
+            qty = abs(delta)
+            entry = _num(raw.get("reference_close"), "reference_close")
+            if action == "BUY" or (action == "RESIZE" and delta > 0):
+                rank = ranks.get(ticker)
+                if not isinstance(rank, dict) or (
+                        _num(rank.get("close"), "rank_close") != entry):
+                    raise OvernightError("MISSING_OR_MISMATCHED_TREND")
+                sma = _num(rank.get("trend_sma"), "trend_sma")
+                if not sma < entry or regime["state"] != "RISK-ON":
+                    raise OvernightError("POSITIONAL_BUY_CONTRA_REGIME_OR_TREND")
+                stop = money(sma * Decimal("0.99"))
+                target = money(entry + 3 * (entry - stop))
+            else:
+                stop, target = None, None
+            original = action
+            action = "BUY" if delta > 0 else "SELL"
+        if action == "BUY" and regime["state"] == "RISK-OFF":
+            raise OvernightError("NO_NEW_BUYS_IN_RISK_OFF")
+        actions.append({
+            "ticker": ticker, "side": action, "quantity": qty,
+            "reference_close": float(entry),
+            "stop": float(stop) if stop is not None else None,
+            "target": float(target) if target is not None else None,
+            "source_action": original,
+            "expected_held_shares": held.get(ticker, 0),
+            "source_date": session.isoformat(),
+        })
+    # Stable source order, sells before buys at settlement; no action implies
+    # no batch and absolutely no portfolio mutation.
+    actions.sort(key=lambda x: (x["side"] != "SELL", x["ticker"]))
+    return session, created, actions
+
+
+def stage(root, strategy, report, *, now=None):
+    """Admit non-executable research into an isolated paper-only pending batch."""
+    path = _path(root, strategy)
+    clock = _clock(now)
+    with _state_lock(path):
+        state = _load(path, strategy)
+        session, source_created, actions = _report_actions(report, strategy, state, clock)
+        if not actions:
+            return {"status": "NO_ACTIONS", "strategy": strategy, "orders_possible": False}
+        canonical = json.dumps(
+            {"v": 1, "strategy": strategy, "session": session.isoformat(),
+             "source_created": source_created.isoformat(), "actions": actions},
+            sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        identifier = hashlib.sha256(canonical).hexdigest()[:32]
+        for item in state["overnight_batches"]:
+            if item["id"] == identifier:
+                return {"status": "ALREADY_" + item["status"], "batch_id": identifier,
+                        "strategy": strategy, "orders_possible": False}
+            if item["source_date"] == session.isoformat() or item["status"] == "STAGED":
+                raise OvernightError("ANOTHER_OVERNIGHT_BATCH_IS_ALREADY_ACTIVE")
+        if len(state["overnight_batches"]) >= MAX_BATCHES:
+            raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
+        batch = {
+            "id": identifier, "status": "STAGED", "source_date": session.isoformat(),
+            "source_generated_at": source_created.isoformat(),
+            "staged_at": clock.isoformat(), "actions": actions,
+            "settlement_session": None, "settled_at": None,
+        }
+        state["overnight_batches"].append(batch)
+        _save(path, state)
+        return {"status": "STAGED", "strategy": strategy, "batch_id": identifier,
+                "actions": len(actions), "earliest_fill": "NEXT_COMPLETED_NSE_SESSION_CLOSE",
+                "orders_possible": False}
+
+
+def _verified_daily(manager, ticker, cutoff):
+    try:
+        doc = manager.fetch_daily(ticker, end_day=cutoff)
+        if not isinstance(doc, dict) or doc.get("provider") not in (
+                "UPSTOX", "FYERS", "NSE") or doc.get("orders_possible") is not False or (
+                doc.get("entry_ready") is not False):
+            raise OvernightError("BROKER_OR_NSE_DAILY_VERIFICATION_FAILED")
+        frame = swing_scan._validated_rows(doc.get("bars"), cutoff)
+        last = frame.iloc[-1]
+        if _num(last["volume"], "volume") <= 0:
+            raise OvernightError("DAILY_VOLUME_UNAVAILABLE")
+        return {"ticker": ticker, "session": frame.index[-1].date(),
+                "close": money(last["close"]), "volume": dec(last["volume"]),
+                "provider": doc["provider"],
+                "dates": [stamp.date() for stamp in frame.index]}
+    except OvernightError:
+        raise
+    except Exception as exc:
+        raise OvernightError("BROKER_DAILY_DATA_UNAVAILABLE") from exc
+
+
+def _broker_settings(state):
+    policy = _policy(state)
+    return {
+        "max_volume_participation_pct": policy["max_volume_participation_pct"],
+        "slippage_bps_per_side": policy["slippage_bps_per_side"],
+        "cost_schedule": state["overnight_cost_schedule"],
+        # Label only: PaperLifecycle is never invoked and never flattens this
+        # independent overnight state.
+        "flat_by_ist": "OVERNIGHT_HOLD",
+    }
+
+
+def _marked_equity(state, quotes):
+    if any(p["ticker"] not in quotes for p in state["positions"]):
+        raise OvernightError("OPEN_POSITION_HAS_NO_VERIFIED_DAILY_MARK")
+    cash = money(state["cash_inr"])
+    exposure = sum((dec(p["quantity"]) * quotes[p["ticker"]]["close"]
+                    for p in state["positions"]), Decimal(0))
+    return money(cash + exposure), money(exposure)
+
+
+def _model_one(working, broker, plan, quote, when, session, result):
+    policy = _policy(working)
+    name, side = plan["ticker"], plan["side"]
+    currently = broker.position(name)
+    held = currently["quantity"] if currently else 0
+    if held != plan["expected_held_shares"]:
+        raise OvernightError("HOLDINGS_CHANGED_AFTER_RESEARCH_STAGING")
+    source = quote["close"]
+    if side == "SELL":
+        qty = plan["quantity"]
+        if qty > held:
+            raise OvernightError("OVERNIGHT_SELL_WOULD_SHORT")
+    else:
+        reference = dec(plan["reference_close"])
+        if abs(source / reference - 1) * 100 > policy["max_gap_pct"]:
+            result["skipped"].append({"ticker": name, "reason": "NEXT_SESSION_GAP_TOO_WIDE"})
+            return
+        slip = dec(policy["slippage_bps_per_side"]) / 10000
+        expected = money(source * (1 + slip))
+        stop, target = dec(plan["stop"]), dec(plan["target"])
+        if not stop < expected < target:
+            result["skipped"].append({"ticker": name, "reason": "NEXT_SESSION_BRACKET_INVALID"})
+            return
+        equity, exposure = _marked_equity(working, result["_quotes"])
+        active = len(working["positions"])
+        if active >= policy["max_positions"] and not currently:
+            result["skipped"].append({"ticker": name, "reason": "MAX_OPEN_POSITIONS"})
+            return
+        own_exposure = source * held
+        position_room = equity * dec(policy["max_position_pct"]) / 100 - own_exposure
+        portfolio_room = equity * dec(policy["max_portfolio_exposure_pct"]) / 100 - exposure
+        cash_room = money(working["cash_inr"]) - equity * dec(policy["cash_buffer_pct"]) / 100
+        risk_room = equity * dec(policy["max_loss_per_buy_pct"]) / 100
+        participation = _pct_floor(quote["volume"] * dec(policy["max_volume_participation_pct"]) / 100,
+                                   Decimal(1))
+        qty = min(
+            plan["quantity"], participation,
+            _pct_floor(position_room, expected),
+            _pct_floor(portfolio_room, expected),
+            _pct_floor(cash_room, expected * Decimal("1.02")),
+            _pct_floor(risk_room - Decimal("2"), expected - stop),
+        )
+        schedule = working["overnight_cost_schedule"]
+        # Small exact rounding correction; not an independent cost calculator.
+        while qty:
+            cost = fill_charges(schedule, "BUY", money(expected * qty))["total_inr"]
+            fee = money(cost)
+            reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal("0.01"))
+            reserve = money(reserve_unit * qty)
+            risk = money(qty * (expected - stop) + fee + Decimal("1"))
+            if (reserve <= broker.available_cash() and
+                    reserve <= cash_room and risk <= risk_room):
+                break
+            qty -= 1
+        if qty < 1:
+            result["skipped"].append({"ticker": name, "reason": "OVERNIGHT_RISK_OR_CASH_LIMIT"})
+            return
+        if currently is not None and plan["source_action"] != "RESIZE":
+            raise OvernightError("OVERNIGHT_DUPLICATE_POSITION")
+    order_id = "OV8|" + result["batch_id"] + "|" + side + "|" + name
+    base = {
+        "id": order_id, "ticker": name, "side": side,
+        "quantity": qty, "reserved_inr": 0.0 if side == "SELL" else float(reserve),
+        "signal_id": currently["signal_id"] if currently is not None else order_id,
+        "reason": plan["source_action"] + "_NEXT_SESSION_CLOSE_MODEL",
+        "risk_fingerprint": result["batch_id"],
+        "source_strategy": result["strategy"], "source_as_of": plan["source_date"],
+    }
+    if side == "BUY":
+        base.update({
+            "instrument_id": "NSE:" + name[:-3] + "-EQ",
+            "sector": None, "reserve_per_share_inr": float(reserve_unit),
+            "max_fill_price_inr": float(expected + Decimal("0.01")),
+            "stop_inr": float(stop), "target_inr": float(target),
+            "risk_cap_inr": float(risk),
+        })
+    order = broker.submit(base, when)
+    bar_start = datetime.combine(session, time(15, 15), IST).isoformat()
+    filled = broker.fill(order, when, {
+        "price": float(source), "provider": quote["provider"],
+        "time": datetime.combine(session, time(15, 30), IST).isoformat()
+    }, float(quote["volume"]), bar_start)
+    if order["status"] in ("PENDING", "PARTIAL"):
+        broker.cancel(order, when, "NEXT_SESSION_EOD_VOLUME_OR_CASH_UNFILLED")
+    if filled is not None:
+        result["fills"].append(filled)
+    else:
+        result["skipped"].append({"ticker": name, "reason": "SIMULATED_FILL_UNAVAILABLE"})
+    reconcile(working)
+
+
+def settle(root, strategy, *, manager=None, now=None):
+    """Use *only completed, verified broker/NSE next-session bars* for paper fills.
+
+    Preflight ALL current holdings and staged symbols first. Any unavailable
+    required price means no state is changed. One atomic, reconciled save
+    persists the entire paper settlement; replay cannot execute it again.
+    """
+    path = _path(root, strategy)
+    clock = _clock(now)
+    cutoff = swing_scan._cutoff(clock)
+    with _state_lock(path):
+        state = _load(path, strategy)
+        staged = [b for b in state["overnight_batches"] if b["status"] == "STAGED"]
+        if not staged:
+            return {"status": "NO_STAGED_BATCH", "strategy": strategy,
+                    "orders_possible": False, "paper_only": True}
+        if len(staged) != 1:
+            raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
+        batch = staged[0]
+        signal_session = _date(batch["source_date"])
+        tickers = sorted(set(p["ticker"] for p in state["positions"]) |
+                         set(a["ticker"] for a in batch["actions"]))
+        feed = manager if manager is not None else MarketDataManager(now=clock)
+        quotes = {}
+        try:
+            for ticker in tickers:
+                quotes[ticker] = _verified_daily(feed, ticker, cutoff)
+            sessions = {q["session"] for q in quotes.values()}
+            if len(sessions) != 1:
+                raise OvernightError("NEXT_SESSION_SOURCE_DATE_MISMATCH")
+            session = next(iter(sessions))
+            if not signal_session < session <= cutoff or (
+                    session - signal_session).days > 7 or (
+                    clock.date() - session).days > 3:
+                raise OvernightError("NOT_A_FRESH_NEXT_SESSION")
+            if _stamp(batch["source_generated_at"]) >= datetime.combine(
+                    session, time(9, 15), IST):
+                raise OvernightError("SIGNAL_CREATED_AFTER_NEXT_SESSION_OPEN")
+            for action in batch["actions"]:
+                later = [d for d in quotes[action["ticker"]]["dates"]
+                         if d > signal_session]
+                if later != [session]:
+                    raise OvernightError("SKIPPED_AN_INTERVENING_TRADING_SESSION")
+        except OvernightError as exc:
+            return {"status": "BLOCKED", "strategy": strategy,
+                    "reason": str(exc), "orders_possible": False, "paper_only": True}
+        working = copy.deepcopy(state)
+        broker = LocalPaperBroker(working, _broker_settings(working))
+        result = {"status": "SETTLED", "strategy": strategy, "batch_id": batch["id"],
+                  "session": session.isoformat(), "fills": [], "skipped": [],
+                  "fill_model": "NEXT_COMPLETED_SESSION_CLOSE",
+                  "execution_is_real": False, "orders_possible": False,
+                  "paper_only": True, "_quotes": quotes}
+        try:
+            for action in batch["actions"]:
+                _model_one(working, broker, action, quotes[action["ticker"]],
+                           clock, session, result)
+            working["last_marks"] = {
+                t: {"price_inr": float(q["close"]), "provider": q["provider"],
+                    "as_of": session.isoformat(),
+                    "at": datetime.combine(session, time(15, 30), IST).isoformat(),
+                    "mark_kind": "COMPLETED_EOD_BROKER_DAILY"}
+                for t, q in quotes.items() if broker.position(t) is not None
+            }
+            completed = next(b for b in working["overnight_batches"] if b["id"] == batch["id"])
+            completed.update({"status": "SETTLED", "settlement_session": session.isoformat(),
+                              "settled_at": clock.isoformat(),
+                              "simulated_fills": len(result["fills"]),
+                              "skipped": result["skipped"]})
+            working["last_settlement_session"] = session.isoformat()
+            if strategy == "positional":
+                working["weekly_reviews"] += 1
+            reconcile(working)
+            _save(path, working)
+        except Exception as exc:
+            # Fail closed: original disk ledger remains unchanged even after
+            # in-memory partial fills; sanitized reason, never credentials.
+            return {"status": "BLOCKED", "strategy": strategy, "reason": type(exc).__name__,
+                    "batch_id": batch["id"], "orders_possible": False, "paper_only": True}
+        result.pop("_quotes")
+        result["balance"] = reconcile(working)
+        return result
+
+
+def snapshot(root, strategy):
+    """Read-only shared-ledger view for Step 6 Clenow signal calculations."""
+    path = _path(root, strategy)
+    with _state_lock(path):
+        state = _load(path, strategy)
+        return {
+            "cash": float(money(state["cash_inr"])),
+            "positions": {p["ticker"]: {"shares": p["quantity"],
+                                         "entry_price": p["average_cost_inr"]}
+                          for p in state["positions"]},
+            "week_count": state["weekly_reviews"],
+        }
+
+
+def overview(root, strategy):
+    """Authoritative reconciliation; never claim a stale EOD mark is live."""
+    path = _path(root, strategy)
+    with _state_lock(path):
+        state = _load(path, strategy)
+        summary = accounting_report(state)
+        last = state["last_settlement_session"]
+        coherent = bool(last and all(
+            state["last_marks"].get(p["ticker"], {}).get("as_of") == last
+            for p in state["positions"]))
+        valuation = None
+        if coherent:
+            valuation = float(money(dec(state["cash_inr"]) + sum(
+                dec(p["quantity"]) * dec(state["last_marks"][p["ticker"]]["price_inr"])
+                for p in state["positions"])))
+        return {
+            "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+            "orders_possible": False, "paper_only": True,
+            "portfolio_id": state["portfolio_id"], "accounting": summary,
+            "eod_marked_equity_inr": valuation,
+            "valuation_status": "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK",
+            "last_settlement_session": last, "weekly_reviews": state["weekly_reviews"],
+            "batches": [{key: b.get(key) for key in
+                         ("id", "status", "source_date", "settlement_session", "simulated_fills")}
+                        for b in state["overnight_batches"]],
+        }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m india_trader overnight-paper",
+                                     description="Isolated cash equity overnight PAPER portfolios")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("init", "stage", "settle", "overview", "snapshot"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--strategy", choices=sorted(STRATEGIES), required=True)
+        sub.add_argument("--root", default=".")
+        if command == "init":
+            sub.add_argument("--capital", required=True)
+        if command == "stage":
+            sub.add_argument("--report-file", required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "init":
+            result = initialize(args.root, args.strategy, args.capital)
+        elif args.command == "stage":
+            source = Path(args.report_file)
+            if not source.is_file() or source.is_symlink() or source.stat().st_size > 2_000_000:
+                raise OvernightError("INVALID_RESEARCH_REPORT_FILE")
+            result = stage(args.root, args.strategy,
+                           json.loads(source.read_text(encoding="utf-8")))
+        elif args.command == "settle":
+            result = settle(args.root, args.strategy)
+        elif args.command == "snapshot":
+            result = {"status": "PAPER_SNAPSHOT", "strategy": args.strategy,
+                      "orders_possible": False, "snapshot": snapshot(args.root, args.strategy)}
+        else:
+            result = overview(args.root, args.strategy)
+        print(json.dumps(result, allow_nan=False, sort_keys=True))
+        return 0 if result.get("status") not in ("BLOCKED", "REJECTED") else 2
+    except (OvernightError, ValueError, OSError, KeyError, TypeError) as exc:
+        print(json.dumps({"status": "REJECTED", "strategy": args.strategy,
+                          "orders_possible": False, "reason": type(exc).__name__},
+                         allow_nan=False, sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
