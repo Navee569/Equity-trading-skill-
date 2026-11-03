@@ -169,7 +169,7 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
-        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper",
+        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "overnight",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],
                          ["127.0.0.1:${DAY_TRADER_PORT:-8787}:8080"])
@@ -178,12 +178,14 @@ class ComposeConfigurationTests(unittest.TestCase):
         self.assertEqual(set(compose["volumes"]), {"trader_data", "codex_home"})
         self.assertEqual(services["committee"]["volumes"],
                          ["trader_data:/app/trader", "codex_home:/data/codex"])
+        self.assertEqual(services["overnight"]["volumes"],
+                         ["trader_data:/app/trader", "codex_home:/data/codex"])
         self.assertTrue(all(services[name]["restart"] == "unless-stopped"
                             for name in services if name != "maintenance"))
         self.assertTrue(all("--event-driven" in services[name]["command"]
-                            for name in ("scanner", "committee", "paper", "notifications")))
+                            for name in ("scanner", "committee", "paper", "overnight", "notifications")))
         self.assertTrue(all("orchestrator" in services[name]["depends_on"]
-                            for name in ("scanner", "committee", "paper", "notifications")))
+                            for name in ("scanner", "committee", "paper", "overnight", "notifications")))
 
     def test_optional_provider_secrets_are_worker_only(self):
         import yaml
@@ -191,7 +193,9 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         for filename in ("compose.upstox.yaml", "compose.fyers.yaml"):
             config = yaml.safe_load((root / filename).read_text(encoding="utf-8"))
-            self.assertEqual(set(config["services"]), {"scanner", "paper", "backend"})
+            self.assertEqual(set(config["services"]), {"scanner", "paper", "overnight", "backend"})
+            self.assertEqual(config["overnight"]["secrets"],
+                             config["scanner"]["secrets"])
             self.assertTrue(all(value["file"].startswith("./secrets/")
                                 for value in config["secrets"].values()))
 
