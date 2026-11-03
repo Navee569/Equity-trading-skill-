@@ -560,6 +560,100 @@ def settle(root, strategy, *, manager=None, now=None):
 
 
 
+
+def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8):
+    """Monitor persisted positions independently of AI; stage future exit only.
+
+    Stops are checked only against final EOD broker/NSE closes; no intraday stop
+    execution is implied. Missing data blocks without modifying cash or marks.
+    An exit can settle only on a later completed trading session.
+    """
+    from .market_scanner import trading_day
+    path=_path(root,strategy)
+    clock=_clock(now)
+    if not trading_day(clock.date())[0] or clock.time()<time(18,0):
+        return {"status":"NOT_FINAL_EOD","strategy":strategy,
+                "orders_possible":False,"paper_only":True}
+    if type(trailing_pct) not in (int,float) or not 0<=trailing_pct<=20:
+        raise OvernightError("INVALID_TRAILING_STOP_SETTING")
+    cutoff=swing_scan._cutoff(clock)
+    with _state_lock(path):
+        state=_load(path,strategy)
+        if not state["positions"]:
+            return {"status":"NO_OPEN_OVERNIGHT_POSITIONS","strategy":strategy,
+                    "orders_possible":False,"paper_only":True}
+        staged=next((b for b in state["overnight_batches"]
+                     if b["status"]=="STAGED"),None)
+        if staged:
+            return {"status":"STAGED_BATCH_PRIORITY","strategy":strategy,
+                    "batch_id":staged["id"],"orders_possible":False}
+        if state.get("last_monitor_session")==cutoff.isoformat():
+            return {"status":"ALREADY_MONITORED_EOD","strategy":strategy,
+                    "orders_possible":False}
+        quotes={}
+        try:
+            feed=manager if manager is not None else MarketDataManager(now=clock)
+            for pos in state["positions"]:
+                item=_verified_daily(feed,pos["ticker"],cutoff)
+                if item["session"]!=cutoff:
+                    raise OvernightError("MONITOR_NEEDS_EXACT_COMPLETED_SESSION")
+                quotes[pos["ticker"]]=item
+        except Exception:
+            return {"status":"BLOCKED_MISSING_VERIFIED_EOD","strategy":strategy,
+                    "orders_possible":False}
+        working=copy.deepcopy(state)
+        triggers=[]
+        for pos in working["positions"]:
+            quote=quotes[pos["ticker"]]
+            last=quote["close"]
+            previous_high=_num(pos["high_water_inr"],"high_water")
+            high=max(previous_high,last)
+            trailing=money(high*(1-dec(trailing_pct)/100))
+            base=_num(pos["stop_inr"],"stop")
+            stop=max(base,_num(pos.get("trailing_stop_inr",base),"trail"),trailing)
+            pos["high_water_inr"]=float(high)
+            pos["trailing_stop_inr"]=float(money(stop))
+            if last<=stop:
+                triggers.append({
+                    "ticker":pos["ticker"],"side":"SELL",
+                    "quantity":pos["quantity"],"reference_close":float(last),
+                    "stop":None,"target":None,"source_action":"EOD_STOP_MONITOR",
+                    "expected_held_shares":pos["quantity"],
+                    "source_date":cutoff.isoformat(),
+                })
+        working["last_marks"]={
+            **working["last_marks"],
+            **{ticker:{"price_inr":float(info["close"]),
+                        "provider":info["provider"],
+                        "as_of":cutoff.isoformat(),
+                        "at":datetime.combine(cutoff,time(15,30),IST).isoformat(),
+                        "mark_kind":"COMPLETED_EOD_BROKER_DAILY"}
+               for ticker,info in quotes.items()},
+        }
+        working["last_monitor_session"]=cutoff.isoformat()
+        if triggers:
+            if len(working["overnight_batches"])>=MAX_BATCHES:
+                raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
+            digest=hashlib.sha256(json.dumps({
+                "strategy":strategy,"source":"EOD_STOP_MONITOR",
+                "as_of":cutoff.isoformat(),"actions":triggers},
+                sort_keys=True,allow_nan=False).encode()).hexdigest()[:32]
+            working["overnight_batches"].append({
+                "id":digest,"status":"STAGED",
+                "source_date":cutoff.isoformat(),
+                "source_generated_at":clock.isoformat(),
+                "staged_at":clock.isoformat(),"actions":triggers,
+                "settlement_session":None,"settled_at":None,
+                "source_kind":"EOD_PROTECTIVE_MONITOR",
+            })
+        reconcile(working)
+        _save(path,working)
+        return {"status":"STOP_EXITS_STAGED" if triggers else "EOD_MONITORED",
+                "strategy":strategy,"session":cutoff.isoformat(),
+                "triggers":len(triggers),
+                "orders_possible":False,"paper_only":True}
+
+
 def cancel_staged(root, strategy, batch_id, reason, *, now=None):
     """Explicit, auditable cancellation; never alter a settled fill history."""
     path = _path(root, strategy)
@@ -609,7 +703,7 @@ def overview(root, strategy):
     with _state_lock(path):
         state = _load(path, strategy)
         summary = accounting_report(state)
-        last = state["last_settlement_session"]
+        last = state.get("last_monitor_session") or state["last_settlement_session"]
         coherent = bool(last and all(
             state["last_marks"].get(p["ticker"], {}).get("as_of") == last
             for p in state["positions"]))
@@ -623,8 +717,13 @@ def overview(root, strategy):
             "orders_possible": False, "paper_only": True,
             "portfolio_id": state["portfolio_id"], "accounting": summary,
             "eod_marked_equity_inr": valuation,
-            "valuation_status": "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK",
-            "last_settlement_session": last, "weekly_reviews": state["weekly_reviews"],
+            "valuation_status": ("LAST_VERIFIED_EOD" if coherent and
+                               state.get("last_monitor_session") else
+                               "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK"),
+            "last_settlement_session": state["last_settlement_session"],
+            "last_monitor_session": state.get("last_monitor_session"),
+            "last_mark_session": last,
+            "weekly_reviews": state["weekly_reviews"],
             "batches": [{key: b.get(key) for key in
                          ("id", "status", "source_date", "settlement_session", "simulated_fills",
                           "cancel_reason")}
@@ -636,7 +735,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m india_trader overnight-paper",
                                      description="Isolated cash equity overnight PAPER portfolios")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "stage", "settle", "cancel", "overview", "snapshot"):
+    for command in ("init", "stage", "settle", "monitor", "cancel", "overview", "snapshot"):
         sub = commands.add_parser(command)
         sub.add_argument("--strategy", choices=sorted(STRATEGIES), required=True)
         sub.add_argument("--root", default=".")
@@ -661,6 +760,8 @@ def main(argv=None):
                            json.loads(source.read_text(encoding="utf-8")))
         elif args.command == "settle":
             result = settle(args.root, args.strategy)
+        elif args.command == "monitor":
+            result = monitor_eod(args.root, args.strategy)
         elif args.command == "cancel":
             result = cancel_staged(args.root, args.strategy,
                                    args.batch_id, args.reason)
