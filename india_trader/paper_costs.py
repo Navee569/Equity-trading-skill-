@@ -17,7 +17,8 @@ FIELDS = {"market", "brokerage_bps", "brokerage_cap_inr", "stt_buy_bps",
 
 def validate_schedule(raw):
     if not isinstance(raw, dict) or set(raw) != FIELDS or \
-            raw["market"] != "NSE_CASH_INTRADAY_ILLUSTRATIVE":
+            raw["market"] not in ("NSE_CASH_INTRADAY_ILLUSTRATIVE",
+                                   "NSE_CASH_DELIVERY_ILLUSTRATIVE"):
         raise ValueError("invalid paper cost schedule")
     for key in FIELDS - {"market"}:
         value = dec(raw[key])
