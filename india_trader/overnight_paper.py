@@ -547,6 +547,35 @@ def settle(root, strategy, *, manager=None, now=None):
         return result
 
 
+
+def cancel_staged(root, strategy, batch_id, reason, *, now=None):
+    """Explicit, auditable cancellation; never alter a settled fill history."""
+    path = _path(root, strategy)
+    clock = _clock(now)
+    allowed = {"USER_WITHDREW", "MISSED_SETTLEMENT", "SOURCE_REVOKED",
+               "BROKER_DATA_UNAVAILABLE"}
+    if not isinstance(batch_id, str) or len(batch_id) != 32 or any(
+            char not in "0123456789abcdef" for char in batch_id) or reason not in allowed:
+        raise OvernightError("INVALID_OVERNIGHT_CANCELLATION_REQUEST")
+    with _state_lock(path):
+        state = _load(path, strategy)
+        rows = [item for item in state["overnight_batches"] if item["id"] == batch_id]
+        if len(rows) != 1:
+            raise OvernightError("UNKNOWN_OVERNIGHT_BATCH")
+        batch = rows[0]
+        if batch["status"] == "CANCELLED":
+            return {"status": "ALREADY_CANCELLED", "batch_id": batch_id,
+                    "strategy": strategy, "orders_possible": False}
+        if batch["status"] != "STAGED":
+            raise OvernightError("SETTLED_OVERNIGHT_BATCH_CANNOT_BE_CANCELLED")
+        batch["status"] = "CANCELLED"
+        batch["cancelled_at"] = clock.isoformat()
+        batch["cancel_reason"] = reason
+        _save(path, state)
+        return {"status": "CANCELLED", "batch_id": batch_id,
+                "reason": reason, "strategy": strategy, "orders_possible": False}
+
+
 def snapshot(root, strategy):
     """Read-only shared-ledger view for Step 6 Clenow signal calculations."""
     path = _path(root, strategy)
@@ -584,7 +613,8 @@ def overview(root, strategy):
             "valuation_status": "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK",
             "last_settlement_session": last, "weekly_reviews": state["weekly_reviews"],
             "batches": [{key: b.get(key) for key in
-                         ("id", "status", "source_date", "settlement_session", "simulated_fills")}
+                         ("id", "status", "source_date", "settlement_session", "simulated_fills",
+                          "cancel_reason")}
                         for b in state["overnight_batches"]],
         }
 
@@ -593,7 +623,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m india_trader overnight-paper",
                                      description="Isolated cash equity overnight PAPER portfolios")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "stage", "settle", "overview", "snapshot"):
+    for command in ("init", "stage", "settle", "cancel", "overview", "snapshot"):
         sub = commands.add_parser(command)
         sub.add_argument("--strategy", choices=sorted(STRATEGIES), required=True)
         sub.add_argument("--root", default=".")
@@ -601,6 +631,11 @@ def main(argv=None):
             sub.add_argument("--capital", required=True)
         if command == "stage":
             sub.add_argument("--report-file", required=True)
+        if command == "cancel":
+            sub.add_argument("--batch-id", required=True)
+            sub.add_argument("--reason", choices=[
+                "USER_WITHDREW", "MISSED_SETTLEMENT", "SOURCE_REVOKED",
+                "BROKER_DATA_UNAVAILABLE"], required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
@@ -613,6 +648,9 @@ def main(argv=None):
                            json.loads(source.read_text(encoding="utf-8")))
         elif args.command == "settle":
             result = settle(args.root, args.strategy)
+        elif args.command == "cancel":
+            result = cancel_staged(args.root, args.strategy,
+                                   args.batch_id, args.reason)
         elif args.command == "snapshot":
             result = {"status": "PAPER_SNAPSHOT", "strategy": args.strategy,
                       "orders_possible": False, "snapshot": snapshot(args.root, args.strategy)}

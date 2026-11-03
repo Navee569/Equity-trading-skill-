@@ -532,3 +532,52 @@ class OvernightPaperTests(unittest.TestCase):
                 with self.assertRaises(ov.OvernightError):
                     self._stage(report=report)
         self.assertEqual(self._state()["overnight_batches"],[])
+
+    def test_45_staged_batch_can_be_cancelled_with_explicit_id_reason(self):
+        self._init()
+        batch=self._stage()
+        receipt=ov.cancel_staged(self.root,"swing",batch["batch_id"],
+                                 "MISSED_SETTLEMENT",now=SETTLE_TIME)
+        self.assertEqual(receipt["status"],"CANCELLED")
+        state=self._state()
+        self.assertEqual(state["overnight_batches"][0]["status"],"CANCELLED")
+        self.assertEqual(state["overnight_batches"][0]["cancel_reason"],
+                         "MISSED_SETTLEMENT")
+        self.assertEqual(state["orders"],[])
+        self.assertEqual(state["positions"],[])
+        self.assertEqual(ov.settle(self.root,"swing",manager=NextDayFeed(),
+                                   now=SETTLE_TIME)["status"],"NO_STAGED_BATCH")
+        self.assertEqual(paper_accounting.reconcile(state)["status"],"BALANCED")
+
+    def test_46_cancel_is_idempotent_and_does_not_rewrite_ledger(self):
+        self._init()
+        batch=self._stage()
+        ov.cancel_staged(self.root,"swing",batch["batch_id"],
+                         "USER_WITHDREW",now=SETTLE_TIME)
+        before=ov._path(self.root,"swing").read_bytes()
+        again=ov.cancel_staged(self.root,"swing",batch["batch_id"],
+                               "USER_WITHDREW",now=SETTLE_TIME)
+        self.assertEqual(again["status"],"ALREADY_CANCELLED")
+        self.assertEqual(before,ov._path(self.root,"swing").read_bytes())
+
+    def test_47_cannot_cancel_a_settled_batch_or_invalid_identifier(self):
+        self._roundtrip()
+        token=self._state()["overnight_batches"][0]["id"]
+        with self.assertRaisesRegex(ov.OvernightError,"CANNOT_BE_CANCELLED"):
+            ov.cancel_staged(self.root,"swing",token,"SOURCE_REVOKED",
+                             now=SECOND_TIME)
+        for token,reason in (("../ledger","SOURCE_REVOKED"),
+                              ("a"*32,"arbitrary-user-secret")):
+            with self.subTest(token=token):
+                with self.assertRaises(ov.OvernightError):
+                    ov.cancel_staged(self.root,"swing",token,reason,now=SECOND_TIME)
+
+    def test_48_cancel_cli_rejects_uninitialized_or_unknown_batch(self):
+        with patch("sys.stdout",new_callable=StringIO) as printer:
+            code=ov.main(["cancel","--strategy","swing",
+                  "--root",str(self.root),"--batch-id","f"*32,
+                  "--reason","USER_WITHDREW"])
+            response=json.loads(printer.getvalue())
+        self.assertEqual(code,2)
+        self.assertEqual(response["status"],"REJECTED")
+        self.assertFalse(response["orders_possible"])
