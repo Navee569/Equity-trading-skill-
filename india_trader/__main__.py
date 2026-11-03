@@ -58,6 +58,9 @@ def load_bars(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "step11-preflight":
+        from . import step11_audit
+        return step11_audit.main(argv[1:])
     if argv and argv[0] == "overnight-backtest-archive":
         from . import backtest_archive
         return backtest_archive.main(argv[1:])
