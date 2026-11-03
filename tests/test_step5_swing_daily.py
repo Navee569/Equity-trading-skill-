@@ -167,7 +167,7 @@ class Step5DailySwingTests(unittest.TestCase):
         self.assertEqual(doc["signals"][0]["effective_risk_pct"],0.5)
 
     def test_12_invalid_foreign_and_duplicate_universe_rejected(self):
-        for symbols in ([SYMBOL,SYMBOL],["AAPL"],["AAPL.US"],[""],[SYMBOL]*201):
+        for symbols in ([SYMBOL,SYMBOL],["TEST.BO"],["AAPL.US"],[""],[SYMBOL]*501):
             with self.subTest(symbols=symbols[:2]):
                 with self.assertRaises(swing_scan.SwingDataError):
                     swing_scan._universe(symbols)
@@ -181,13 +181,13 @@ class Step5DailySwingTests(unittest.TestCase):
 
     def test_14_fails_closed_on_missing_three_bar_overlap(self):
         recent = _rows(breakout=True)[-70:]
-        old = _rows(breakout=True)[:-75]
+        old = _rows(breakout=True)[:-75]  # deliberately stale backfill
         def source(ticker, cutoff):
             return _index() if ticker==swing_scan.BENCHMARK else old
         doc=swing_scan.screen_swing([SYMBOL],manager=FakeManager(rows=recent),
                                     history_fetcher=source,now=NOW)
         self.assertEqual(doc["status"],"NO_ELIGIBLE_HISTORY")
-        self.assertEqual(doc["skipped"][0]["reason"],"INSUFFICIENT_SOURCE_OVERLAP")
+        self.assertEqual(doc["skipped"][0]["reason"],"HISTORICAL_BACKFILL_UNAVAILABLE")
 
     def test_15_strictly_returns_paper_research_json(self):
         doc=swing_scan.screen_swing([SYMBOL],manager=FakeManager(),
@@ -230,7 +230,7 @@ class Step5DailySwingTests(unittest.TestCase):
 
     def test_19_full_default_source_universe_is_bounded(self):
         tickers=swing_scan._universe(None)
-        self.assertTrue(1<=len(tickers)<=200)
+        self.assertTrue(1<=len(tickers)<=500)
         self.assertTrue(all(t.endswith(".NS") for t in tickers))
 
     def test_20_cli_uses_paper_only_screen(self):

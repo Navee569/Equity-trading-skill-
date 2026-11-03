@@ -22,7 +22,7 @@ from vendor.momentum_swing_india.backend.position_sizing import SizingConfig, si
 
 HISTORY_MIN = 260
 INDEX_MIN = 200
-MAX_SYMBOLS = 200
+MAX_SYMBOLS = 500
 MAX_BARS = 800
 LATEST_MAX_AGE_DAYS = 7
 OVERLAP_TOLERANCE = 0.02
@@ -64,6 +64,17 @@ def _number(value, key, allow_zero=False) -> float:
     if not math.isfinite(result) or (result < 0 if allow_zero else result <= 0):
         raise SwingDataError("INVALID_" + key.upper())
     return result
+
+
+def _safe_json_numbers(value):
+    """Never allow the upstream indicator's NaN or Infinity into JSON output."""
+    if isinstance(value, dict):
+        return {key: _safe_json_numbers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe_json_numbers(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 def _validated_rows(rows, cutoff: date, *, max_age=LATEST_MAX_AGE_DAYS) -> pd.DataFrame:
@@ -277,7 +288,12 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
         if sized["qty"] <= 0:
             result["watchlist"].append({**row, "blocked_by_zero_quantity": True})
             continue
-        proposal = signal.to_dict()
+        raw_signal = signal.to_dict()
+        invalid_indicators = [key for key, val in raw_signal.items()
+                              if isinstance(val, float) and not math.isfinite(val)]
+        proposal = _safe_json_numbers(raw_signal)
+        if invalid_indicators:
+            proposal["nonfinite_source_fields"] = invalid_indicators
         proposal.update({"ticker": ticker, "momentum_rank": rank, "as_of": benchmark_day.isoformat(),
                          "source_quality": result["source_quality"][ticker],
                          "sizing": sized, "effective_risk_pct": round(effective_risk_pct * 100, 3),
