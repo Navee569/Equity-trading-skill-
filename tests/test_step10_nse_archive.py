@@ -124,9 +124,9 @@ class NSEFormatImportTests(unittest.TestCase):
             price = 100 + n * 0.14
             (self.bhav / f"sec_bhavdata_full_{day:%d%m%Y}.csv").write_text(
                 ("SYMBOL,SERIES,DATE1,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,"
-                 "CLOSE_PRICE,TTL_TRD_QNTY\\n") +
+                 "CLOSE_PRICE,TTL_TRD_QNTY\n") +
                 (f"TCS,EQ,{day:%d-%b-%Y},{price:.2f},{price + 2:.2f},"
-                 f"{price - 2:.2f},{price:.2f},1000000\\n"), encoding="utf-8")
+                 f"{price - 2:.2f},{price:.2f},1000000\n"), encoding="utf-8")
         tape, sources = self.build()
         self.assertEqual(len(sources), 320)
         self.assertEqual(len(ReplayTape(tape).sessions), 320)
