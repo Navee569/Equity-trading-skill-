@@ -183,7 +183,7 @@ def snapshot(root, now=None):
                 "account": None, "research": None, "backtest": {"status":"NOT_VERIFIED"}}
             continue
         try:
-            account = overnight_overview(root, strategy)
+            overnight_account = overnight_overview(root, strategy)
             saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
                                 2_000_000)
             saved = saved or {}
@@ -202,7 +202,7 @@ def snapshot(root, now=None):
             }
             overnight_projection[strategy] = {
                 "status": "ACTIVE", "strategy": strategy, "paper_only": True,
-                "orders_possible": False, "account": account,
+                "orders_possible": False, "account": overnight_account,
                 "research": research, "backtest": {"status":"NOT_VERIFIED",
                     "reason":"Point-in-time history and costs not independently certified"},
             }

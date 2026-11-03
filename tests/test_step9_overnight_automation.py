@@ -170,8 +170,8 @@ class Step9Automation(unittest.TestCase):
         self.cfg["swing"]["enabled"]=False
         self.cfg["positional"]["enabled"]=True
         result=self._run(manager=PosManager(),history_fetcher=historical_source())
-        self.assertEqual(result["strategies"][0]["status"],"ENTRY_AUTOMATION_DISABLED")
-        self.assertEqual(result["strategies"][1]["status"],"WAIT_WEEKLY_REVIEW_DAY")
+        self.assertEqual(result["strategies"][0]["strategy"],"positional")
+        self.assertEqual(result["strategies"][0]["status"],"WAIT_WEEKLY_REVIEW_DAY")
         self.assertEqual(self._batches("positional"),[])
 
     def test_15_positional_configured_weekday_stages_original_weekly_actions(self):
@@ -180,7 +180,8 @@ class Step9Automation(unittest.TestCase):
         self.cfg["positional"]["enabled"]=True
         self.cfg["positional"]["review_weekday"]=1
         result=self._run(manager=PosManager(),history_fetcher=historical_source())
-        self.assertEqual(result["strategies"][1]["status"],"STAGED")
+        self.assertEqual(result["strategies"][0]["strategy"],"positional")
+        self.assertEqual(result["strategies"][0]["status"],"STAGED")
         self.assertEqual(self._batches("positional")[0]["status"],"STAGED")
         self.assertTrue((self.root/runner.REPORT_DIR/"positional.json").exists())
 
@@ -261,6 +262,8 @@ class Step9Automation(unittest.TestCase):
         self._account()
         self._run()
         view=web_snapshot(self.root,SIGNAL_TIME)
+        self.assertEqual(view["overnight"]["swing"]["status"],"ACTIVE",
+                         view["health"]["errors"])
         screen=view["overnight"]["swing"]["research"]
         self.assertEqual(screen["status"],"SCANNED")
         self.assertTrue(screen["signals"])
