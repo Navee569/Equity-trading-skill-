@@ -329,7 +329,10 @@ class OvernightPaperTests(unittest.TestCase):
         self.assertEqual(doc["fills"][0]["quantity"],1)
         state=self._state()
         self.assertEqual(state["positions"][0]["quantity"],1)
-        self.assertEqual(state["orders"][0]["status"],"CANCELLED")
+        self.assertEqual(state["orders"][0]["status"],"FILLED")
+        self.assertEqual(len(doc["sizing_reductions"]),1)
+        self.assertEqual(doc["sizing_reductions"][0]["approved_shares"],1)
+        self.assertGreater(doc["sizing_reductions"][0]["requested_shares"],1)
         self.assertEqual(paper_accounting.reconcile(state)["status"],"BALANCED")
 
     def test_25_zero_next_session_volume_blocks_whole_batch(self):
@@ -499,3 +502,33 @@ class OvernightPaperTests(unittest.TestCase):
         path.write_text(json.dumps(ledger))
         with self.assertRaisesRegex(ov.OvernightError,"OVERNIGHT_ASSUMPTIONS_CHANGED"):
             ov.overview(self.root,"swing")
+
+    def test_43_low_volume_positional_exit_is_partial_and_remainder_cancelled(self):
+        self._roundtrip("positional")
+        held=self._state("positional")["positions"][0]["quantity"]
+        self.assertGreater(held,1)
+        self._stage("positional",self._sell_report(held),now=SETTLE_TIME)
+        feed=NextDayFeed({NAME:self.pentry},day=SECOND_DAY,volume=20)
+        doc=ov.settle(self.root,"positional",manager=feed,now=SECOND_TIME)
+        self.assertEqual(doc["status"],"SETTLED")
+        self.assertEqual(len(doc["fills"]),1)
+        self.assertEqual(doc["fills"][0]["quantity"],1)
+        state=self._state("positional")
+        self.assertEqual(state["positions"][0]["quantity"],held-1)
+        self.assertEqual(state["orders"][-1]["status"],"CANCELLED")
+        self.assertEqual(paper_accounting.reconcile(state)["status"],"BALANCED")
+
+    def test_44_malformed_source_shapes_fail_closed_without_creating_batch(self):
+        self._init()
+        for edit in ("sizing","signals","source_quality"):
+            report=copy.deepcopy(self.sreport)
+            if edit=="sizing":
+                report["signals"][0]["sizing"]="malformed"
+            elif edit=="signals":
+                report["signals"]=None
+            else:
+                report["source_quality"]=42
+            with self.subTest(edit=edit):
+                with self.assertRaises(ov.OvernightError):
+                    self._stage(report=report)
+        self.assertEqual(self._state()["overnight_batches"],[])

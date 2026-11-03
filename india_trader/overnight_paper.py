@@ -202,8 +202,10 @@ def _report_actions(report, strategy, state, clock):
     if not isinstance(raw_rows, list) or len(raw_rows) > MAX_ACTIONS:
         raise OvernightError("INVALID_RESEARCH_ACTION_COUNT")
     held = {p["ticker"]: p["quantity"] for p in state["positions"]}
-    ranks = {row.get("ticker"): row for row in report.get("ranked", [])
-             if isinstance(row, dict)} if strategy == "positional" else {}
+    rank_rows = report.get("ranked", []) if strategy == "positional" else []
+    if not isinstance(rank_rows, list):
+        raise OvernightError("INVALID_POSITIONAL_RANKINGS")
+    ranks = {row.get("ticker"): row for row in rank_rows if isinstance(row, dict)}
     actions, seen = [], set()
     for raw in raw_rows:
         if not isinstance(raw, dict):
@@ -228,7 +230,10 @@ def _report_actions(report, strategy, state, clock):
                     raw.get("as_of") != session.isoformat()) or (
                     raw.get("requires_next_session_validation") is not True):
                 raise OvernightError("INVALID_SWING_SOURCE_PROPOSAL")
-            qty = _qty(raw.get("sizing", {}).get("qty"))
+            size = raw.get("sizing")
+            if not isinstance(size, dict):
+                raise OvernightError("MISSING_SWING_SOURCE_SIZING")
+            qty = _qty(size.get("qty"))
             entry = _num(raw.get("entry"), "entry")
             stop = _num(raw.get("stop"), "stop")
             target = _num(raw.get("t2"), "target")
@@ -417,6 +422,12 @@ def _model_one(working, broker, plan, quote, when, session, result):
         if qty < 1:
             result["skipped"].append({"ticker": name, "reason": "OVERNIGHT_RISK_OR_CASH_LIMIT"})
             return
+        if qty < plan["quantity"]:
+            result["sizing_reductions"].append({
+                "ticker": name, "requested_shares": plan["quantity"],
+                "approved_shares": qty,
+                "reason": "VOLUME_CASH_CONCENTRATION_OR_RISK_CAP",
+            })
         if currently is not None and plan["source_action"] != "RESIZE":
             raise OvernightError("OVERNIGHT_DUPLICATE_POSITION")
     order_id = "OV8|" + result["batch_id"] + "|" + side + "|" + name
@@ -501,6 +512,7 @@ def settle(root, strategy, *, manager=None, now=None):
         broker = LocalPaperBroker(working, _broker_settings(working))
         result = {"status": "SETTLED", "strategy": strategy, "batch_id": batch["id"],
                   "session": session.isoformat(), "fills": [], "skipped": [],
+                  "sizing_reductions": [],
                   "fill_model": "NEXT_COMPLETED_SESSION_CLOSE",
                   "execution_is_real": False, "orders_possible": False,
                   "paper_only": True, "_quotes": quotes}
