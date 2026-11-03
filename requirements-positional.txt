@@ -1,0 +1,2 @@
+# Clenow regression indicators and weekly signal source dependencies
+scipy>=1.10,<2
