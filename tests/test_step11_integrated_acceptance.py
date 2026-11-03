@@ -271,5 +271,15 @@ class Step11Preflight(unittest.TestCase):
                          "DELEGATED_TO_CODEX_EXCEPTION_NOT_PASSED")
 
 
+    def test_18_master_switch_alone_never_means_runtime_is_ready(self):
+        cfg = self.config(automation_enabled=True)
+        self.save_config(cfg)
+        result = audit.inspect(self.root)
+        self.assertEqual(result["status"], "SAFE_NOT_CONFIGURED")
+        self.assertEqual(result["accounts_present"], 0)
+        self.assertEqual(result["failed_areas"], [])
+
+
+
 if __name__ == "__main__":
     unittest.main()
