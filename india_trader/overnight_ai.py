@@ -54,6 +54,10 @@ def veto_buys(root, strategy, report, *, now=None, adapter=None):
     if clock.tzinfo is None:
         raise CommitteeError("INVALID_CLOCK")
     import copy
+    from datetime import time
+    from .market_scanner import trading_day
+    if not trading_day(clock.date())[0] or clock.time()<time(18,0):
+        raise CommitteeError("EOD_AI_REQUIRES_COMPLETED_NSE_SESSION")
     safe=copy.deepcopy(report)
     field="signals" if strategy=="swing" else "proposals"
     rows=safe.get(field)
@@ -69,6 +73,29 @@ def veto_buys(root, strategy, report, *, now=None, adapter=None):
     if len(buys)>config["max_candidates_per_cycle"]:
         # Bound calls and fail closed rather than silently truncate a portfolio.
         return _reject(safe,field,strategy,"AI_CANDIDATE_BATCH_LIMIT")
+    # Share the effective per-day budget with the original intraday committee.
+    # EOD runs only after intraday admission is closed, so read its final
+    # usage snapshot without ever mutating intraday decisions or state.
+    intraday_path=Path(root)/"trader/state/ai-committee.json"
+    try:
+        intraday=_state(intraday_path,clock.date().isoformat())
+        used=intraday["usage"]
+        config=copy.deepcopy(config)
+        config["max_calls_per_day"]-=used["calls"]
+        config["max_estimated_tokens_per_day"]-=used["tokens"]
+        for spec in config["analysts"]+[config["judge"]]:
+            agent=used["by_agent"].get(spec["id"],{})
+            spec["max_calls_per_day"]-=agent.get("calls",0)
+            spec["max_tokens_per_day"]-=agent.get("tokens",0)
+        if config["max_calls_per_day"] < 2 or (
+                config["max_estimated_tokens_per_day"] < 1000):
+            return _reject(safe,field,strategy,"COMBINED_AI_USAGE_BUDGET_EXHAUSTED")
+        if any(spec["max_calls_per_day"]<=0 or
+               spec["max_tokens_per_day"]<1000 for spec in
+               [s for s in config["analysts"] if s["enabled"]]+[config["judge"]]):
+            return _reject(safe,field,strategy,"COMBINED_AI_USAGE_BUDGET_EXHAUSTED")
+    except (CommitteeError,KeyError,TypeError,ValueError):
+        return _reject(safe,field,strategy,"COMBINED_AI_USAGE_STATE_UNAVAILABLE")
     state_path=Path(root)/ROOT_STATE
     digest=hashlib.sha256(json.dumps({
         "strategy":strategy,"as_of":report.get("as_of"),"buys":buys},

@@ -298,3 +298,28 @@ class OvernightAPITests(AIAndWebStep9):
             response=client.put("/api/settings/overnight",headers=auth,json=corrupt)
             self.assertEqual(response.status_code,400)
             self.assertEqual(overnight_settings.load(self.root),clean)
+
+    def test_23_shared_eod_ai_budget_counts_prior_intraday_usage(self):
+        from india_trader.ai_committee import _blank_state, _save
+        config=json.loads((self.root/"examples/ai_committee_config.json").read_text())
+        intraday=_blank_state(SIGNAL_TIME.date().isoformat())
+        intraday["usage"]["calls"]=config["max_calls_per_day"]
+        path=self.root/"trader/state/ai-committee.json"
+        _save(path,intraday)
+        adapter=FakeReviewAdapter("SELECT")
+        report,status=overnight_ai.veto_buys(
+            self.root,"swing",self.sreport,now=SIGNAL_TIME,adapter=adapter)
+        self.assertEqual(report["signals"],[])
+        self.assertEqual(status["status"],"COMBINED_AI_USAGE_BUDGET_EXHAUSTED")
+        self.assertEqual(adapter.calls,[])
+        self.assertEqual(json.loads(path.read_text())["usage"]["calls"],
+                         config["max_calls_per_day"])
+
+    def test_24_eod_ai_refuses_market_hours_and_weekend_even_with_buys(self):
+        intraday=SIGNAL_TIME.replace(hour=14)
+        saturday=SIGNAL_TIME.replace(day=7)
+        for clock in (intraday,saturday):
+            with self.subTest(clock=clock):
+                with self.assertRaises(ValueError):
+                    overnight_ai.veto_buys(self.root,"swing",self.sreport,
+                                           now=clock,adapter=FakeReviewAdapter())
