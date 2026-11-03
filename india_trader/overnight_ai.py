@@ -49,13 +49,15 @@ def veto_buys(root, strategy, report, *, now=None, adapter=None):
     if strategy not in ("swing","positional") or report.get("orders_possible") is not False:
         raise CommitteeError("INVALID_OVERNIGHT_AI_SOURCE")
     clock=(datetime.now(IST) if now is None else now.astimezone(IST))
+    if not isinstance(now,datetime) and now is not None:
+        raise CommitteeError("INVALID_CLOCK")
     if clock.tzinfo is None:
         raise CommitteeError("INVALID_CLOCK")
     import copy
     safe=copy.deepcopy(report)
     field="signals" if strategy=="swing" else "proposals"
     rows=safe.get(field)
-    if not isinstance(rows,list):
+    if not isinstance(rows,list) or any(not isinstance(r,dict) for r in rows):
         raise CommitteeError("INVALID_OVERNIGHT_AI_CANDIDATES")
     buys=[row for row in rows if isinstance(row,dict) and _active_buy(row,strategy)]
     if not buys:
