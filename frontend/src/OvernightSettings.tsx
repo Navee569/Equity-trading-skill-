@@ -32,10 +32,10 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     }catch(error){setMessage(error instanceof Error?error.message:'Account creation rejected');}
     finally {setBusy(false);}
   }
-  function change<T extends OvernightKind>(strategy:T,field:'enabled'|'symbols'|'review_weekday',
-                                            value:boolean|string[]|number){
-    const part={...config[strategy],[field]:value};
-    setConfig({...config,[strategy]:part});
+  function change(strategy:OvernightKind,field:'enabled'|'symbols'|'review_weekday',
+                  value:boolean|string[]|number){
+    setConfig(current => current ? {...current,
+      [strategy]:{...current[strategy],[field]:value}} : current);
   }
   return <section className="card panel">
     <span className="eyebrow">EOD PAPER AUTOMATION</span>
