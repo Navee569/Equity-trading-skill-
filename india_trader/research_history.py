@@ -6,7 +6,7 @@ NOT historical availability, source independence or corporate-action validity.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time
 import hashlib
 import json
 import math
@@ -180,6 +180,8 @@ class ResearchArchive:
         name = _name(ticker, benchmark=benchmark)
         if observed.date() < session:
             raise ProvenanceError("CAPTURE_CANNOT_PREDATE_HISTORY")
+        if observed.date() == session and observed.time() < time(18, 0):
+            raise ProvenanceError("CURRENT_SESSION_EOD_NOT_FINAL")
         records = _daily_records(frame, session)
         if records[-1]["date"] != session.isoformat():
             raise ProvenanceError("HISTORY_MUST_END_AT_DECISION_DATE")
@@ -205,8 +207,7 @@ class ResearchArchive:
         """Record the observed (NOT historical/PIT-certified) universe and Nifty."""
         observed = _clock(observed_at)
         session = _date(decision_date)
-        if observed.date() == session and observed.time() < datetime.strptime(
-                "18:00", "%H:%M").time():
+        if observed.date() == session and observed.time() < time(18, 0):
             raise ProvenanceError("CURRENT_SESSION_EOD_NOT_FINAL")
         if not isinstance(universe_source, str) or len(universe_source) < 4:
             raise ProvenanceError("MISSING_UNIVERSE_SOURCE")
