@@ -185,3 +185,30 @@ export async function streamSnapshots(
     reader.releaseLock();
   }
 }
+
+
+export async function initializeOvernight(
+  token:string,strategy:'swing'|'positional',capital:number,
+): Promise<void> {
+  const response=await fetch('/api/overnight/'+strategy+'/init',{
+    method:'POST',headers:{...headers(token),'Content-Type':'application/json'},
+    body:JSON.stringify({confirmation:'CREATE OVERNIGHT PAPER ACCOUNT',
+                         initial_capital_inr:capital}),
+  });
+  if(!response.ok){
+    const result=await response.json() as {detail?:string};
+    throw new Error(result.detail||'Overnight paper account unavailable');
+  }
+}
+export async function cancelOvernightBatch(
+  token:string,strategy:'swing'|'positional',batchId:string,
+): Promise<void> {
+  const response=await fetch('/api/overnight/'+strategy+'/cancel',{
+    method:'POST',headers:{...headers(token),'Content-Type':'application/json'},
+    body:JSON.stringify({batch_id:batchId,reason:'USER_WITHDREW'}),
+  });
+  if(!response.ok){
+    const result=await response.json() as {detail?:string};
+    throw new Error(result.detail||'Cannot cancel staged batch');
+  }
+}

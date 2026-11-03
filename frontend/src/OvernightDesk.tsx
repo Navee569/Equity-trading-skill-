@@ -1,0 +1,114 @@
+import { useState } from 'react';
+import { cancelOvernightBatch } from './api';
+import type { OvernightKind, Snapshot } from './types';
+
+const money = (v:number|null|undefined) => v == null || !Number.isFinite(v)
+  ? '—' : new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(v);
+const signed = (v:number|null|undefined) => v==null?'—':(v>0?'+':'')+money(v);
+
+export default function OvernightDesk({data,strategy,token}:{
+  data:Snapshot;strategy:OvernightKind;token:string;
+}) {
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const view=data.overnight?.[strategy];
+  const account=view?.account;
+  const research=view?.research;
+  const config=data.settings.overnight;
+  const automated=Boolean(config?.automation_enabled && config[strategy].enabled);
+  const label=strategy==='swing'?'Swing trading':'Positional trading';
+  async function withdraw(id:string) {
+    setBusy(true);setNotice('');
+    try {
+      await cancelOvernightBatch(token,strategy,id);
+      setNotice('Staged paper batch cancelled. The live view will refresh.');
+    } catch(error) {
+      setNotice(error instanceof Error?error.message:'Cancellation unavailable');
+    } finally {setBusy(false);}
+  }
+  const daily=account?.accounting.daily||[];
+  const batches=account?.batches||[];
+  const signals=research?.signals||[];
+  return <div className="overnight-desk">
+    <section className="card panel">
+      <span className="eyebrow">ISOLATED OVERNIGHT · PAPER ONLY</span>
+      <h2>{label}</h2>
+      <p className="hint">Automation: {automated?'ENABLED':'DISABLED'} ·
+        EOD quote marks are not live prices. Simulation does not place broker orders
+        or provide guaranteed intraday stops.</p>
+      {notice && <div className="notice" role="status">{notice}</div>}
+    </section>
+    {view?.status!=='ACTIVE' || !account ? <section className="card panel">
+      <h3>{view?.status==='LEDGER_UNAVAILABLE'?'Portfolio validation failed':'No separate overnight account yet'}</h3>
+      <p className="hint">Initialize a paper-only account in Settings. The intraday ledger is independent.</p>
+    </section> : <>
+      <div className="metric-grid">
+        <div className="metric"><span>Cash</span><strong>{money(account.accounting.balance.cash_inr)}</strong>
+          <small>Reconciled paper balance</small></div>
+        <div className="metric"><span>Holdings</span><strong>{account.accounting.balance.open_positions}</strong>
+          <small>Long cash-equity positions</small></div>
+        <div className="metric"><span>Realized P&amp;L</span><strong>{signed(account.accounting.realized_pnl_inr)}</strong>
+          <small>After modeled delivery fees</small></div>
+        <div className="metric"><span>Last EOD equity</span><strong>{money(account.eod_marked_equity_inr)}</strong>
+          <small>{account.valuation_status.replaceAll('_',' ')}</small></div>
+      </div>
+      <div className="two-col">
+        <section className="card panel"><h2>Completed daily screening</h2>
+          <span className="pill">{research?.status||'NOT_RUN'}</span>
+          <p className="hint">As of {research?.as_of||'not available'} · regime {research?.regime?.state||'unknown'}.
+            Price and corporate-action provenance may be unverified.</p>
+          {signals.length>0?<div className="table-scroll"><table><thead><tr><th>Ticker</th><th>Setup/action</th><th>Reference close</th><th>Shares</th></tr></thead>
+            <tbody>{signals.slice(0,20).map((x,i)=><tr key={String(x.ticker)+'-'+i}>
+              <td>{x.ticker}</td><td>{x.action||x.setup||'REVIEW'}</td><td>{money(x.reference_close)}</td>
+              <td>{x.target_shares??x.quantity??'—'}</td></tr>)}</tbody></table></div>:
+            <p className="hint">No new strategy proposals available.</p>}
+          {Boolean(research?.ranked.length) && <details className="cost-settings">
+            <summary>Momentum ranking ({research?.ranked.length})</summary>
+            <div className="stack-list">{research?.ranked.slice(0,20).map((x,i)=>
+              <div key={x.ticker+'-'+i} className="list-row"><strong>{x.ticker}</strong>
+                <small>#{x.rank??i+1} · score {x.momentum_score?.toFixed(2)??'unavailable'}</small>
+              </div>)}</div></details>}
+        </section>
+        <section className="card panel"><h2>Open overnight positions</h2>
+          {account.accounting.open_positions.length?<div className="stack-list">
+            {account.accounting.open_positions.map((p)=><div className="list-row" key={p.ticker}>
+              <div><strong>{p.ticker}</strong><small>{p.quantity} shares · average {money(p.average_cost_inr)}</small>
+                <small>Stop {money(p.trailing_stop_inr??p.stop_inr)} · target {money(p.target_inr)}</small></div>
+                <span className="pill">HELD</span></div>)}</div>:
+              <p className="hint">No current paper holdings.</p>}
+          <p className="hint">Last settlement: {account.last_settlement_session||'never'} ·
+            last verified EOD monitor: {account.last_monitor_session||'none'}.
+            {strategy==='positional'?' Weekly reviews: '+account.weekly_reviews:''}</p>
+        </section>
+      </div>
+      <section className="card panel"><h2>Staged entries, exits and weekly reviews</h2>
+        {batches.length?<div className="stack-list">{[...batches].reverse().slice(0,15).map((batch)=>
+          <div className="list-row" key={batch.id}><div><strong>{batch.source_date} · {batch.id.slice(0,10)}</strong>
+            <small>{batch.simulated_fills??0} simulated fills · settlement {batch.settlement_session||'pending'}</small>
+            {batch.status==='STAGED' && <button className="button" disabled={busy}
+              onClick={()=>void withdraw(batch.id)}>Withdraw staged batch</button>}
+          </div><span className="pill">{batch.status}</span></div>)}</div>:
+          <p className="hint">No paper batches yet.</p>}
+      </section>
+      <div className="two-col">
+        <section className="card panel"><h2>Paper performance and delivery costs</h2>
+          {daily.length?<div className="table-scroll"><table><thead><tr>
+            <th>Date</th><th>Realized P&amp;L</th><th>Costs</th><th>Fills</th><th>Cash</th>
+            </tr></thead><tbody>{[...daily].reverse().slice(0,15).map((d)=><tr key={d.date}>
+              <td>{d.date}</td><td>{signed(d.realized_net_pnl_inr)}</td>
+              <td>{money(d.total_modeled_charges_inr)}</td><td>{d.simulated_fills}</td>
+              <td>{money(d.ending_cash_inr)}</td></tr>)}</tbody></table></div>:
+            <p className="hint">No settled transactions to evaluate.</p>}
+        </section>
+        <section className="card panel"><h2>Historical backtesting</h2>
+          <span className="pill">{view.backtest.status}</span>
+          <p className="hint">{view.backtest.reason||'Independent point-in-time backtests are not verified.'}</p>
+          <p className="hint">Win rates, historical returns, equity curves and drawdowns are
+            withheld until the dedicated backtest acceptance step.</p>
+        </section>
+      </div>
+    </>}
+    <p className="hint">Overnight orchestration: {data.overnight_automation?.status||'NOT_STARTED'}.
+      EOD stop checks cannot replace real-time protective orders.</p>
+  </div>;
+}

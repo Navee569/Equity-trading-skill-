@@ -6,13 +6,17 @@ import { credentialStatus, overview, pushPublicKey, pushStatus, registerPush, re
   startPaperPortfolio, archivedPaperPortfolio } from './api';
 import type { CredentialState, AIKeyStatus, AIModel, AIProviderName } from './api';
 import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, PaperConfig, Position, Snapshot } from './types';
+import OvernightDesk from './OvernightDesk';
+import OvernightSettings from './OvernightSettings';
 
-type Tab = 'dashboard' | 'scanner' | 'debate' | 'trading' | 'settings';
+type Tab = 'dashboard' | 'scanner' | 'debate' | 'trading' | 'swing' | 'positional' | 'settings';
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
   { id: 'scanner', label: 'Scanner', icon: '⌁' },
   { id: 'debate', label: 'AI Debate', icon: '✦' },
   { id: 'trading', label: 'Trading', icon: '▣' },
+  { id: 'swing', label: 'Swing', icon: '↗' },
+  { id: 'positional', label: 'Positional', icon: '◈' },
   { id: 'settings', label: 'Settings', icon: '⚙' },
 ];
 
@@ -766,7 +770,9 @@ export default function App() {
         {tab === 'scanner' && <Scanner data={data} />}
         {tab === 'debate' && <Debate data={data} />}
         {tab === 'trading' && <Trading data={data} />}
-        {tab === 'settings' && <SettingsScreen data={data} token={token} />}
+        {tab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
+        {tab === 'positional' && <OvernightDesk data={data} strategy="positional" token={token} />}
+        {tab === 'settings' && <><SettingsScreen data={data} token={token} /><OvernightSettings data={data} token={token} /></>}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
     <nav className="bottom-nav" aria-label="Mobile navigation">{tabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}

@@ -5,3 +5,5 @@
 @media(max-width:420px){.health-grid{grid-template-columns:1fr}.candidate-facts{margin-left:0;justify-content:space-between}.agent-grid{grid-template-columns:1fr}.hero-tags{gap:5px}.candidate-end small{display:none}.live-indicator{font-size:.68rem}}
  .credential-fields{display:grid;align-content:start;gap:12px}.credential-actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:2px}
 .quality-reason{grid-column:1/-1;color:#9b4b34;font-weight:600;line-height:1.4}
+
+@media(max-width:760px){.bottom-nav{grid-template-columns:repeat(7,minmax(0,1fr))}.bottom-nav button{min-width:0;padding:6px 1px}.bottom-nav small{font-size:.54rem}.bottom-nav span{font-size:1rem}}

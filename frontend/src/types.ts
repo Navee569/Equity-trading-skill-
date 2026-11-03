@@ -217,16 +217,63 @@ export interface NotificationConfig {
   show_feed_warnings: boolean;
 }
 
+
+export type OvernightKind = 'swing' | 'positional';
+export interface OvernightAutomationConfig {
+  mode: 'PAPER_ONLY'; automation_enabled: boolean;
+  swing: { enabled: boolean; symbols: string[] };
+  positional: { enabled: boolean; symbols: string[]; review_weekday: number };
+  ai_veto_enabled: boolean; monitor_stops: boolean;
+  max_report_candidates: number;
+}
+export interface OvernightBatch {
+  id: string; status: string; source_date: string;
+  settlement_session?: string | null; simulated_fills?: number;
+  cancel_reason?: string;
+}
+export interface OvernightAccount {
+  portfolio_id: string; valuation_status: string;
+  eod_marked_equity_inr: number | null;
+  last_settlement_session: string | null;
+  last_monitor_session?: string | null; weekly_reviews: number;
+  batches: OvernightBatch[];
+  accounting: {
+    balance: Balance; initial_capital_inr: number; realized_pnl_inr: number;
+    open_positions: Position[]; trade_history: Trade[]; daily: Daily[];
+    order_events: { kind:string; ticker:string; at:string; quantity?:number }[];
+  };
+}
+export interface OvernightResearch {
+  status: string; as_of?: string | null;
+  regime?: { state?: string } | null;
+  ranked: { ticker:string; momentum_score?:number; rank?:number }[];
+  signals: { ticker?:string; action?:string; setup?:string; quantity?:number;
+    target_shares?:number; reference_close?:number }[];
+  watchlist: { ticker:string; setup?:string }[];
+  skipped: { ticker?:string; reason:string }[];
+  backtest_ready: false;
+}
+export interface OvernightView {
+  status:string; paper_only:true; orders_possible:false;
+  account:OvernightAccount|null; research:OvernightResearch|null;
+  backtest:{status:string;reason?:string};
+}
+
 export interface Settings {
   ai: AIConfig | null;
   paper: PaperConfig | null;
   market: MarketConfig | null;
   notifications: NotificationConfig | null;
+  overnight?: OvernightAutomationConfig | null;
 }
 
 export interface Snapshot {
   as_of: string;
   paper_only: true;
+  overnight?: Record<OvernightKind, OvernightView>;
+  overnight_automation?: {status:string;at:string;strategies:{
+    strategy:string;status:string;ai_status?:string;reason?:string
+  }[]} | null;
   paper_portfolios?: { active: { id: string; initial_capital_inr: number } | null;
     archived: { id: string; archived_at: string; initial_capital_inr: number;
       order_count: number; trade_count: number }[] };
