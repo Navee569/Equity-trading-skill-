@@ -246,7 +246,8 @@ export interface OvernightAccount {
 export interface OvernightResearch {
   status: string; as_of?: string | null;
   regime?: { state?: string } | null;
-  ranked: { ticker:string; momentum_score?:number; rank?:number }[];
+  ranked: { ticker:string; momentum_score?:number|null; rank?:number|null }[];
+  ranked_count?: number;
   signals: { ticker?:string; action?:string; setup?:string; quantity?:number;
     target_shares?:number; reference_close?:number }[];
   watchlist: { ticker:string; setup?:string }[];

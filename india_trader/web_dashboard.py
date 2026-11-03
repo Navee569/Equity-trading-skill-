@@ -187,11 +187,29 @@ def snapshot(root, now=None):
             saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
                                 2_000_000)
             saved = saved or {}
+            original_ranks = saved.get("ranked")
+            if isinstance(original_ranks, list):
+                ranks = original_ranks[:30]
+                rank_count = len(original_ranks)
+            elif type(original_ranks) is int and original_ranks >= 0:
+                # Step 5 stores the count; only explicit per-signal ranks
+                # can be displayed. Never fabricate a full ranking.
+                rank_count = original_ranks
+                ranks = [
+                    {"ticker": row.get("ticker"), "rank": row.get("momentum_rank"),
+                     "momentum_score": row.get("momentum_score")}
+                    for row in (saved.get("signals") or [])
+                    if isinstance(row, dict) and isinstance(row.get("ticker"), str)
+                    and type(row.get("momentum_rank")) is int
+                ][:30]
+            else:
+                ranks, rank_count = [], 0
             research = {
                 "status": saved.get("status", "NOT_RUN"),
                 "as_of": saved.get("as_of"),
                 "regime": saved.get("regime"),
-                "ranked": (saved.get("ranked") or [])[:30],
+                "ranked": ranks,
+                "ranked_count": rank_count,
                 "signals": (saved.get("signals") or [])[:30] if strategy == "swing" else
                            (saved.get("proposals") or [])[:30],
                 "watchlist": (saved.get("watchlist") or [])[:30],

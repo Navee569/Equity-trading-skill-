@@ -271,6 +271,8 @@ class Step9Automation(unittest.TestCase):
                          view["health"]["errors"])
         screen=view["overnight"]["swing"]["research"]
         self.assertEqual(screen["status"],"SCANNED")
+        self.assertGreaterEqual(screen["ranked_count"],1)
+        self.assertIsInstance(screen["ranked"],list)
         self.assertTrue(screen["signals"])
         self.assertFalse(screen["backtest_ready"])
         self.assertEqual(len(view["overnight"]["swing"]["account"]["batches"]),1)
