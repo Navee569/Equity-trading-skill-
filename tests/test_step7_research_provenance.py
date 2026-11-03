@@ -464,15 +464,17 @@ class ArchiveTests(unittest.TestCase):
 
     def test_41_forged_approved_snapshot_cannot_bypass_backtest_gate(self):
         # Anyone can recompute a SHA256; a hash alone is not trusted approval.
-        forged={"schema":1,"type":"DAILY_BARS","symbol":TICKER,
-                "as_of":DAY.isoformat(),"bars":[],
-                "backtest_ready":True,"orders_possible":True}
+        honest=self.capture()
+        forged=self.store.read(honest["snapshot_id"])
+        forged["backtest_ready"]=True
+        forged["corporate_actions_verified"]=True
         body=provenance._canonical(forged)
         digest=hashlib.sha256(body).hexdigest()
-        self.root.mkdir()
         (self.root/(digest+".json")).write_bytes(body)
-        self.assertTrue(self.store.read(digest)["backtest_ready"])
         with self.assertRaisesRegex(provenance.ProvenanceError,
-                                    "POINT_IN_TIME_BACKTEST_NOT_VERIFIED"):
+                                    "UNTRUSTED_SNAPSHOT_CLAIMS"):
+            self.store.read(digest)
+        with self.assertRaises(provenance.ProvenanceError):
             self.store.require_backtest_ready(digest)
-        self.assertFalse(self.store.describe(digest)["backtest_ready"])
+        with self.assertRaises(provenance.ProvenanceError):
+            self.store.describe(digest)

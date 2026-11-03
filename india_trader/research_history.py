@@ -126,6 +126,101 @@ def _daily_records(frame, cutoff):
     return records
 
 
+
+def _validate_stored_record(record):
+    """A self-hashed JSON is NOT authorized to assert verified claims."""
+    if record.get("backtest_ready") is not False or record.get("orders_possible") is not False:
+        raise ProvenanceError("UNTRUSTED_SNAPSHOT_CLAIMS")
+    kind = record.get("type")
+    if kind == "DAILY_BARS":
+        if record.get("corporate_actions_verified") is not False or (
+                record.get("historically_point_in_time_verified") is not False) or (
+                record.get("source_observed_prior_to_decision") is not False) or (
+                record.get("adjustment_policy") != "UNVERIFIED_RAW_OR_MIXED"):
+            raise ProvenanceError("UNTRUSTED_SNAPSHOT_CLAIMS")
+        session = _date(record.get("as_of"))
+        observed_text = record.get("captured_at")
+        if not isinstance(observed_text, str):
+            raise ProvenanceError("INVALID_RECORDED_CAPTURE_TIME")
+        try:
+            observed = _clock(datetime.fromisoformat(observed_text))
+        except (TypeError, ValueError) as exc:
+            raise ProvenanceError("INVALID_RECORDED_CAPTURE_TIME") from exc
+        if observed.isoformat() != observed_text or observed.date() < session or (
+                observed.date() == session and observed.time() < time(18, 0)):
+            raise ProvenanceError("INVALID_RECORDED_CAPTURE_TIME")
+        _name(record.get("symbol"), benchmark=True)
+        if not isinstance(record.get("bars"), list):
+            raise ProvenanceError("INVALID_RECORDED_DAILY_BARS")
+        from .swing_scan import _validated_rows
+        try:
+            verified = _validated_rows(record["bars"], session)
+        except DataError as exc:
+            raise ProvenanceError("INVALID_RECORDED_DAILY_BARS") from exc
+        if verified.index[-1].date() != session:
+            raise ProvenanceError("INVALID_RECORDED_DAILY_CUTOFF")
+        if record.get("source_quality") != _source_quality(record.get("source_quality")):
+            raise ProvenanceError("INVALID_RECORDED_SOURCE_QUALITY")
+    elif kind == "OBSERVED_UNIVERSE":
+        if record.get("membership_independently_verified") is not False:
+            raise ProvenanceError("UNTRUSTED_SNAPSHOT_CLAIMS")
+        if record.get("universe_kind") not in _ALLOWED_MEMBERSHIP:
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+        observed_text = record.get("observed_at")
+        if not isinstance(observed_text, str):
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+        try:
+            observed = _clock(datetime.fromisoformat(observed_text))
+        except (TypeError, ValueError) as exc:
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE") from exc
+        if observed.isoformat() != observed_text or _date(
+                record.get("effective_date")) > observed.date():
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+        members = record.get("members")
+        if not isinstance(members, list) or not 1 <= len(members) <= MAX_MEMBERS:
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+        normalized = [_name(member) for member in members]
+        if normalized != sorted(set(normalized)) or members != normalized:
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+        source = record.get("source")
+        if not isinstance(source, str) or not 4 <= len(source) <= 300:
+            raise ProvenanceError("INVALID_RECORDED_UNIVERSE")
+    elif kind == "CORPORATE_ACTION":
+        if record.get("independently_verified") is not False or (
+                record.get("applied_to_ohlcv") is not False):
+            raise ProvenanceError("UNTRUSTED_SNAPSHOT_CLAIMS")
+        _name(record.get("symbol"))
+        if record.get("action") not in _ALLOWED_ACTIONS:
+            raise ProvenanceError("INVALID_RECORDED_ACTION")
+        source = record.get("source")
+        if not isinstance(source, str) or not 4 <= len(source) <= 300:
+            raise ProvenanceError("INVALID_RECORDED_ACTION")
+        observed_text = record.get("observed_at")
+        if not isinstance(observed_text, str):
+            raise ProvenanceError("INVALID_RECORDED_ACTION")
+        try:
+            observed = _clock(datetime.fromisoformat(observed_text))
+        except (TypeError, ValueError) as exc:
+            raise ProvenanceError("INVALID_RECORDED_ACTION") from exc
+        if observed.isoformat() != observed_text or _date(
+                record.get("ex_date")) > observed.date():
+            raise ProvenanceError("INVALID_RECORDED_ACTION")
+        if record["action"] == "CASH_DIVIDEND":
+            if record.get("ratio") is not None:
+                raise ProvenanceError("INVALID_RECORDED_ACTION")
+            _positive(record.get("dividend_cash"), "dividend_cash")
+        else:
+            ratio = record.get("ratio")
+            if not isinstance(ratio, list) or len(ratio) != 2 or (
+                    record.get("dividend_cash") is not None):
+                raise ProvenanceError("INVALID_RECORDED_ACTION")
+            _positive(ratio[0], "ratio_numerator")
+            _positive(ratio[1], "ratio_denominator")
+    else:
+        raise ProvenanceError("ARCHIVE_UNRECOGNIZED_SCHEMA")
+
+
+
 class ResearchArchive:
     """Append-only content-addressed research data, no Git state or order APIs."""
 
@@ -171,6 +266,7 @@ class ResearchArchive:
             raise ProvenanceError("ARCHIVE_UNRECOGNIZED_SCHEMA")
         if _canonical(record) != content:
             raise ProvenanceError("ARCHIVE_NONCANONICAL_DATA")
+        _validate_stored_record(record)
         return record
 
     def capture_daily(self, ticker, frame, as_of, source_quality, *,
