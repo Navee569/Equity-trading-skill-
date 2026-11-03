@@ -365,3 +365,40 @@ class FillTimingAndCostsTests(unittest.TestCase):
                              main["metrics"]["final_equity_inr"])
         self.assertLessEqual(stress["metrics"]["return_pct"],
                              main["metrics"]["return_pct"])
+
+class ProfitTargetDeferredExitTests(unittest.TestCase):
+    def test_34_target_breach_stages_only_next_session_sell(self):
+        from tests.test_step8_overnight import (
+            swing_report,NAME,SIGNAL_TIME,SETTLE_TIME,SECOND_TIME,NextDayFeed,
+        )
+        import tempfile
+        from india_trader.overnight_paper import initialize,stage,settle,monitor_eod,_load,_path,snapshot
+        with tempfile.TemporaryDirectory(prefix="step10-target-") as folder:
+            root=Path(folder)
+            idea=swing_report()
+            initialize(root,"swing",500000,now=SIGNAL_TIME)
+            stage(root,"swing",idea,now=SIGNAL_TIME)
+            price=float(idea["signals"][0]["entry"])
+            accepted=settle(root,"swing",manager=NextDayFeed({NAME:price}),
+                            now=SETTLE_TIME)
+            self.assertEqual(accepted["status"],"SETTLED")
+            original=_load(_path(root,"swing"),"swing")
+            self.assertEqual(len(original["positions"]),1)
+            target=original["positions"][0]["target_inr"]
+            lots=original["positions"][0]["quantity"]
+            before_cash=original["cash_inr"]
+            before_orders=len(original["orders"])
+            checked=monitor_eod(root,"swing",
+                manager=NextDayFeed({NAME:float(target)*1.4},
+                                    day=SECOND_TIME.date()),
+                now=SECOND_TIME)
+            self.assertEqual(checked["status"],"TARGET_EXITS_STAGED")
+            self.assertEqual(checked["target_exits"],1)
+            post=_load(_path(root,"swing"),"swing")
+            self.assertEqual(post["overnight_batches"][-1]["status"],"STAGED")
+            self.assertEqual(post["overnight_batches"][-1]["actions"][0]["source_action"],
+                             "EOD_TARGET_MONITOR")
+            self.assertEqual(post["overnight_batches"][-1]["actions"][0]["quantity"],lots)
+            self.assertEqual(post["cash_inr"],before_cash)
+            self.assertEqual(len(post["orders"]),before_orders)
+            self.assertEqual(len(post["positions"]),1)
