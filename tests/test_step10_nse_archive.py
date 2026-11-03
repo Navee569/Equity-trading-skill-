@@ -118,6 +118,26 @@ class NSEFormatImportTests(unittest.TestCase):
         with self.assertRaisesRegex(BacktestError, "NO_MEMBERSHIP_KNOWN"):
             ReplayTape(record).members_at(self.dates[290])
 
+    def test_original_nse_full_bhavcopy_csv_format_reuses_same_tape(self):
+        for n, day in enumerate(self.dates):
+            (self.bhav / f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip").unlink()
+            price = 100 + n * 0.14
+            (self.bhav / f"sec_bhavdata_full_{day:%d%m%Y}.csv").write_text(
+                ("SYMBOL,SERIES,DATE1,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,"
+                 "CLOSE_PRICE,TTL_TRD_QNTY\\n") +
+                (f"TCS,EQ,{day:%d-%b-%Y},{price:.2f},{price + 2:.2f},"
+                 f"{price - 2:.2f},{price:.2f},1000000\\n"), encoding="utf-8")
+        tape, sources = self.build()
+        self.assertEqual(len(sources), 320)
+        self.assertEqual(len(ReplayTape(tape).sessions), 320)
+        self.assertEqual(tape["history"]["TCS.NS"][0]["volume"], 1_000_000)
+
+    def test_mixed_udiff_and_full_corpora_are_blocked(self):
+        day = self.dates[0]
+        (self.bhav / f"sec_bhavdata_full_{day:%d%m%Y}.csv").write_text("spoof")
+        with self.assertRaisesRegex(BacktestError, "AMBIGUOUS_NSE_REPORT_FORMAT"):
+            self.build()
+
     def test_cli_cannot_overwrite_existing_or_write_trading_ledger(self):
         args = ["--bhavcopy-dir", str(self.bhav),
                 "--index-dir", str(self.index), "--symbols", "TCS.NS",
