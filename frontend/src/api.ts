@@ -4,6 +4,23 @@ function headers(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` };
 }
 
+export async function changeDashboardKey(token: string, newKey: string): Promise<void> {
+  const response = await fetch('/api/dashboard/access-key', {
+    method: 'PUT', headers: { ...headers(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ new_key: newKey }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.detail || 'Could not change dashboard key');
+  }
+}
+
+export async function dashboardKeyStatus(token: string): Promise<{ editable: boolean; source: string }> {
+  const response = await fetch('/api/dashboard/access-key', { headers: headers(token), cache: 'no-store' });
+  if (!response.ok) throw new Error('Could not check dashboard key settings');
+  return response.json();
+}
+
 export async function overview(token: string): Promise<Snapshot> {
   const response = await fetch('/api/overview', { headers: headers(token), cache: 'no-store' });
   if (!response.ok) throw new Error(response.status === 401 ? 'Access key not accepted' : 'Dashboard unavailable');

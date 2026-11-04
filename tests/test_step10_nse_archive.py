@@ -1,7 +1,7 @@
 """Step 10 NSE-format raw file ingestion; synthetic files are NOT evidence of NSE authenticity."""
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 import io
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import pandas as pd
 
 from india_trader.core import IST
-from india_trader.nse_eod_archive import build_tape, main
+from india_trader.nse_eod_archive import _index_row, build_tape, main
 from india_trader.overnight_backtest import BacktestError, ReplayTape
 
 BHAV_HEADER = ("TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,"
@@ -76,6 +76,18 @@ class NSEFormatImportTests(unittest.TestCase):
                       validated.audit_failures)
         self.assertEqual(len(receipts[0]["bhavcopy_sha256"]), 64)
 
+    def test_official_format_special_session_requires_paired_report_hashes(self):
+        self.write_day(321, date(2025, 12, 28))
+        record, _ = self.build()
+        self.assertEqual(len(record["special_sessions"]), 1)
+        self.assertEqual(record["special_sessions"][0]["session"], "2025-12-28")
+        self.assertIn("SPECIAL_SESSION_SOURCE_NOT_INDEPENDENTLY_VERIFIED",
+                      ReplayTape(record).audit_failures)
+        without_evidence = {key: value for key, value in record.items()
+                            if key != "special_sessions"}
+        with self.assertRaisesRegex(BacktestError, "NON_NSE_TRADING_DAY"):
+            ReplayTape(without_evidence)
+
     def test_local_csv_is_not_independent_price_pit_or_corporate_action_proof(self):
         tape, _ = self.build()
         self.assertEqual(tape["captured_at"], "2026-11-03T19:00:00+05:30")
@@ -96,6 +108,16 @@ class NSEFormatImportTests(unittest.TestCase):
         self.write_day(20, self.dates[20], report_date=self.dates[21])
         with self.assertRaisesRegex(BacktestError, "DATE_MISMATCH"):
             self.build()
+
+    def test_old_index_csv_american_numeric_date_matches_filename_session(self):
+        day = next(d for d in self.dates if d.month != d.day and d.day <= 12)
+        report = self.index / f"ind_close_all_{day:%d%m%Y}.csv"
+        report.write_text(INDEX_HEADER + (
+            f"Nifty 50,{day:%m-%d-%Y},200,202,198,200\n"), encoding="utf-8")
+        bar, _ = _index_row(report, day)
+        self.assertEqual(bar["date"], day.isoformat())
+        with self.assertRaisesRegex(BacktestError, "DATE_OR_COUNT_MISMATCH"):
+            _index_row(report, day.replace(day=day.day + 1))
 
     def test_corrupted_zip_is_rejected(self):
         self.write_day(30, self.dates[30], malformed_zip=True)

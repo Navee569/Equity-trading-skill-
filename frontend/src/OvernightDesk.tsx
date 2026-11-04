@@ -40,6 +40,7 @@ export default function OvernightDesk({data,strategy,token}:{
   const research=view?.research;
   const config=data.settings.overnight;
   const automated=Boolean(config?.automation_enabled && config[strategy].enabled);
+  const cycleState=data.overnight_automation?.strategies.find(x=>x.strategy===strategy)?.status;
   const label=strategy==='swing'?'Swing trading':'Positional trading';
   async function withdraw(id:string) {
     setBusy(true);setNotice('');
@@ -78,7 +79,10 @@ export default function OvernightDesk({data,strategy,token}:{
       </div>
       <div className="two-col">
         <section className="card panel"><h2>Completed daily screening</h2>
-          <span className="pill">{research?.status||'NOT_RUN'}</span>
+          <span className="pill">{research?.status==='NOT_RUN' && automated && cycleState
+            ? cycleState : research?.status||'NOT_RUN'}</span>
+          {research?.status==='NOT_RUN' && cycleState==='WAIT_FOR_FINAL_EOD' &&
+            <p className="hint">Scheduled screening starts after the completed daily session is available at 18:00 IST. An eligible paper entry can fill only in a later completed session.</p>}
           <p className="hint">As of {research?.as_of||'not available'} · regime {research?.regime?.state||'unknown'}.
             Price and corporate-action provenance may be unverified.</p>
           {signals.length>0?<div className="table-scroll"><table><thead><tr><th>Ticker</th><th>Setup/action</th><th>Reference close</th><th>Shares</th></tr></thead>

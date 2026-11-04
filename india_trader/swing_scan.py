@@ -22,7 +22,7 @@ from vendor.momentum_swing_india.backend.position_sizing import SizingConfig, si
 
 HISTORY_MIN = 260
 INDEX_MIN = 200
-MAX_SYMBOLS = 500
+MAX_SYMBOLS = 3000
 MAX_BARS = 800
 LATEST_MAX_AGE_DAYS = 7
 OVERLAP_TOLERANCE = 0.02
@@ -77,9 +77,10 @@ def _safe_json_numbers(value):
     return value
 
 
-def _validated_rows(rows, cutoff: date, *, max_age=LATEST_MAX_AGE_DAYS) -> pd.DataFrame:
+def _validated_rows(rows, cutoff: date, *, max_age=LATEST_MAX_AGE_DAYS,
+                    max_bars=MAX_BARS) -> pd.DataFrame:
     """Reject all invalid/duplicate/nonchronological bars and stale histories."""
-    if not isinstance(rows, list) or not rows or len(rows) > MAX_BARS:
+    if not isinstance(rows, list) or not rows or len(rows) > max_bars:
         raise SwingDataError("HISTORY_MISSING_OR_OVERSIZED")
     records = []
     last_day = None
@@ -126,6 +127,7 @@ def yahoo_daily_history(ticker: str, cutoff: date) -> list[dict]:
     if not 1 <= n <= MAX_BARS or any(len(data[k]) != n for k in fields):
         raise SwingDataError("INVALID_YAHOO_DAILY_COLUMNS")
     records = []
+    empty_sessions = 0
     for i, stamp in enumerate(data["t"]):
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
             raise SwingDataError("INVALID_YAHOO_TIMESTAMP")
@@ -139,6 +141,11 @@ def yahoo_daily_history(ticker: str, cutoff: date) -> list[dict]:
             continue
         values = [data[k][i] for k in ("o", "h", "l", "c", "v")]
         if any(value is None for value in values):
+            # Yahoo occasionally includes one old, entirely empty placeholder.
+            # No price is inferred; a recent, partial, or second gap still blocks.
+            if all(value is None for value in values) and (cutoff-day).days > 30 and empty_sessions == 0:
+                empty_sessions += 1
+                continue
             raise SwingDataError("MISSING_COMPLETED_YAHOO_BAR")
         records.append({"date": day.isoformat(), "open": values[0], "high": values[1],
                         "low": values[2], "close": values[3], "volume": values[4]})

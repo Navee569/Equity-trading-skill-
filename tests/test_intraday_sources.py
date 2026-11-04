@@ -172,6 +172,30 @@ class IntradaySourcesTests(unittest.TestCase):
         self.assertEqual(rows[0]['date'], '2026-10-28')
         self.assertIn('resolution=D', get.call_args.args[0].full_url)
 
+    def test_upstox_daily_research_range_and_response_bounds(self):
+        class Response:
+            def __init__(self, day): self.day = day
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self, _):
+                return json.dumps({"status": "success", "data": {"candles": [[
+                    self.day + "T00:00:00+05:30", 100, 101, 99, 100.5, 1000]]}}).encode()
+        with patch('india_trader.intraday_sources.urllib.request.urlopen',
+                   return_value=Response('2022-06-01')) as get:
+            rows = upstox_daily_bars('RELIANCE.NS', 'INE002A01018', 'test-token',
+                                     date(2026, 10, 28), date(2021, 10, 28))
+        self.assertEqual(rows[0]['date'], '2022-06-01')
+        self.assertIn('/days/1/2026-10-28/2021-10-28', get.call_args.args[0].full_url)
+        self.assertNotIn('test-token', get.call_args.args[0].full_url)
+        with patch('india_trader.intraday_sources.urllib.request.urlopen',
+                   return_value=Response('2021-10-27')):
+            with self.assertRaisesRegex(DataError, 'outside the requested range'):
+                upstox_daily_bars('RELIANCE.NS', 'INE002A01018', 'test-token',
+                                   date(2026, 10, 28), date(2021, 10, 28))
+        with self.assertRaisesRegex(DataError, 'must be ordered'):
+            upstox_daily_bars('RELIANCE.NS', 'INE002A01018', 'test-token',
+                               date(2026, 10, 28), date(2026, 10, 29))
+
     @patch.dict(os.environ, {'UPSTOX_ANALYTICS_TOKEN': '', 'FYERS_APP_ID': 'APP-100',
                              'FYERS_ACCESS_TOKEN': 'testtoken'})
     @patch('india_trader.intraday_sources.fyers_bars')

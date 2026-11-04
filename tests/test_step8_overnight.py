@@ -690,6 +690,23 @@ class OvernightPaperTests(unittest.TestCase):
         self.assertEqual(report["reason"],"SKIPPED_AN_INTERVENING_TRADING_SESSION")
         self.assertEqual(ov._path(self.root,"swing").read_bytes(),before)
 
+    def test_58_omitted_intervening_session_cannot_fake_next_session(self):
+        self._init()
+        self._stage()
+        class MissingFirstDay(NextDayFeed):
+            def fetch_daily(self,ticker,end_day=None):
+                doc=super().fetch_daily(ticker,end_day=end_day)
+                doc["bars"]=[row for row in doc["bars"]
+                             if row["date"]!=SETTLE_DAY.isoformat()]
+                return doc
+        feed=MissingFirstDay({NAME:self.entry},day=SECOND_DAY)
+        path=ov._path(self.root,"swing")
+        before=path.read_bytes()
+        result=ov.settle(self.root,"swing",manager=feed,now=SECOND_TIME)
+        self.assertEqual(result["status"],"BLOCKED")
+        self.assertEqual(result["reason"],"SKIPPED_AN_INTERVENING_TRADING_SESSION")
+        self.assertEqual(path.read_bytes(),before)
+
     def test_59_report_created_after_next_session_open_cannot_be_backfilled(self):
         self._init()
         late=copy.deepcopy(self.sreport)

@@ -34,6 +34,7 @@ export interface Signal {
   id: string;
   ticker: string;
   status: string;
+  display_status?: string;
   trigger_at?: string;
   recorded_at?: string;
   quote_price?: number;
@@ -220,7 +221,7 @@ export interface NotificationConfig {
 
 export type OvernightKind = 'swing' | 'positional';
 export interface OvernightAutomationConfig {
-  mode: 'PAPER_ONLY'; automation_enabled: boolean;
+  mode: 'PAPER_ONLY'; automation_enabled: boolean; universe_enabled: boolean;
   swing: { enabled: boolean; symbols: string[] };
   positional: { enabled: boolean; symbols: string[]; review_weekday: number };
   ai_veto_enabled: boolean; monitor_stops: boolean;
@@ -333,6 +334,7 @@ export interface Snapshot {
     daily: Daily[];
     balance: Balance | null;
     last_cycle: Record<string, unknown>;
+    no_order_reason?: string | null;
   };
   providers: {
     active: string | null;

@@ -57,6 +57,8 @@ def provider_token_status(root=None, now=None, compose_dir=None):
         pass
     for provider, status in statuses.items():
         observation = latest.get(provider)
+        if not status["configured"] or status["status"] == "EXPIRED":
+            observation = None
         if observation and status["source"] == "dashboard":
             try:
                 changed = datetime.fromtimestamp(
@@ -450,7 +452,8 @@ class MarketDataManager:
                 changed = status.get("updated_at")
                 if status["open"] and changed:
                     updated = datetime.fromisoformat(changed)
-                    if updated.tzinfo is None or updated.astimezone(IST).date() != now.date():
+                    if updated.tzinfo is None or updated.utcoffset() is None or (
+                            updated.astimezone(IST).date() != now.date()) or updated > now:
                         raise DataError("broker market status is stale")
                 from .market_scanner import trading_day
                 calendar_ok = trading_day(now.date())[0] if exchange == "NSE" else False
@@ -554,6 +557,10 @@ class MarketDataManager:
                 dates = [date.fromisoformat(row["date"]) for row in rows]
                 if dates != sorted(set(dates)) or dates[-1] > end or (end - dates[-1]).days > 7:
                     raise DataError("daily candles are stale, duplicated or out of order")
+                if ticker.endswith(".NS") and (end < now.date() or now.time() >= time(15, 30)):
+                    from .market_scanner import trading_day
+                    if trading_day(end)[0] and dates[-1] != end:
+                        raise DataError("completed NSE session has no matching daily candle")
                 for row in rows:
                     o, h, l, c, v = (float(row[k]) for k in
                                      ("open", "high", "low", "close", "volume"))

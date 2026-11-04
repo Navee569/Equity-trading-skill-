@@ -112,6 +112,16 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 details.append({"strategy":strategy,"status":"SETTLEMENT_BLOCKED",
                                 "reason":settlement.get("reason","UNAVAILABLE")})
                 continue
+            if not cfg["monitor_stops"]:
+                # Never create a new holding whose protective EOD monitor is
+                # disabled. Existing holdings require visible attention, even
+                # when entry automation itself is switched off.
+                held=bool(_load(_path(root,strategy),strategy)["positions"])
+                details.append({"strategy":strategy,"status":
+                    "MONITOR_DISABLED_OPEN_POSITION" if held else
+                    "ENTRY_BLOCKED_MONITOR_DISABLED" if enabled else
+                    "ENTRY_AUTOMATION_DISABLED"})
+                continue
             if cfg["monitor_stops"]:
                 monitor=monitor_eod(root,strategy,manager=manager,now=clock)
                 if monitor["status"].startswith("BLOCKED"):
@@ -128,6 +138,9 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     continue
             if not enabled:
                 details.append({"strategy":strategy,"status":"ENTRY_AUTOMATION_DISABLED"})
+                continue
+            if cfg["universe_enabled"]:
+                details.append({"strategy":strategy,"status":"WAIT_UNIVERSE_PASS"})
                 continue
             if strategy=="positional" and clock.weekday()!=cfg["positional"]["review_weekday"]:
                 details.append({"strategy":strategy,"status":"WAIT_WEEKLY_REVIEW_DAY"})
@@ -192,7 +205,8 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                                 "error_category":type(exc).__name__})
         status="OVERNIGHT_CYCLE_OK"
         if any(d["status"] in ("SETTLEMENT_BLOCKED","MONITOR_DATA_BLOCKED","EOD_ERROR",
-                               "ACCOUNT_NOT_INITIALIZED") for d in details):
+                               "ACCOUNT_NOT_INITIALIZED","MONITOR_DISABLED_OPEN_POSITION",
+                               "ENTRY_BLOCKED_MONITOR_DISABLED") for d in details):
             status="OVERNIGHT_ATTENTION_REQUIRED"
         response={"at":clock.isoformat(),"status":status,
                   "day":clock.date().isoformat(),"completed_session":completed,

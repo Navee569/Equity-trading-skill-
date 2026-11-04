@@ -5,6 +5,8 @@ services:
     secrets: [upstox_analytics_token]
   overnight:
     secrets: [upstox_analytics_token]
+  universe:
+    secrets: [upstox_analytics_token]
   backend:
     secrets: [upstox_analytics_token]
 

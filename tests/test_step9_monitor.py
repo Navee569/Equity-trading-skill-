@@ -1,6 +1,6 @@
 """Step 9 offline protective EOD monitoring remains independent of AI/entry automation."""
 from __future__ import annotations
-from datetime import datetime
+from datetime import datetime, date
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
@@ -11,7 +11,7 @@ from india_trader import overnight_paper as paper
 from india_trader.paper_accounting import reconcile
 from tests.test_step8_overnight import (
     swing_report, NAME, SIGNAL_TIME, SETTLE_TIME, SECOND_TIME,
-    NextDayFeed,
+    NextDayFeed, broker_rows,
 )
 
 class Step9MonitorTests(TestCase):
@@ -139,3 +139,77 @@ class Step9MonitorTests(TestCase):
         self.assertEqual(report["last_monitor_session"],"2026-11-05")
         self.assertIsNotNone(report["eod_marked_equity_inr"])
         self.assertIs(report["orders_possible"],False)
+
+    def test_13_gap_through_stop_stages_exit_even_if_close_recovers(self):
+        held=paper.snapshot(self.root,"swing")["positions"][NAME]
+        stop=paper._load(paper._path(self.root,"swing"),"swing")["positions"][0]["stop_inr"]
+        source=NextDayFeed({NAME:self.entry},day=SECOND_TIME.date())
+        class GapFeed:
+            def fetch_daily(self,ticker,end_day=None):
+                doc=source.fetch_daily(ticker,end_day=end_day)
+                final=doc["bars"][-1]
+                final.update({"open":stop*.90,"low":stop*.88,
+                              "high":self_entry*1.04,"close":self_entry*1.01})
+                return doc
+        self_entry=self.entry
+        result=paper.monitor_eod(self.root,"swing",manager=GapFeed(),now=SECOND_TIME)
+        self.assertEqual(result["status"],"STOP_EXITS_STAGED")
+        self.assertEqual(paper.snapshot(self.root,"swing")["positions"][NAME]["shares"],
+                         held["shares"])
+
+    def test_14_explicit_replay_special_session_can_monitor_completed_bar(self):
+        special=date(2026,11,8)
+        clock=datetime(2026,11,8,19,0,tzinfo=IST)
+        class SpecialFeed:
+            def fetch_daily(self,ticker,end_day=None):
+                rows=broker_rows(210,last=SECOND_TIME.date())
+                rows.append({"date":special.isoformat(),"open":205,"high":212,
+                             "low":200,"close":207,"volume":5_000_000})
+                return {"provider":"NSE","bars":rows,
+                        "orders_possible":False,"entry_ready":False}
+        result=paper.monitor_eod(self.root,"swing",manager=SpecialFeed(),
+                                  now=clock,replay_sessions=frozenset({special}))
+        self.assertNotEqual(result["status"],"NOT_FINAL_EOD")
+
+    def test_15_partial_protective_exit_keeps_remainder_queued(self):
+        triggered=paper.monitor_eod(self.root,"swing",
+            manager=self._feed(self.entry*.65),now=SECOND_TIME)
+        self.assertEqual(triggered["status"],"STOP_EXITS_STAGED")
+        held=paper.snapshot(self.root,"swing")["positions"][NAME]["shares"]
+        self.assertGreater(held,1)
+        next_day=date(2026,11,6)
+        clock=datetime(2026,11,6,19,0,tzinfo=IST)
+        class ThinFeed:
+            def fetch_daily(self,ticker,end_day=None):
+                rows=broker_rows(self_entry*.65,last=SECOND_TIME.date(),volume=20)
+                p=self_entry*.65
+                rows.append({"date":next_day.isoformat(),"open":p*.998,
+                             "high":p*1.01,"low":p*.99,"close":p,"volume":20})
+                return {"provider":"NSE","bars":rows,
+                        "orders_possible":False,"entry_ready":False}
+        self_entry=self.entry
+        settled=paper.settle(self.root,"swing",manager=ThinFeed(),now=clock)
+        self.assertEqual(settled["status"],"SETTLED",settled)
+        state=paper._load(paper._path(self.root,"swing"),"swing")
+        remaining=state["positions"][0]["quantity"]
+        self.assertEqual(remaining,held-1)
+        staged=[b for b in state["overnight_batches"] if b["status"]=="STAGED"]
+        self.assertEqual(len(staged),1)
+        self.assertEqual(staged[0]["actions"][0]["quantity"],remaining)
+        follow_day=date(2026,11,9)
+        class LiquidFeed:
+            def fetch_daily(self,ticker,end_day=None):
+                rows=broker_rows(self_entry*.65,last=SECOND_TIME.date())
+                for day in (next_day,follow_day):
+                    p=self_entry*.65
+                    rows.append({"date":day.isoformat(),"open":p*.998,
+                                 "high":p*1.01,"low":p*.99,"close":p,
+                                 "volume":5_000_000})
+                return {"provider":"NSE","bars":rows,
+                        "orders_possible":False,"entry_ready":False}
+        completed=paper.settle(self.root,"swing",manager=LiquidFeed(),
+            now=datetime(2026,11,9,19,0,tzinfo=IST))
+        self.assertEqual(completed["status"],"SETTLED",completed)
+        final=paper._load(paper._path(self.root,"swing"),"swing")
+        self.assertEqual(final["positions"],[])
+        self.assertFalse(any(b["status"]=="STAGED" for b in final["overnight_batches"]))

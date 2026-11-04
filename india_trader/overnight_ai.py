@@ -56,7 +56,15 @@ def veto_buys(root, strategy, report, *, now=None, adapter=None):
     import copy
     from datetime import time
     from .market_scanner import trading_day
-    if not trading_day(clock.date())[0] or clock.time()<time(18,0):
+    from .swing_scan import _cutoff
+    try:
+        source_day=datetime.fromisoformat(report['as_of']).date()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise CommitteeError('INVALID_EOD_AI_SOURCE_DATE') from exc
+    midnight_window=clock.time()<time(8,45) and source_day==_cutoff(clock)
+    same_day_window=(source_day==clock.date() and trading_day(clock.date())[0]
+                     and clock.time()>=time(18,0))
+    if not (same_day_window or midnight_window) or not trading_day(source_day)[0]:
         raise CommitteeError("EOD_AI_REQUIRES_COMPLETED_NSE_SESSION")
     safe=copy.deepcopy(report)
     field="signals" if strategy=="swing" else "proposals"

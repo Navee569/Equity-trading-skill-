@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { credentialStatus, overview, pushPublicKey, pushStatus, registerPush, removeCredential,
   saveCredential, saveSettings, setEntryHalt, streamSnapshots, unregisterPush,
   aiKeyStatus, saveAIKey, removeAIKey, aiModels, testAIModel,
-  startPaperPortfolio, archivedPaperPortfolio } from './api';
+  startPaperPortfolio, archivedPaperPortfolio, changeDashboardKey, dashboardKeyStatus } from './api';
 import type { CredentialState, AIKeyStatus, AIModel, AIProviderName } from './api';
 import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, PaperConfig, Position, Snapshot } from './types';
 import OvernightDesk from './OvernightDesk';
@@ -200,7 +200,7 @@ function Scanner({ data }: { data: Snapshot }) {
     </section>
     <section className="card panel"><SectionTitle eyebrow="VERIFIED HANDOFFS" title="Recent signals" />
       {data.scanner.signals.length ? <div className="table-scroll"><table><thead><tr><th>Stock</th><th>State</th><th>Breakout</th><th>Quote</th><th>Sources</th><th>Time</th></tr></thead><tbody>
-        {data.scanner.signals.map((row) => <tr key={row.id}><td><strong>{row.ticker}</strong></td><td><Pill value={row.status} /></td>
+        {data.scanner.signals.map((row) => <tr key={row.id}><td><strong>{row.ticker}</strong></td><td><Pill value={row.display_status || row.status} /></td>
           <td>{inr(row.opening_range_high)}</td><td>{inr(row.quote_price)}</td>
           <td>{row.source_1m || '—'} / {row.source_5m || '—'}</td><td>{when(row.recorded_at)}</td></tr>)}</tbody></table></div> :
         <Empty title="No verified handoffs" text="A research chart alone cannot create a paper entry." />}
@@ -218,7 +218,7 @@ function Debate({ data }: { data: Snapshot }) {
       quota_remaining?: number | null; quota_source_header?: string }> };
   return <>
     <SectionTitle eyebrow="AI COMMITTEE" title="Evidence, arguments, decision" right={data.settings.paper?.ai_debate_enabled === false ? 'Paused' : `${data.committee.analyst_count} analyst${data.committee.analyst_count === 1 ? '' : 's'} + AI4`} />
-    {data.settings.paper?.ai_debate_enabled === false && <div className="alert-box">AI Debate is off. The committee makes no model requests. Verified scanner signals can still pass replay, fresh-data, and risk checks for paper buys.</div>}
+    {data.settings.paper?.ai_debate_enabled === false && <div className="alert-box">AI Debate is off. The committee makes no new model requests. Usage totals below include requests made earlier today, before it was turned off. Verified scanner signals can still pass replay, fresh-data, and risk checks for paper buys.</div>}
     <div className="agent-grid">{data.committee.agents.map((agent) => <div className="agent-card card" key={agent.id}>
       <div className="agent-top"><span className="agent-number">{agent.id}</span><Pill value={data.settings.paper?.ai_debate_enabled === false ? 'DISABLED' : agent.enabled ? 'RUNNING' : 'DISABLED'} label={data.settings.paper?.ai_debate_enabled === false ? 'Paused' : agent.enabled ? 'Enabled' : 'Off'} /></div>
       <strong>{agent.role.replaceAll('_', ' ')}</strong><small>{agent.provider} · {agent.model || 'Default model'}</small>
@@ -294,7 +294,7 @@ function Trading({ data }: { data: Snapshot }) {
       <section className="card panel"><SectionTitle eyebrow="ORDER QUEUE" title="Virtual orders" />
         {data.trading.orders.length ? <div className="stack-list">{[...data.trading.orders].reverse().slice(0, 10).map((o) =>
           <div className="list-row" key={o.id}><div><strong>{o.side} {o.ticker}</strong><small>{o.filled_quantity}/{o.quantity} shares · {when(o.submitted_at)}</small></div><Pill value={o.status} /></div>)}</div> :
-          <Empty title="No orders recorded" text="Simulated orders and rejections will appear here." />}
+          <Empty title="No orders recorded" text={data.trading.no_order_reason || "Simulated orders and rejections will appear here."} />}
       </section>
       <section className="card panel"><SectionTitle eyebrow="CLOSED TRADES" title="Recent history" />
         {data.trading.trades.length ? <div className="stack-list">{[...data.trading.trades].reverse().slice(0, 10).map((t, index) =>
@@ -314,14 +314,49 @@ function Trading({ data }: { data: Snapshot }) {
   </>;
 }
 
+const fieldHelp: Record<string, string> = {
+  'Broad symbols per batch': 'How many companies get a quick first look in each scanner cycle.',
+  'Detailed checks per cycle': 'How many promising companies get a closer check each cycle.',
+  'Candidate pool limit': 'Maximum names kept on the watchlist; this does not buy them.',
+  'Maximum spread %': 'Rejects expensive buy/sell quotes above this gap. A lower value is stricter.',
+  'Minimum turnover ₹': 'Rejects shares with too little money traded today. A higher value is stricter.',
+  'Candidate expiry minutes': 'How long a scanner idea remains usable before it must be checked again.',
+  'Max open positions': 'The most companies the intraday paper account may hold at once.',
+  'Max loss per trade ₹': 'Maximum planned loss for one paper buy; lower means smaller trades.',
+  'Daily loss cap ₹': 'Stops new intraday paper buys after this daily loss.',
+  'Portfolio exposure %': 'Maximum share of the paper account invested at once.',
+  'Max one-sector exposure %': 'Limits how much may be invested in one industry.',
+  'Trailing stop %': 'Moves the paper exit level up as price rises; it never guarantees a sell price.',
+  'Maximum quote age seconds': 'Rejects old market prices before a new paper buy.',
+  'Volume participation %': 'Limits simulated order size relative to recent trading volume.',
+  'Debate rounds': 'How many times the AI reviewers may discuss one idea.',
+  'Daily AI call limit': 'Maximum model requests each day across the AI committee.',
+  'Daily AI token limit': 'Estimated AI usage budget for the day.',
+};
 function NumberField({ label, value, onChange, min = 0, max, step = 1, disabled = false }: {
   label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; step?: number; disabled?: boolean;
 }) {
   return <label className="field"><span>{label}</span><input type="number" value={value} min={min} max={max} step={step}
-    disabled={disabled} onChange={(event) => onChange(Number(event.target.value))} /></label>;
+    disabled={disabled} onChange={(event) => onChange(Number(event.target.value))} />
+    {fieldHelp[label] && <small className="field-help">{fieldHelp[label]}</small>}</label>;
 }
 
-function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
+type SettingsArea = 'guide' | 'data' | 'ai' | 'intraday' | 'overnight' | 'alerts' | 'access';
+const settingsAreas: { id: SettingsArea; title: string; detail: string; icon: string }[] = [
+  { id: 'guide', title: 'Start here', detail: 'What the desk is doing', icon: '✧' },
+  { id: 'data', title: 'Market data', detail: 'Prices and scanning', icon: '⌁' },
+  { id: 'ai', title: 'AI helpers', detail: 'Keys, models and limits', icon: '✦' },
+  { id: 'intraday', title: 'Same-day trading', detail: 'Paper risk and costs', icon: '◫' },
+  { id: 'overnight', title: 'Overnight trading', detail: 'Swing and positional', icon: '↗' },
+  { id: 'alerts', title: 'Alerts', detail: 'Browser notifications', icon: '◉' },
+  { id: 'access', title: 'Access key', detail: 'Change dashboard sign-in', icon: '◇' },
+];
+function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token: string; onTokenChange: (key: string) => void }) {
+  const [area, setArea] = useState<SettingsArea>('guide');
+  const [newKey, setNewKey] = useState('');
+  const [confirmKey, setConfirmKey] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyEditable, setKeyEditable] = useState<boolean | null>(null);
   const [ai, setAi] = useState<AIConfig | null>(null);
   const [paper, setPaper] = useState<PaperConfig | null>(null);
   const [market, setMarket] = useState<MarketConfig | null>(null);
@@ -358,6 +393,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
   useEffect(() => {
     void credentialStatus(token).then(setCredentialInfo).catch(() => setCredentialInfo(null));
     void aiKeyStatus(token).then(setAiKeys).catch(() => setAiKeys(null));
+    void dashboardKeyStatus(token).then((result) => setKeyEditable(result.editable)).catch(() => setKeyEditable(null));
     const refresh = () => { void pushStatus(token).then((status) => setPushWorker(status.worker_status))
       .catch(() => setPushWorker('UNAVAILABLE')); };
     refresh();
@@ -541,15 +577,38 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
       return ['default', 'low', 'medium', 'high'];
     return ['default'];
   };
-  return <>
-    <SectionTitle eyebrow="SETTINGS" title="Tune your paper desk" right="Risk limits and controls" />
+  async function rotateKey() {
+    setKeyBusy(true); setMessage('');
+    try {
+      await changeDashboardKey(token, newKey);
+      onTokenChange(newKey);
+      setNewKey(''); setConfirmKey('');
+      setMessage('Dashboard access key changed. Use the new key next time you sign in.');
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not change access key'); }
+    finally { setKeyBusy(false); }
+  }
+  return <div className={`settings-layout settings-area-${area}`}>
+    <div className="settings-heading"><span className="eyebrow">CONTROL CENTER</span><h2>Make one clear change at a time</h2>
+      <p>Choose an area. Each setting explains what it does to your paper trading desk.</p></div>
+    <nav className="settings-nav" aria-label="Settings areas">{settingsAreas.map((item) => <button key={item.id}
+      type="button" className={area === item.id ? 'selected' : ''} aria-current={area === item.id ? 'page' : undefined}
+      onClick={() => { setArea(item.id); setMessage(''); }}><span className="settings-nav-icon">{item.icon}</span>
+      <span><strong>{item.title}</strong><small>{item.detail}</small></span></button>)}</nav>
+    <div className="settings-main">
+    {area === 'guide' && <section className="card panel settings-guide"><span className="eyebrow">YOUR PAPER DESK</span>
+      <h2>Here is the simple version</h2><div className="guide-grid">
+        <div><span>01</span><h3>Find ideas</h3><p>The scanner checks market prices and history. A candidate is only an idea, not a buy.</p></div>
+        <div><span>02</span><h3>Check the idea</h3><p>Fresh data, strategy rules and risk limits decide whether a paper buy is allowed. AI can add a review when enabled.</p></div>
+        <div><span>03</span><h3>Simulate a trade</h3><p>The virtual account records a buy, watches for an exit, and records a paper sell. No real broker order is sent.</p></div>
+      </div><div className="guide-status"><strong>Right now</strong><p>New paper entries: {data.entry_control.halted ? 'stopped' : 'allowed'} · Market data: {data.providers.entry_data_available ? 'available' : 'unavailable'} · Dashboard: paper only</p></div>
+      <p className="hint">Same-day trading closes during the trading session. Swing and positional accounts hold overnight and use completed daily prices.</p></section>}
     {message && <div className="notice" role="status">{message}</div>}
-    <section className="card panel"><SectionTitle eyebrow="EMERGENCY CONTROL" title="New paper entries" right={data.entry_control.halted ? 'Stopped' : 'Allowed'} />
+    <section className="card panel settings-intraday"><SectionTitle eyebrow="SAFETY SWITCH" title="Allow new paper buys" right={data.entry_control.halted ? 'Stopped' : 'Allowed'} />
       <p className="hint">Stopping cancels pending paper buys and blocks new buys. Open positions continue to be checked for protective paper sells.</p>
       <button className="button primary" disabled={stopping} onClick={() => changeEntryHalt(!data.entry_control.halted)}>
         {stopping ? 'Applying…' : data.entry_control.halted ? 'Resume new entries' : 'Stop new entries'}</button>
       {data.entry_control.changed_at && <p className="hint">Last changed {when(data.entry_control.changed_at)} · {data.entry_control.reason}</p>}</section>
-    <section className="card panel"><SectionTitle eyebrow="DATA ACCESS" title="Provider and credential status" />
+    <section className="card panel settings-data"><SectionTitle eyebrow="PRICE CONNECTIONS" title="Where market prices come from" />
       <div className="provider-grid"><div><strong>Upstox</strong><Pill value={data.providers.upstox_status} label={credentialLabel('upstox')} /><small>{credentialDetail('upstox')}</small></div>
         <div><strong>FYERS</strong><Pill value={data.providers.fyers_status} label={credentialLabel('fyers')} /><small>{credentialDetail('fyers')}</small></div>
         <div><strong>Yahoo</strong><Pill value="MONITOR" label="Research fallback" /></div></div>
@@ -571,7 +630,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
           {credentialInfo?.fyers.ui_managed && <button className="button" disabled={credentialBusy} onClick={() => void clearCredential('fyers')}>Remove saved FYERS access</button>}</div></div></div>
       <p className="hint">Existing server secret files take priority over dashboard values. Removing dashboard values does not remove external credentials. Fresh candles, quotes, and market-status checks are still required before a paper entry.</p>
     </section>
-    {market && <section className="card panel"><SectionTitle eyebrow="SCANNER" title="Coverage and quality filters" />
+    {market && <section className="card panel settings-data"><SectionTitle eyebrow="FINDING IDEAS" title="How the scanner narrows the market" />
       <div className="form-grid"><NumberField label="Broad symbols per batch" value={market.broad_batch_size} min={1} max={100} onChange={(value) => setMarket({ ...market, broad_batch_size: value })} />
         <NumberField label="Detailed checks per cycle" value={market.detailed_batch_size} min={1} max={10} onChange={(value) => setMarket({ ...market, detailed_batch_size: value })} />
         <NumberField label="Candidate pool limit" value={market.max_candidates} min={1} max={50} onChange={(value) => setMarket({ ...market, max_candidates: value })} />
@@ -579,7 +638,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
         <NumberField label="Minimum turnover ₹" value={market.min_turnover_inr} min={0} step={100000} onChange={(value) => setMarket({ ...market, min_turnover_inr: value })} />
         <NumberField label="Candidate expiry minutes" value={market.candidate_ttl_minutes} min={1} max={120} onChange={(value) => setMarket({ ...market, candidate_ttl_minutes: value })} /></div>
       <button className="button primary" disabled={saving} onClick={() => save('market', market)}>Save scanner settings</button></section>}
-    <section className="card panel"><SectionTitle eyebrow="AI PROVIDERS" title="API keys" />
+    <section className="card panel settings-ai"><SectionTitle eyebrow="AI CONNECTIONS" title="Connect your AI helpers" />
       <p className="hint">Keys are saved only on this server. Free API providers process submitted market evidence under their own terms. Broker credentials and private account data are not sent in AI prompts. Check each provider's current free allowance before enabling a model.</p>
       <div className="provider-grid">{(['gemini', 'groq', 'mistral'] as AIProviderName[]).map((provider) => <div key={provider}>
         <strong>{provider === 'gemini' ? 'Google Gemini' : provider === 'groq' ? 'GroqCloud' : 'Mistral AI'}</strong>
@@ -596,7 +655,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
           <button className="button" disabled={aiBusy || !aiKeys?.[provider].configured} onClick={() => void keyAction(provider, 'test')}>Test connection</button>
           {aiKeys?.[provider].ui_managed && <button className="button" disabled={aiBusy} onClick={() => void keyAction(provider, 'remove')}>Remove key</button>}</div>
       </div>)}</div></section>
-    {ai && <section className="card panel"><SectionTitle eyebrow="AI COMMITTEE" title="Analysts and judge" />
+    {ai && <section className="card panel settings-ai"><SectionTitle eyebrow="AI REVIEW" title="Who reviews a candidate" />
       <div className="form-grid"><NumberField label="Debate rounds" value={ai.max_debate_rounds} min={0} max={2} onChange={(value) => setAi({ ...ai, max_debate_rounds: value })} />
         <NumberField label="Daily AI call limit" value={ai.max_calls_per_day} min={2} max={200} onChange={(value) => setAi({ ...ai, max_calls_per_day: value })} />
         <NumberField label="Daily AI token limit" value={ai.max_estimated_tokens_per_day} min={1000} max={2000000} step={1000}
@@ -645,7 +704,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
           onChange={(value) => setAi({ ...ai, judge: { ...ai.judge, max_tokens_per_day: value } })} /></div>
       <button className="button" onClick={resetRecommended}>Reset to recommended providers</button>{' '}
       <button className="button primary" disabled={saving} onClick={() => save('ai', ai)}>Save AI settings</button></section>}
-    {paper && <section className="card panel"><SectionTitle eyebrow="VIRTUAL PORTFOLIO" title="Capital, risk and costs" />
+    {paper && <section className="card panel settings-intraday"><SectionTitle eyebrow="SAME-DAY PAPER ACCOUNT" title="Money and safety limits" />
       <label className="check-row"><input type="checkbox" checked={paper.ai_debate_enabled}
         onChange={(event) => updatePaper({ ai_debate_enabled: event.target.checked })} />
         <span><strong>Enable AI Debate for paper buys</strong><small>On: the committee reviews verified signals and only AI4 selections can proceed. Off: model reviews pause and verified signals can proceed through replay, fresh broker data, and risk checks.</small></span></label>
@@ -684,7 +743,7 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
           <p>Orders: {Object.entries(archivedView.orderStatuses).map(([name, count]) => `${name} ${count}`).join(' · ')}</p>
           {archivedView.trades.map((trade, index) => <p key={index}>{when(trade.closed_at)} · {trade.ticker} · {trade.quantity} shares · {inr(trade.net_pnl_inr)} net</p>)}</div>}</details>}
       <button className="button primary" disabled={saving} onClick={() => save('paper', paper)}>Save paper settings</button></section>}
-    {notifications && <section className="card panel"><SectionTitle eyebrow="NOTIFICATIONS" title="Paper alerts" />
+    {notifications && <section className="card panel settings-alerts"><SectionTitle eyebrow="NOTIFICATIONS" title="Paper alerts" />
       <p className="hint">Background alerts can reach this browser after the dashboard closes when the server is running and browser push is available. They cover simulated fills, scanner handoffs, AI selections and paper exit data outages.</p>
       <p className="hint">Notification worker: <strong>{pushWorker.replaceAll('_', ' ')}</strong></p>
       <button className="button primary" disabled={pushBusy} onClick={() => void (pushEnabled ? disablePush() : enablePush())}>
@@ -694,7 +753,20 @@ function SettingsScreen({ data, token }: { data: Snapshot; token: string }) {
       <label className="check-row"><input type="checkbox" checked={notifications.show_feed_warnings} onChange={(event) => setNotifications({ ...notifications, show_feed_warnings: event.target.checked })} />
         <span><strong>Show feed warnings</strong><small>Keep data outages visible in the dashboard.</small></span></label>
       <button className="button primary" disabled={saving} onClick={() => save('notifications', notifications)}>Save preferences</button></section>}
-  </>;
+    {area === 'overnight' && <OvernightSettings data={data} token={token} />}
+    {area === 'access' && <section className="card panel settings-access"><SectionTitle eyebrow="PRIVATE ACCESS" title="Change dashboard access key" />
+      <p className="hint">This key unlocks the local dashboard. It is different from your Upstox and AI keys. Changing it signs out other dashboard tabs when they next connect.</p>
+      {keyEditable === false && <div className="alert-box" role="status">This server controls the key through its environment. Change it in the server configuration, then restart the dashboard.</div>}
+      {keyEditable === null && <p className="hint">Checking how this server manages its dashboard key…</p>}
+      {keyEditable === true && <>
+      <div className="form-grid"><label className="field"><span>New access key</span><input type="password" autoComplete="new-password" value={newKey}
+        onChange={(event) => setNewKey(event.target.value)} placeholder="At least 24 characters" /></label>
+        <label className="field"><span>Type the new key again</span><input type="password" autoComplete="new-password" value={confirmKey}
+          onChange={(event) => setConfirmKey(event.target.value)} /></label></div>
+      <p className="hint">Keep a copy in your password manager. The dashboard cannot show it after you save it.</p>
+      <button className="button primary" disabled={keyBusy || newKey.length < 24 || newKey !== confirmKey}
+        onClick={() => void rotateKey()}>{keyBusy ? 'Changing…' : 'Change dashboard access key'}</button></>}</section>}
+    </div></div>;
 }
 
 export default function App() {
@@ -725,7 +797,7 @@ export default function App() {
         try {
           setLive('Connecting');
           await streamSnapshots(token, (next) => {
-            setLive('Live');
+            setLive('Dashboard connected');
             const at = next.trading.last_cycle.at;
             const fills = next.trading.last_cycle.fills;
             if (typeof at === 'string' && at !== lastFillAt.current && Array.isArray(fills) && fills.length &&
@@ -761,7 +833,8 @@ export default function App() {
     <div className="sidebar-foot"><span className="sidebar-dot" />Local paper simulation<br /><small>No real order connection</small></div></aside>
     <div className="main-shell"><header className="topbar"><div className="mobile-brand"><span className="brand-mark">₹</span><strong>Day Trader India</strong></div>
       <div className="breadcrumb">WORKSPACE <span>/</span> {currentTab.label.toUpperCase()}</div><div className="top-actions">
-        <span className={`live-indicator ${live === 'Live' ? '' : 'offline'}`}><i />{live}</span>
+        <span className={`live-indicator ${live === 'Dashboard connected' ? '' : 'offline'}`}
+          title="Dashboard connection only; paper simulation has no broker order connection"><i />{live}</span>
         <button className="lock-button" aria-label="Lock dashboard" title="Lock dashboard" onClick={() => { setToken(''); setData(null); }}>Lock</button>
       </div></header>
       <main className="content"><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
@@ -772,7 +845,7 @@ export default function App() {
         {tab === 'trading' && <Trading data={data} />}
         {tab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
         {tab === 'positional' && <OvernightDesk data={data} strategy="positional" token={token} />}
-        {tab === 'settings' && <><SettingsScreen data={data} token={token} /><OvernightSettings data={data} token={token} /></>}
+        {tab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
     <nav className="bottom-nav" aria-label="Mobile navigation">{tabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}

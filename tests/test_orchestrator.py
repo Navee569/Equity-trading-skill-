@@ -23,6 +23,14 @@ class OrchestratorTests(unittest.TestCase):
         for name in ("ai_committee_config.json", "paper_lifecycle_config.json"):
             shutil.copyfile(source / name, self.root / "examples" / name)
 
+    def test_recent_concurrent_heartbeat_is_healthy_but_old_one_is_stale(self):
+        now = datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc)
+        step(self.root, now)
+        self.assertEqual(health(self.root, now - timedelta(seconds=2))["session"],
+                         "OPEN")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            health(self.root, now + timedelta(seconds=121))
+
     def test_due_jobs_are_persistent_and_only_one_role_lease_is_active(self):
         now = datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc)
         first = step(self.root, now)

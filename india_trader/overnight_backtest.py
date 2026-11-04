@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import statistics
+import string
 import sys
 import tempfile
 from pathlib import Path
@@ -29,8 +30,10 @@ class BacktestError(ValueError):
 
 SCHEMA = 1
 MIN_WARMUP = 260
-MAX_SESSIONS = 800
-MAX_SYMBOLS = 50
+MAX_SESSIONS = 1500
+MAX_MEMBERS = 51  # Temporary official index rows can include a demerger entity.
+MAX_HISTORY_SYMBOLS = 100  # Former and future members coexist in a PIT tape.
+MAX_SYMBOLS = MAX_MEMBERS  # Preserve the previous public constant for callers.
 STRATEGIES = ("swing", "positional")
 PRICE_POLICIES = ("RAW_UNVERIFIED", "ADJUSTED_UNVERIFIED")
 MEMBERSHIP_POLICIES = ("RETROSPECTIVE_STATIC", "OBSERVED_AS_OF")
@@ -75,9 +78,10 @@ def _money(v):
 class ReplayTape:
     """Immutable validated OHLCV replay; no provider claims or future accessor."""
     def __init__(self,record):
-        if not isinstance(record,dict) or set(record)!={
-                "schema","market","price_policy","membership_policy",
-                "history","membership_events","source_description","captured_at"}:
+        required={"schema","market","price_policy","membership_policy",
+                  "history","membership_events","source_description","captured_at"}
+        if not isinstance(record,dict) or not required<=set(record) or (
+                set(record)-required-{"special_sessions"}):
             raise BacktestError("INVALID_BACKTEST_TAPE_SCHEMA")
         if record["schema"]!=SCHEMA or record["market"]!="NSE_CASH_DELIVERY" or (
             record["price_policy"] not in PRICE_POLICIES or
@@ -89,7 +93,7 @@ class ReplayTape:
             raise BacktestError("INVALID_PUBLIC_SOURCE_LABEL")
         self.captured_at=_stamp(record["captured_at"])
         histories=record["history"]
-        if not isinstance(histories,dict) or not 2<=len(histories)<=MAX_SYMBOLS+1 or (
+        if not isinstance(histories,dict) or not 2<=len(histories)<=MAX_HISTORY_SYMBOLS+1 or (
             "^NSEI" not in histories):
             raise BacktestError("MISSING_NIFTY_OR_EQUITIES")
         self.history={}
@@ -102,15 +106,36 @@ class ReplayTape:
             cutoff=_date(rows[-1].get("date")) if isinstance(rows[-1],dict) else None
             if cutoff is None:
                 raise BacktestError("BAD_FINAL_BAR")
-            frame=swing_scan._validated_rows(rows,cutoff,max_age=0)
+            frame=swing_scan._validated_rows(rows,cutoff,max_age=0,
+                                             max_bars=MAX_SESSIONS)
             if frame.index[-1].date()>self.captured_at.date():
                 raise BacktestError("HISTORY_CAPTURED_BEFORE_FUTURE_BAR")
             self.history[ticker]=tuple(
                 dict(row) for row in rows)  # never mutate caller's bars
         self.sessions=tuple(_date(row["date"]) for row in self.history["^NSEI"])
         self.session_index={day:i for i,day in enumerate(self.sessions)}
-        if any(day.weekday()>=5 or (
-                day.year==2026 and not trading_day(day)[0]) for day in self.sessions):
+        unusual={day for day in self.sessions if day.weekday()>=5 or (
+            day.year==2026 and not trading_day(day)[0])}
+        observations=record.get("special_sessions",[])
+        if not isinstance(observations,list) or len(observations)>MAX_SESSIONS:
+            raise BacktestError("INVALID_SPECIAL_SESSION_EVIDENCE")
+        observed=set()
+        for item in observations:
+            if not isinstance(item,dict) or set(item)!={
+                    "session","bhavcopy_sha256","index_sha256","source"}:
+                raise BacktestError("INVALID_SPECIAL_SESSION_EVIDENCE")
+            day=_date(item["session"])
+            hashes=(item["bhavcopy_sha256"],item["index_sha256"])
+            if day not in unusual or day in observed or any(
+                    not isinstance(value,str) or len(value)!=64 or any(
+                        char not in string.hexdigits for char in value) for value in hashes) or (
+                    not isinstance(item["source"],str) or
+                    not 4<=len(item["source"])<=250 or any(
+                        token in item["source"].lower() for token in (
+                            "api_key","token=","password"))):
+                raise BacktestError("INVALID_SPECIAL_SESSION_EVIDENCE")
+            observed.add(day)
+        if observed!=unusual:
             raise BacktestError("NON_NSE_TRADING_DAY_IN_INDEX_TAPE")
         self.membership=[]
         events=record["membership_events"]
@@ -122,11 +147,11 @@ class ReplayTape:
                 raise BacktestError("INVALID_MEMBERSHIP_EVENT")
             observed=_stamp(event["observed_at"])
             effective=_date(event["effective_date"])
-            if effective>observed.date() or observed>self.captured_at or (
+            if effective>self.captured_at.date() or observed>self.captured_at or (
                 previous is not None and observed<=previous):
                 raise BacktestError("INVALID_MEMBERSHIP_EVENT_CHRONOLOGY")
             names=event["members"]
-            if not isinstance(names,list) or not 1<=len(names)<=MAX_SYMBOLS or (
+            if not isinstance(names,list) or not 1<=len(names)<=MAX_MEMBERS or (
                 names!=sorted(set(names))) or any(
                     ticker not in self.history or ticker=="^NSEI" for ticker in names):
                 raise BacktestError("INVALID_MEMBERSHIP_NAMES")
@@ -143,6 +168,8 @@ class ReplayTape:
                              "INDEPENDENT_POINT_IN_TIME_PRICE_PROOF_NOT_AVAILABLE"]
         if any(day.year!=2026 for day in self.sessions):
             self.audit_failures.append("HISTORICAL_EXCHANGE_CALENDAR_NOT_INDEPENDENTLY_VERIFIED")
+        if unusual:
+            self.audit_failures.append("SPECIAL_SESSION_SOURCE_NOT_INDEPENDENTLY_VERIFIED")
         if self.membership_policy=="RETROSPECTIVE_STATIC":
             self.audit_failures.append("STATIC_MEMBERSHIP_SURVIVORSHIP_BIAS")
         else:
@@ -166,7 +193,7 @@ class ReplayTape:
         rows=[dict(r) for r in self.history[ticker] if r["date"]<=requested]
         if not rows or rows[-1]["date"]!=requested:
             raise BacktestError("MISSING_COMPLETED_REPLAY_SESSION")
-        return rows[-MAX_SESSIONS:]
+        return rows[-swing_scan.MAX_BARS:]
 
 
 class OfflineFeed:
@@ -248,7 +275,8 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                     raise BacktestError("NO_ELIGIBLE_HISTORICAL_MEMBERS")
                 # Exit and settle always before the new day's research;
                 # strictly previous-session batch only. No same-close entry.
-                settlement=overnight_paper.settle(root,strategy,manager=feed,now=clock)
+                settlement=overnight_paper.settle(root,strategy,manager=feed,now=clock,
+                                                  replay_sessions=frozenset(tape.sessions))
                 if settlement["status"]=="BLOCKED":
                     raise BacktestError("REPLAY_SETTLEMENT_BLOCKED:"+settlement.get("reason","UNKNOWN"))
                 stop=overnight_paper.monitor_eod(root,strategy,manager=feed,
@@ -278,7 +306,12 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
                             report["status"] not in ("SCANNED","RISK_OFF")):
                         # Fail closed. Do not silently ignore invalid historical coverage.
                         raise BacktestError("RESEARCH_SOURCE_BLOCKED:"+report["status"])
-                    if stop["status"]=="STAGED_BATCH_PRIORITY":
+                    if report["status"]=="RISK_OFF" and strategy=="swing":
+                        # The source strategy has no eligible long entries.
+                        # Swing's paper stage deliberately rejects RISK_OFF;
+                        # it is a valid no-entry replay session, not bad data.
+                        status="RISK_OFF_NO_ENTRY"
+                    elif stop["status"]=="STAGED_BATCH_PRIORITY":
                         status="PENDING_PROTECTIVE_BATCH"
                     else:
                         staged=overnight_paper.stage(root,strategy,report,now=clock)

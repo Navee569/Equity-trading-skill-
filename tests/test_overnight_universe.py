@@ -1,0 +1,226 @@
+"""The midnight pass saves each symbol and never stages a partial ranking."""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import shutil
+import pandas as pd
+
+from india_trader.core import IST
+from india_trader.overnight_universe import once
+from india_trader.overnight_universe import _refresh_credentials
+from india_trader.provider_credentials import save_credential
+from india_trader.overnight_settings import DEFAULT
+from india_trader.overnight_paper import initialize
+from india_trader.overnight_paper import _path as ledger_path
+from india_trader import overnight_paper
+from tests.test_step5_swing_daily import FakeManager, fetch_source
+from tests.test_step9_ai_and_api import FakeReviewAdapter
+from tests.test_step6_positional import Manager as PositionalManager, historical_source
+from tests.test_step8_overnight import (NextDayFeed, NAME, SETTLE_TIME,
+                                       SECOND_TIME, SECOND_DAY)
+
+
+def finish_paper_roundtrip(root, strategy):
+    ledger = json.loads(ledger_path(root, strategy).read_text())
+    buy = next(a for b in ledger['overnight_batches'] for a in b['actions']
+               if a['side'] == 'BUY')
+    price = buy['reference_close']
+    filled = overnight_paper.settle(root, strategy,
+        manager=NextDayFeed({NAME: price}), now=SETTLE_TIME)
+    assert filled['status'] == 'SETTLED' and any(
+        f['side'] == 'BUY' for f in filled['fills']), filled
+    stop_check = overnight_paper.monitor_eod(root, strategy,
+        manager=NextDayFeed({NAME: price * .60}, day=SECOND_DAY),
+        now=SECOND_TIME)
+    assert stop_check['status'] == 'STOP_EXITS_STAGED', stop_check
+    class ThirdDayFeed(NextDayFeed):
+        def fetch_daily(self, ticker, end_day=None):
+            doc = super().fetch_daily(ticker, end_day=end_day)
+            p = price * .59
+            doc['bars'].append({'date': '2026-11-06', 'open': p,
+                'high': p * 1.01, 'low': p * .99, 'close': p,
+                'volume': 5_000_000})
+            return doc
+    sold = overnight_paper.settle(root, strategy,
+        manager=ThirdDayFeed({NAME: price * .60}, day=SECOND_DAY),
+        now=datetime(2026, 11, 6, 19, tzinfo=IST))
+    assert sold['status'] == 'SETTLED' and any(
+        f['side'] == 'SELL' for f in sold['fills']), sold
+    final = json.loads(ledger_path(root, strategy).read_text())
+    assert not final['positions'] and final['trades'], final
+
+
+class Provider:
+    def __init__(self):
+        self.calls = []
+
+    def fetch_daily(self, ticker, end_day=None):
+        self.calls.append(ticker)
+        return {'provider': 'UPSTOX', 'orders_possible': False,
+                'entry_ready': False, 'bars': []}
+
+
+class UniversePassTests(unittest.TestCase):
+    def test_worker_refreshes_dashboard_data_token_between_passes(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder, \
+                patch('india_trader.overnight_universe._BASE_CREDENTIAL_ENV', {}), \
+                patch.dict(os.environ, {}, clear=True):
+            root = Path(folder)
+            at = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            first = 'example-read-only-analytics-token'
+            second = 'replacement-read-only-analytics-token'
+            save_credential(root, 'upstox', {'analytics_token': first})
+            _refresh_credentials(root, at)
+            self.assertEqual(os.environ['UPSTOX_ANALYTICS_TOKEN'], first)
+            save_credential(root, 'upstox', {'analytics_token': second})
+            _refresh_credentials(root, at)
+            self.assertEqual(os.environ['UPSTOX_ANALYTICS_TOKEN'], second)
+
+    def test_positional_full_pass_ai_off_select_and_reject(self):
+        for mode, decision, expected in ((False, None, True),
+                                         (True, 'SELECT', True),
+                                         (True, 'REJECT', False)):
+            with self.subTest(ai_enabled=mode, decision=decision), \
+                    tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder)
+                (root / 'trader/settings').mkdir(parents=True)
+                (root / 'examples').mkdir()
+                source = Path(__file__).resolve().parents[1] / 'examples'
+                for name in ('ai_committee_config.json', 'paper_lifecycle_config.json'):
+                    shutil.copyfile(source / name, root / 'examples' / name)
+                (root / 'trader/universe.txt').write_text('TEST.NS\n')
+                settings = {**DEFAULT, 'universe_enabled': True,
+                            'automation_enabled': True, 'ai_veto_enabled': mode,
+                            'positional': {**DEFAULT['positional'], 'enabled': True,
+                                           'review_weekday': 1}}
+                (root / 'trader/settings/overnight_automation.json').write_text(json.dumps(settings))
+                now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+                initialize(root, 'positional', 500000, now=now)
+                adapter = FakeReviewAdapter(decision) if mode else None
+                result = once(root, now=now, manager=PositionalManager(),
+                              history_fetcher=historical_source(), ai_adapter=adapter)
+                self.assertEqual(result['status'], 'COMPLETE')
+                ledger = json.loads(ledger_path(root, 'positional').read_text())
+                buys = [action for batch in ledger['overnight_batches']
+                        if batch['status'] == 'STAGED'
+                        for action in batch['actions'] if action['side'] == 'BUY']
+                self.assertEqual(bool(buys), expected)
+                if expected:
+                    finish_paper_roundtrip(root, 'positional')
+                if mode:
+                    self.assertIn('AI4', adapter.calls)
+
+    def test_swing_full_pass_ai_off_select_and_reject(self):
+        for mode, decision, expected in ((False, None, True),
+                                         (True, 'SELECT', True),
+                                         (True, 'REJECT', False)):
+            with self.subTest(ai_enabled=mode, decision=decision), \
+                    tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+                root = Path(folder)
+                (root / 'trader/settings').mkdir(parents=True)
+                (root / 'examples').mkdir()
+                source = Path(__file__).resolve().parents[1] / 'examples'
+                for name in ('ai_committee_config.json', 'paper_lifecycle_config.json'):
+                    shutil.copyfile(source / name, root / 'examples' / name)
+                (root / 'trader/universe.txt').write_text('TEST.NS\n')
+                settings = {**DEFAULT, 'universe_enabled': True,
+                            'automation_enabled': True, 'ai_veto_enabled': mode,
+                            'swing': {**DEFAULT['swing'], 'enabled': True}}
+                (root / 'trader/settings/overnight_automation.json').write_text(json.dumps(settings))
+                now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+                initialize(root, 'swing', 500000, now=now)
+                adapter = FakeReviewAdapter(decision) if mode else None
+                result = once(root, now=now, manager=FakeManager(),
+                              history_fetcher=fetch_source(), ai_adapter=adapter)
+                self.assertEqual(result['status'], 'COMPLETE')
+                ledger = json.loads(ledger_path(root, 'swing').read_text())
+                self.assertEqual(bool(ledger['overnight_batches']), expected)
+                if expected:
+                    finish_paper_roundtrip(root, 'swing')
+                if mode:
+                    self.assertIn('AI4', adapter.calls)
+
+    def test_completed_pass_runs_both_strategies_from_saved_history(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TCS.NS\n')
+            settings = {**DEFAULT, 'universe_enabled': True,
+                        'automation_enabled': True,
+                        'swing': {**DEFAULT['swing'], 'enabled': True},
+                        'positional': {**DEFAULT['positional'], 'enabled': True,
+                                       'review_weekday': 1}}
+            (root / 'trader/settings/overnight_automation.json').write_text(json.dumps(settings))
+            now = datetime(2026, 11, 4, 0, 5, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            initialize(root, 'positional', 500000, now=now)
+            days = pd.bdate_range(end='2026-11-03', periods=270)
+            rows = [{'date': d.date().isoformat(), 'open': 100+i*.1,
+                     'high': 101+i*.1, 'low': 99+i*.1,
+                     'close': 100+i*.1, 'volume': 1000000}
+                    for i, d in enumerate(days)]
+            class CompleteProvider:
+                def fetch_daily(self, ticker, end_day=None):
+                    return {'provider': 'UPSTOX', 'orders_possible': False,
+                            'entry_ready': False, 'bars': rows}
+            result = once(root, now=now, manager=CompleteProvider(),
+                          history_fetcher=lambda *_: rows)
+            self.assertEqual(result['status'], 'COMPLETE')
+            self.assertEqual(result['completed'], 1)
+            self.assertTrue((root / 'trader/state/overnight/research/swing.json').is_file())
+            self.assertTrue((root / 'trader/state/overnight/research/positional.json').is_file())
+
+    def test_retries_one_stock_three_times_then_excludes_it_and_advances(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('RELIANCE.NS\nTCS.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            provider = Provider()
+            original = provider.fetch_daily
+            def flaky(ticker, end_day=None):
+                if ticker == 'RELIANCE.NS':
+                    provider.calls.append(ticker)
+                    raise OSError('temporary feed failure')
+                return original(ticker, end_day=end_day)
+            provider.fetch_daily = flaky
+            row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
+                    'low': 99, 'close': 100, 'volume': 1000}]
+            with patch('india_trader.overnight_universe.clock_time.sleep'):
+                result = once(root, now=datetime(2026, 11, 4, 0, 5, tzinfo=IST),
+                              manager=provider, history_fetcher=lambda *_: row)
+            self.assertEqual(result['status'], 'COMPLETE')
+            self.assertEqual(result['completed'], 1)
+            self.assertEqual(result['excluded'], 1)
+            self.assertEqual(provider.calls, ['RELIANCE.NS'] * 4 + ['TCS.NS'])
+
+    def test_one_by_one_resume_without_partial_stage(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('RELIANCE.NS\nTCS.NS\n')
+            settings = {**DEFAULT, 'universe_enabled': True}
+            (root / 'trader/settings/overnight_automation.json').write_text(json.dumps(settings))
+            provider = Provider()
+            now = datetime(2026, 11, 4, 0, 5, tzinfo=IST)
+            row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
+                    'low': 99, 'close': 100, 'volume': 1000}]
+            with patch('india_trader.overnight_universe.stage') as stage:
+                first = once(root, now=now, max_symbols=1, manager=provider,
+                             history_fetcher=lambda *_: row)
+                self.assertEqual(first['status'], 'SCANNING')
+                self.assertEqual(first['completed'], 1)
+                stage.assert_not_called()
+                second = once(root, now=now, max_symbols=1, manager=provider,
+                              history_fetcher=lambda *_: row)
+                self.assertEqual(second['status'], 'COMPLETE')
+                self.assertEqual(second['completed'], 2)
+                self.assertEqual(provider.calls, ['RELIANCE.NS', 'TCS.NS'])
+                once(root, now=now, max_symbols=1, manager=provider,
+                     history_fetcher=lambda *_: row)
+                self.assertEqual(len(provider.calls), 2)

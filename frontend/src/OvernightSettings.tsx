@@ -37,32 +37,37 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     setConfig(current => current ? {...current,
       [strategy]:{...current[strategy],[field]:value}} : current);
   }
-  return <section className="card panel">
-    <span className="eyebrow">EOD PAPER AUTOMATION</span>
-    <h2>Swing &amp; positional automation settings</h2>
-    <p className="hint">Strategies reuse the existing provider, AI configuration, paper broker
-      and orchestrator. No live trades; EOD AI is opt-in and invoked only after deterministic screening.</p>
+  return <section className="card panel settings-overnight">
+    <span className="eyebrow">AFTER-MARKET PLAN</span>
+    <h2>Trades that may stay open overnight</h2>
+    <p className="hint">Swing looks for shorter multi-day moves. Positional looks for longer holds.
+      Both use completed daily prices and separate virtual accounts. No real broker orders are placed.</p>
     {message&&<div className="notice" role="status">{message}</div>}
     <label className="check-row"><input type="checkbox" checked={config.automation_enabled}
       onChange={e=>setConfig({...config,automation_enabled:e.target.checked})} />
-      <span><strong>Automatically scan completed EOD sessions</strong>
-        <small>Off by default. A running overnight worker and initialized accounts are required.</small></span></label>
+      <span><strong>Check for ideas after each market day</strong>
+        <small>When on, the running overnight worker scans after the market closes. Each strategy also needs its own paper account.</small></span></label>
+    <label className="check-row"><input type="checkbox" checked={config.universe_enabled}
+      onChange={e=>setConfig({...config,universe_enabled:e.target.checked})} />
+      <span><strong>Check every NSE stock after midnight</strong>
+        <small>Downloads one stock at a time, remembers progress, and ranks ideas only after the complete pass.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.monitor_stops}
       onChange={e=>setConfig({...config,monitor_stops:e.target.checked})} />
-      <span><strong>Monitor overnight stop levels at EOD, without AI</strong>
-        <small>Only completed close checks; not real-time protective stop orders.</small></span></label>
+      <span><strong>Check held stocks for exits after the market closes</strong>
+        <small>Uses the closing price once a day. This cannot stop a loss during the trading day.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.ai_veto_enabled}
       onChange={e=>setConfig({...config,ai_veto_enabled:e.target.checked})} />
-      <span><strong>AI1–AI4 EOD veto on new research buys</strong>
-        <small>May consume configured API calls after market close. Models cannot override risk gates.</small></span></label>
+      <span><strong>Ask AI to review new overnight buys</strong>
+        <small>AI may reject a buy, but cannot force one through safety checks. This can use your AI provider allowance.</small></span></label>
     {modes.map(mode=><div className="cost-settings" key={mode}>
       <h3>{mode==='swing'?'Swing':'Positional'} trading</h3>
       <label className="check-row"><input type="checkbox" checked={config[mode].enabled}
         onChange={e=>change(mode,'enabled',e.target.checked)} />
-        <span>Enable scheduled {mode} screening</span></label>
-      <label className="field"><span>Canonical NSE symbols (comma-separated)</span>
+        <span><strong>Look for {mode} ideas</strong><small>Turning this on permits this strategy to scan when automatic checks are enabled.</small></span></label>
+      <label className="field"><span>Stock names to check when full-market scanning is off</span>
         <input value={config[mode].symbols.join(', ')}
           onChange={e=>change(mode,'symbols',e.target.value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean))} />
+        <small className="field-help">Use symbols like RELIANCE.NS. This list is ignored when “Check every NSE stock” is on.</small>
       </label>
       {mode==='positional'&&<label className="field"><span>Weekly review day</span>
         <select value={config.positional.review_weekday}
@@ -82,12 +87,11 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
           onClick={()=>void initialize(mode)}>Initialize {mode} paper account</button>
       </div>}
     </div>)}
-    <label className="field"><span>Maximum candidate count for AI EOD batch (1–5)</span>
+    <label className="field"><span>Most ideas sent to AI per overnight review (1–5)</span>
       <input type="number" min="1" max="5" step="1" value={config.max_report_candidates}
         onChange={e=>setConfig({...config,max_report_candidates:Number(e.target.value)})} />
     </label>
-    <p className="hint">Uses the existing AI settings page for model/provider configuration.
-      Weekends and NSE holidays do not trigger AI. Disabled portfolios keep intraday data independent.</p>
+    <p className="hint">Configure AI providers under “AI helpers.” Weekends and NSE holidays do not trigger a new market-day review.</p>
     <button className="button primary" disabled={busy} onClick={()=>void save()}>
       Save overnight settings</button>
   </section>;

@@ -169,7 +169,7 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
-        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "overnight",
+        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],
                          ["127.0.0.1:${DAY_TRADER_PORT:-8787}:8080"])
@@ -180,6 +180,10 @@ class ComposeConfigurationTests(unittest.TestCase):
                          ["trader_data:/app/trader", "codex_home:/data/codex"])
         self.assertEqual(services["overnight"]["volumes"],
                          ["trader_data:/app/trader", "codex_home:/data/codex"])
+        self.assertEqual(services["universe"]["volumes"],
+                         ["trader_data:/app/trader", "codex_home:/data/codex"])
+        self.assertEqual(services["universe"]["command"],
+                         ["python", "-m", "india_trader", "overnight-universe", "run"])
         self.assertTrue(all(services[name]["restart"] == "unless-stopped"
                             for name in services if name != "maintenance"))
         self.assertTrue(all("--event-driven" in services[name]["command"]
@@ -193,8 +197,10 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         for filename in ("compose.upstox.yaml", "compose.fyers.yaml"):
             config = yaml.safe_load((root / filename).read_text(encoding="utf-8"))
-            self.assertEqual(set(config["services"]), {"scanner", "paper", "overnight", "backend"})
+            self.assertEqual(set(config["services"]), {"scanner", "paper", "overnight", "universe", "backend"})
             self.assertEqual(config["services"]["overnight"]["secrets"],
+                             config["services"]["scanner"]["secrets"])
+            self.assertEqual(config["services"]["universe"]["secrets"],
                              config["services"]["scanner"]["secrets"])
             self.assertTrue(all(value["file"].startswith("./secrets/")
                                 for value in config["secrets"].values()))

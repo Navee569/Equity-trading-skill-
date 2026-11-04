@@ -11,7 +11,7 @@ import pandas as pd
 
 from india_trader.core import IST
 from india_trader.market_data_manager import FeedUnavailable
-from india_trader import swing_scan
+from india_trader import market_scanner, swing_scan
 
 
 NOW = datetime(2026, 11, 3, 19, 0, tzinfo=IST)
@@ -73,6 +73,20 @@ def fetch_source(index=None, stocks=None):
 
 
 class Step5DailySwingTests(unittest.TestCase):
+    def test_old_empty_yahoo_placeholder_is_skipped_but_other_gaps_block(self):
+        days = [date(2026, 1, 14), date(2026, 1, 15), LATEST]
+        payload = {"t": [datetime.combine(day, time(15, 30), IST).timestamp() for day in days],
+                   "o": [100, None, 102], "h": [101, None, 103],
+                   "l": [99, None, 101], "c": [100, None, 102],
+                   "v": [1000, None, 1000]}
+        with patch.object(market_scanner, "parse_chart", return_value=payload), \
+             patch("india_trader.market_scanner.yahoo_get", return_value={}):
+            rows = swing_scan.yahoo_daily_history("^NSEI", LATEST)
+            self.assertEqual([row["date"] for row in rows], [days[0].isoformat(), LATEST.isoformat()])
+            payload["o"][1] = 100
+            with self.assertRaises(swing_scan.SwingDataError):
+                swing_scan.yahoo_daily_history("^NSEI", LATEST)
+
     def test_01_cutoff_prevents_same_day_provisional_signals(self):
         early = datetime(2026, 11, 3, 15, 59, tzinfo=IST)
         self.assertEqual(swing_scan._cutoff(early), date(2026,11,2))

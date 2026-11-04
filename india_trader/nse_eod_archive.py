@@ -19,7 +19,8 @@ import sys
 import zipfile
 
 from .core import IST
-from .overnight_backtest import BacktestError, MAX_SESSIONS, MIN_WARMUP, ReplayTape
+from .market_scanner import trading_day
+from .overnight_backtest import BacktestError, MAX_HISTORY_SYMBOLS, MAX_SESSIONS, MIN_WARMUP, ReplayTape
 from .swing_scan import _universe
 
 _BHAV = re.compile(r"BhavCopy_NSE_CM_0_0_0_(\d{8})_F_0000\.csv\.zip", re.I)
@@ -170,7 +171,19 @@ def _index_row(path, expected):
             raise BacktestError("UNRECOGNIZED_NSE_INDEX_SCHEMA")
         headings[key] = found
     selected = [row for row in rows if row[headings["index"]].strip().upper() == "NIFTY 50"]
-    if len(selected) != 1 or _day(selected[0][headings["date"]]) != expected:
+    if len(selected) != 1:
+        raise BacktestError("NIFTY_50_INDEX_DATE_OR_COUNT_MISMATCH")
+    # Older NSE index archives sometimes use MM-DD-YYYY in a CSV whose file
+    # name is DDMMYYYY. Resolve an ambiguous numeric date against that file's
+    # expected session instead of silently selecting the wrong convention.
+    raw_day = selected[0][headings["date"]]
+    parsed = []
+    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%m-%d-%Y", "%d/%m/%Y"):
+        try:
+            parsed.append(datetime.strptime(raw_day.strip(), fmt).date())
+        except ValueError:
+            pass
+    if expected not in parsed:
         raise BacktestError("NIFTY_50_INDEX_DATE_OR_COUNT_MISMATCH")
     r = selected[0]
     # The official index close-all report does not consistently include volume.
@@ -213,7 +226,7 @@ def build_tape(bhavcopy_dir, index_dir, symbols, *, now=None,
     digital signatures or evidence that the data was available in the past.
     """
     tickers = _universe(symbols)
-    if not tickers or len(tickers) > 50:
+    if not tickers or len(tickers) > MAX_HISTORY_SYMBOLS:
         raise BacktestError("INVALID_ARCHIVE_UNIVERSE")
     current = now or datetime.now(IST)
     if current.tzinfo is None or current.utcoffset() is None:
@@ -267,6 +280,16 @@ def build_tape(bhavcopy_dir, index_dir, symbols, *, now=None,
                 " and daily index CSV; source authenticity and PIT NOT VERIFIED",
             "captured_at": current.isoformat(), "history": rows,
             "membership_events": membership}
+    special = []
+    for receipt in sources:
+        day = date.fromisoformat(receipt["session"])
+        if day.weekday() >= 5 or (day.year == 2026 and not trading_day(day)[0]):
+            special.append({"session": receipt["session"],
+                            "bhavcopy_sha256": receipt["bhavcopy_sha256"],
+                            "index_sha256": receipt["index_sha256"],
+                            "source": "Local paired NSE-format reports, origin unverified"})
+    if special:
+        tape["special_sessions"] = special
     ReplayTape(tape)  # Strict existing Step 10 schema and fail-closed validators.
     return tape, sources
 

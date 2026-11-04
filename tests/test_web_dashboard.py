@@ -30,6 +30,28 @@ class DashboardFixture(unittest.TestCase):
 
 
 class DashboardTests(DashboardFixture):
+    def test_ai_off_handoff_display_is_paper_check_then_expired(self):
+        day = "2026-11-04"
+        state = _empty(day)
+        state["signals"] = [{"id": "one", "ticker": "TCS.NS",
+                             "status": "AWAITING_AI_REVIEW",
+                             "trigger_at": day + "T09:50:00+05:30",
+                             "recorded_at": day + "T09:51:00+05:30"}]
+        path = self.root / "trader/state/market-engine.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        paper = load_settings(self.root, "paper")
+        paper["ai_debate_enabled"] = False
+        save_settings(self.root, "paper", paper)
+        fresh = snapshot(self.root, datetime(2026, 11, 4, 9, 52, tzinfo=IST))
+        self.assertEqual(fresh["scanner"]["signals"][0]["display_status"],
+                         "PAPER_CHECK_PENDING")
+        expired = snapshot(self.root, datetime(2026, 11, 4, 10, 0, tzinfo=IST))
+        self.assertEqual(expired["scanner"]["signals"][0]["display_status"],
+                         "EXPIRED_HANDOFF")
+        self.assertEqual(expired["scanner"]["signals"][0]["status"],
+                         "AWAITING_AI_REVIEW")
+
     def test_expired_token_status_blocks_entry_and_does_not_expose_secret(self):
         now = datetime(2026, 11, 2, 10, tzinfo=IST)
         secret = "dummy-read-only-analytics-token"
@@ -160,6 +182,41 @@ class DashboardTests(DashboardFixture):
 @unittest.skipUnless(importlib.util.find_spec("fastapi") and
                      importlib.util.find_spec("httpx"), "optional web packages not installed")
 class ApiTests(DashboardFixture):
+    def test_dashboard_key_change_revokes_old_key_and_persists(self):
+        from fastapi.testclient import TestClient
+        from india_trader.web_api import create_app, ensure_ui_token
+
+        with patch.dict(os.environ, {}, clear=True):
+            old, _ = ensure_ui_token(self.root)
+            app = create_app(root=self.root, token=old, frontend_dist=self.root / "missing")
+            new = "new-local-dashboard-access-key-123456"
+            with TestClient(app) as client:
+                url = "/api/dashboard/access-key"
+                old_auth = {"Authorization": "Bearer " + old}
+                self.assertEqual(client.get(url, headers=old_auth).json()["editable"], True)
+                self.assertEqual(client.put(url, json={"new_key": new}).status_code, 401)
+                self.assertEqual(client.put(url, headers=old_auth,
+                                            json={"new_key": "short"}).status_code, 400)
+                self.assertEqual(client.put(url, headers=old_auth,
+                                            json={"new_key": new}).status_code, 200)
+                self.assertEqual(client.get("/api/overview", headers=old_auth).status_code, 401)
+                self.assertEqual(client.get("/api/overview", headers={
+                    "Authorization": "Bearer " + new}).status_code, 200)
+            self.assertEqual(ensure_ui_token(self.root)[0], new)
+
+    def test_server_managed_dashboard_key_cannot_be_changed_in_ui(self):
+        from fastapi.testclient import TestClient
+        from india_trader.web_api import create_app
+
+        token = "environment-owned-dashboard-key-123456"
+        with patch.dict(os.environ, {"DAY_TRADER_UI_TOKEN": token}):
+            app = create_app(root=self.root, token=token, frontend_dist=self.root / "missing")
+            auth = {"Authorization": "Bearer " + token}
+            with TestClient(app) as client:
+                self.assertEqual(client.get("/api/dashboard/access-key", headers=auth).json()["editable"], False)
+                self.assertEqual(client.put("/api/dashboard/access-key", headers=auth,
+                                            json={"new_key": "other-long-dashboard-access-key-123456"}).status_code, 409)
+
     def test_authentication_and_paper_only_overview(self):
         from fastapi.testclient import TestClient
         from india_trader.web_api import create_app

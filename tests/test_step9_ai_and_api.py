@@ -58,6 +58,18 @@ class FakeReviewAdapter:
 
 
 class AIAndWebStep9(unittest.TestCase):
+    def test_midnight_completed_session_veto_select_and_reject(self):
+        midnight=datetime(2026,11,4,0,30,tzinfo=IST)
+        for outcome, expected in (("SELECT",1),("REJECT",0)):
+            with self.subTest(outcome=outcome):
+                adapter=FakeReviewAdapter(outcome)
+                report,status=overnight_ai.veto_buys(
+                    self.root,"swing",self.sreport,now=midnight,
+                    adapter=adapter)
+                self.assertEqual(len(report["signals"]),expected)
+                self.assertGreater(len(adapter.calls),0)
+                (self.root/overnight_ai.ROOT_STATE).unlink(missing_ok=True)
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory(prefix="step9ai-",dir=Path.cwd())
         self.addCleanup(tmp.cleanup)

@@ -70,6 +70,9 @@ def main(argv=None):
     if argv and argv[0] == "overnight-automation":
         from . import overnight_automation
         return overnight_automation.main(argv[1:])
+    if argv and argv[0] == "overnight-universe":
+        from . import overnight_universe
+        return overnight_universe.main(argv[1:])
     if argv and argv[0] == "overnight-paper":
         from . import overnight_paper
         return overnight_paper.main(argv[1:])

@@ -1,0 +1,233 @@
+"""Resumable, sequential NSE universe history pass for both overnight strategies.
+
+One immutable completed session is examined at a time. No partial universe may
+produce a paper batch, and this worker never connects to a trading endpoint.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, time, timedelta
+import hashlib
+import json
+import os
+from pathlib import Path
+import time as clock_time
+
+from .core import IST
+from .market_scanner import symbols_from_file, trading_day
+from .market_data_manager import MarketDataManager
+from .overnight_settings import load as settings_load
+from .overnight_paper import _path, snapshot, stage
+from .paper_lifecycle import _state_lock
+from .paper_portfolios import _atomic_bytes
+from . import swing_scan, positional_scan
+from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
+
+STATE = Path('trader/state/overnight/universe')
+_CREDENTIAL_NAMES = {name for fields in FIELDS.values() for name in fields} | set(EXPIRY_FIELDS.values())
+_BASE_CREDENTIAL_ENV = {name: os.environ[name] for name in _CREDENTIAL_NAMES if name in os.environ}
+
+
+def _save(path, value):
+    _atomic_bytes(path, json.dumps(value, sort_keys=True, allow_nan=False).encode())
+
+
+def _source_day(now):
+    day = swing_scan._cutoff(now)
+    while not trading_day(day)[0]:
+        day -= timedelta(days=1)
+    return day
+
+
+def _members(root):
+    names = symbols_from_file(Path(root) / 'trader/universe.txt')
+    return swing_scan._universe(names)
+
+
+def _refresh_credentials(root, now):
+    """Resolve the same dashboard or mounted read-only data keys as other workers."""
+    base = {name: value for name, value in os.environ.items()
+            if name not in _CREDENTIAL_NAMES}
+    base.update(_BASE_CREDENTIAL_ENV)
+    selected = resolve_credentials(root, environ=base, compose_dir='/run/secrets', now=now)
+    for name in _CREDENTIAL_NAMES:
+        os.environ.pop(name, None)
+    os.environ.update(selected)
+
+
+class CachedManager:
+    def __init__(self, folder):
+        self.folder = folder
+
+    def fetch_daily(self, ticker, end_day=None):
+        path = self.folder / (ticker.replace('.', '_') + '.json')
+        row = json.loads(path.read_text(encoding='utf-8'))
+        if row['ticker'] != ticker or row['date'] != end_day.isoformat():
+            raise ValueError('STALE_UNIVERSE_CACHE')
+        primary = row.get('primary')
+        if not isinstance(primary, dict):
+            raise ValueError('PRIMARY_DAILY_UNAVAILABLE')
+        return primary
+
+
+def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None,
+         ai_adapter=None):
+    root = Path(root)
+    now = datetime.now(IST) if now is None else now.astimezone(IST)
+    cfg = settings_load(root)
+    if not cfg['universe_enabled']:
+        return {'status': 'DISABLED', 'paper_only': True, 'orders_possible': False}
+    if now.time() < time(0, 0):
+        raise ValueError('INVALID_CLOCK')
+    day = _source_day(now)
+    members = _members(root)
+    if max_symbols is not None and (type(max_symbols) is not int or max_symbols < 1):
+        raise ValueError('INVALID_BATCH_LIMIT')
+    fingerprint = hashlib.sha256('\n'.join(members).encode()).hexdigest()
+    folder = root / STATE / day.isoformat()
+    manifest_path = folder / 'manifest.json'
+    if manager is None:
+        _refresh_credentials(root, now)
+    source = manager if manager is not None else MarketDataManager(now=now)
+    fetch = history_fetcher or swing_scan.yahoo_daily_history
+    with _state_lock(root / STATE / 'worker.json'):
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            if manifest.get('date') != day.isoformat() or manifest.get('universe_sha256') != fingerprint:
+                raise ValueError('UNIVERSE_CHANGED_DURING_PASS')
+            if manifest.get('status') == 'COMPLETE':
+                return {'status': 'COMPLETE', 'date': day.isoformat(),
+                        'total': len(members), 'completed': len(manifest['completed']),
+                        'excluded': len(manifest['excluded']),
+                        'paper_only': True, 'orders_possible': False}
+        else:
+            manifest = {'date': day.isoformat(), 'universe_sha256': fingerprint,
+                        'total': len(members), 'completed': [], 'excluded': {},
+                        'status': 'SCANNING', 'orders_possible': False}
+            _save(manifest_path, manifest)
+        completed = set(manifest['completed'])
+        pending = [name for name in members if name not in completed and name not in manifest['excluded']]
+        for ticker in pending[:max_symbols]:
+            last_error = None
+            for attempt in range(1, 5):
+                try:
+                    primary = source.fetch_daily(ticker, end_day=day)
+                    if primary.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or primary.get('orders_possible') is not False or primary.get('entry_ready') is not False:
+                        raise ValueError('UNTRUSTED_PRIMARY_DAILY')
+                    history = fetch(ticker, day)
+                    swing_scan._validated_rows(history, day)
+                    _save(folder / (ticker.replace('.', '_') + '.json'),
+                          {'ticker': ticker, 'date': day.isoformat(), 'primary': primary,
+                           'history': history})
+                    manifest['completed'].append(ticker)
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = type(exc).__name__
+                    if attempt < 4:
+                        clock_time.sleep(attempt)
+            if last_error is not None:
+                manifest['excluded'][ticker] = {'reason': last_error, 'attempts': 4,
+                                                'retries': 3}
+            _save(manifest_path, manifest)
+        if len(manifest['completed']) + len(manifest['excluded']) != len(members):
+            return {'status': 'SCANNING', 'date': day.isoformat(), 'total': len(members),
+                    'completed': len(manifest['completed']), 'excluded': len(manifest['excluded']),
+                    'paper_only': True, 'orders_possible': False}
+        available = [name for name in members if name in manifest['completed']]
+        if not available:
+            manifest['status'] = 'NO_VALID_HISTORY'
+            _save(manifest_path, manifest)
+            return manifest
+        def cached_history(ticker, cutoff):
+            if ticker == '^NSEI':
+                return fetch(ticker, cutoff)
+            row = json.loads((folder / (ticker.replace('.', '_') + '.json')).read_text(encoding='utf-8'))
+            if row['date'] != cutoff.isoformat():
+                raise ValueError('CACHE_DATE_MISMATCH')
+            return row['history']
+        cached = CachedManager(folder)
+        staged = {}
+        from .entry_control import control_path, read_control
+        from .overnight_ai import veto_buys, _active_buy
+        halted = read_control(control_path(root / 'trader/state/paper-lifecycle.json'))['halted']
+        for strategy in ('swing', 'positional'):
+            if not cfg['automation_enabled'] or not cfg[strategy]['enabled'] or not _path(root, strategy).is_file():
+                continue
+            if strategy == 'positional' and day.weekday() != cfg['positional']['review_weekday']:
+                continue
+            held = snapshot(root, strategy)
+            common = {'manager': cached, 'history_fetcher': cached_history,
+                      'now': now, 'as_of': day}
+            if strategy == 'swing':
+                report = swing_scan.screen_swing(available,
+                    capital=held['initial_capital_inr'], held_tickers=list(held['positions']),
+                    max_signals=5, **common)
+            else:
+                report = positional_scan.screen_positional(available,
+                    capital=held['initial_capital_inr'], paper_snapshot=held, **common)
+            report['universe_coverage'] = {'total': len(members),
+                'valid': len(available), 'excluded': len(manifest['excluded']),
+                'complete': True}
+            field = 'signals' if strategy == 'swing' else 'proposals'
+            if halted:
+                report[field] = [row for row in report[field]
+                                 if not _active_buy(row, strategy)]
+                staged[strategy] = 'GLOBAL_ENTRY_HALT'
+            elif cfg['ai_veto_enabled'] and report['status'] in ('SCANNED', 'RISK_OFF'):
+                active = [row for row in report[field] if _active_buy(row, strategy)]
+                if len(active) > cfg['max_report_candidates']:
+                    report[field] = [row for row in report[field]
+                                     if not _active_buy(row, strategy)]
+                    staged[strategy] = 'AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS'
+                else:
+                    try:
+                        report, decision = veto_buys(root, strategy, report, now=now,
+                                                     adapter=ai_adapter)
+                        staged[strategy] = decision['status']
+                    except Exception:
+                        report[field] = [row for row in report[field]
+                                         if not _active_buy(row, strategy)]
+                        staged[strategy] = 'AI_UNAVAILABLE_NO_NEW_BUYS'
+            _save(root / 'trader/state/overnight/research' / (strategy + '.json'), report)
+            if report['status'] in (('SCANNED',) if strategy == 'swing' else ('SCANNED', 'RISK_OFF')):
+                try:
+                    staged[strategy] = stage(root, strategy, report, now=now)['status']
+                except Exception as exc:
+                    staged[strategy] = 'BLOCKED_' + type(exc).__name__
+            else:
+                staged[strategy] = 'SCREEN_' + report['status']
+        manifest['staging'] = staged
+        manifest['status'] = 'COMPLETE' if all(
+            not value.startswith('BLOCKED_') for value in staged.values()) else 'STAGE_BLOCKED'
+        _save(manifest_path, manifest)
+        return {'status': manifest['status'], 'date': day.isoformat(), 'total': len(members),
+                'completed': len(available), 'excluded': len(manifest['excluded']),
+                'staging': staged,
+                'paper_only': True, 'orders_possible': False}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='python -m india_trader overnight-universe')
+    parser.add_argument('command', choices=('once', 'run'))
+    parser.add_argument('--root', default='.')
+    parser.add_argument('--batch-size', type=int, default=50)
+    args = parser.parse_args(argv)
+    if args.command == 'once':
+        print(json.dumps(once(args.root, max_symbols=args.batch_size)))
+        return 0
+    last_day = None
+    while True:
+        now = datetime.now(IST)
+        if time(0, 0) <= now.time() < time(8, 45):
+            day = _source_day(now)
+            if last_day != day:
+                result = once(args.root, now=now, max_symbols=args.batch_size)
+                print(json.dumps(result), flush=True)
+                if result['status'] != 'SCANNING':
+                    last_day = day
+        clock_time.sleep(30)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

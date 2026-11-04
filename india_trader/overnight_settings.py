@@ -13,6 +13,7 @@ class OvernightSettingsError(ValueError):
 DEFAULT={
  "mode":"PAPER_ONLY",
  "automation_enabled":False,
+ "universe_enabled":False,
  "swing":{"enabled":False,"symbols":["RELIANCE.NS","TCS.NS"]},
  "positional":{"enabled":False,"symbols":["RELIANCE.NS","TCS.NS"],
                "review_weekday":4},
@@ -23,9 +24,10 @@ DEFAULT={
 
 def validate(raw):
     from .swing_scan import _universe
-    if not isinstance(raw,dict) or set(raw)!=set(DEFAULT) or raw["mode"]!="PAPER_ONLY":
+    if not isinstance(raw,dict) or set(raw) not in (set(DEFAULT), set(DEFAULT)-{"universe_enabled"}) or raw["mode"]!="PAPER_ONLY":
         raise OvernightSettingsError("INVALID_OVERNIGHT_SETTINGS_SCHEMA")
-    for key in ("automation_enabled","ai_veto_enabled","monitor_stops"):
+    raw={**DEFAULT, **raw}
+    for key in ("automation_enabled","universe_enabled","ai_veto_enabled","monitor_stops"):
         if type(raw[key]) is not bool:
             raise OvernightSettingsError("INVALID_OVERNIGHT_SWITCH")
     if type(raw["max_report_candidates"]) is not int or not 1<=raw["max_report_candidates"]<=5:

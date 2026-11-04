@@ -109,6 +109,12 @@ def snapshot(root, now=None):
     decisions.sort(key=lambda row: row.get("decided_at") or "", reverse=True)
     signals = [row for row in engine.get("signals", []) if isinstance(row, dict)]
     signals.sort(key=lambda row: row.get("recorded_at") or "", reverse=True)
+    signals = [dict(row, display_status=(
+        "EXPIRED_HANDOFF" if _age(row.get("trigger_at"), now) is not None and
+        _age(row.get("trigger_at"), now) >= 300 else
+        "PAPER_CHECK_PENDING" if not debate_enabled and
+        row.get("status") == "AWAITING_AI_REVIEW" else row.get("status")))
+        for row in signals]
     live_provider = next((row for row in candidate_rows
                           if row.get("quote_provider") in ("UPSTOX", "FYERS") and
                           _age(row.get("last_verified_at"), now) is not None and
@@ -332,7 +338,12 @@ def snapshot(root, now=None):
                         "trades": (paper.get("trades") or [])[-30:],
                         "daily": (account or {}).get("daily", [])[-14:],
                         "balance": (account or {}).get("balance"),
-                        "last_cycle": last_paper},
+                        "last_cycle": last_paper,
+                        "no_order_reason": next((
+                            "The verified signal expired before a fresh paper entry passed its checks."
+                            for row in last_paper.get("entry_wait", [])
+                            if isinstance(row, dict) and row.get("reason") == "SIGNAL_EXPIRED"
+                        ), None)},
             "providers": {"active": live_provider.get("quote_provider") if live_provider else None,
                           "stream_status": stream_status,
                           "stream_provider": stream.get("provider") if stream else None,

@@ -347,6 +347,7 @@ def _verified_daily(manager, ticker, cutoff):
         if _num(last["volume"], "volume") <= 0:
             raise OvernightError("DAILY_VOLUME_UNAVAILABLE")
         return {"ticker": ticker, "session": frame.index[-1].date(),
+                "open": money(last["open"]), "low": money(last["low"]),
                 "close": money(last["close"]), "volume": dec(last["volume"]),
                 "provider": doc["provider"],
                 "dates": [stamp.date() for stamp in frame.index]}
@@ -467,6 +468,16 @@ def _model_one(working, broker, plan, quote, when, session, result):
     }, float(quote["volume"]), bar_start)
     if order["status"] in ("PENDING", "PARTIAL"):
         broker.cancel(order, when, "NEXT_SESSION_EOD_VOLUME_OR_CASH_UNFILLED")
+    if side == "SELL" and plan["source_action"].startswith("EOD_") and (
+            order["filled_quantity"] < qty):
+        remainder=qty-order["filled_quantity"]
+        result["_protective_remainders"].append({
+            "ticker":name,"side":"SELL","quantity":remainder,
+            "reference_close":float(source),"stop":None,"target":None,
+            "source_action":"EOD_PROTECTIVE_REMAINDER",
+            "expected_held_shares":held-order["filled_quantity"],
+            "source_date":session.isoformat(),
+        })
     if filled is not None:
         result["fills"].append(filled)
     else:
@@ -474,7 +485,7 @@ def _model_one(working, broker, plan, quote, when, session, result):
     reconcile(working)
 
 
-def settle(root, strategy, *, manager=None, now=None):
+def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
     """Use *only completed, verified broker/NSE next-session bars* for paper fills.
 
     Preflight ALL current holdings and staged symbols first. Any unavailable
@@ -512,6 +523,22 @@ def settle(root, strategy, *, manager=None, now=None):
             if _stamp(batch["source_generated_at"]) >= datetime.combine(
                     session, time(9, 15), IST):
                 raise OvernightError("SIGNAL_CREATED_AFTER_NEXT_SESSION_OPEN")
+            if replay_sessions is not None:
+                if signal_session not in replay_sessions or session not in replay_sessions:
+                    raise OvernightError("NEXT_SESSION_NOT_IN_REPLAY_CALENDAR")
+                intervening=any(signal_session < day < session
+                                for day in replay_sessions)
+            else:
+                from .market_scanner import trading_day
+                cursor=signal_session+timedelta(days=1)
+                intervening=False
+                while cursor < session:
+                    if trading_day(cursor)[0]:
+                        intervening=True
+                        break
+                    cursor+=timedelta(days=1)
+            if intervening:
+                raise OvernightError("SKIPPED_AN_INTERVENING_TRADING_SESSION")
             for action in batch["actions"]:
                 later = [d for d in quotes[action["ticker"]]["dates"]
                          if d > signal_session]
@@ -524,7 +551,7 @@ def settle(root, strategy, *, manager=None, now=None):
         broker = LocalPaperBroker(working, _broker_settings(working))
         result = {"status": "SETTLED", "strategy": strategy, "batch_id": batch["id"],
                   "session": session.isoformat(), "fills": [], "skipped": [],
-                  "sizing_reductions": [],
+                  "sizing_reductions": [], "_protective_remainders": [],
                   "fill_model": "NEXT_COMPLETED_SESSION_CLOSE",
                   "execution_is_real": False, "orders_possible": False,
                   "paper_only": True, "_quotes": quotes}
@@ -544,6 +571,22 @@ def settle(root, strategy, *, manager=None, now=None):
                               "settled_at": clock.isoformat(),
                               "simulated_fills": len(result["fills"]),
                               "skipped": result["skipped"]})
+            remainders=result["_protective_remainders"]
+            if remainders:
+                if len(working["overnight_batches"])>=MAX_BATCHES:
+                    raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
+                digest=hashlib.sha256(json.dumps({
+                    "strategy":strategy,"source":"EOD_PROTECTIVE_REMAINDER",
+                    "as_of":session.isoformat(),"actions":remainders},
+                    sort_keys=True,allow_nan=False).encode()).hexdigest()[:32]
+                working["overnight_batches"].append({
+                    "id":digest,"status":"STAGED",
+                    "source_date":session.isoformat(),
+                    "source_generated_at":clock.isoformat(),
+                    "staged_at":clock.isoformat(),"actions":remainders,
+                    "settlement_session":None,"settled_at":None,
+                    "source_kind":"EOD_PROTECTIVE_REMAINDER",
+                })
             working["last_settlement_session"] = session.isoformat()
             if strategy == "positional":
                 working["weekly_reviews"] += 1
@@ -555,6 +598,8 @@ def settle(root, strategy, *, manager=None, now=None):
             return {"status": "BLOCKED", "strategy": strategy, "reason": type(exc).__name__,
                     "batch_id": batch["id"], "orders_possible": False, "paper_only": True}
         result.pop("_quotes")
+        result["protective_remainder_shares"]=sum(
+            item["quantity"] for item in result.pop("_protective_remainders"))
         result["balance"] = reconcile(working)
         return result
 
@@ -565,15 +610,16 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                 replay_sessions=None):
     """Monitor persisted positions independently of AI; stage future exit only.
 
-    Stops are checked only against final EOD broker/NSE closes; no intraday stop
-    execution is implied. Missing data blocks without modifying cash or marks.
+    A completed daily bar's open/low can reveal a prior-stop breach even when
+    its close recovers. This only stages a future paper exit; it never claims
+    an intraday stop fill. Missing data blocks without modifying cash or marks.
     An exit can settle only on a later completed trading session.
     """
     from .market_scanner import trading_day
     path=_path(root,strategy)
     clock=_clock(now)
     completed=(trading_day(clock.date())[0] if replay_sessions is None else
-               clock.date() in replay_sessions and clock.date().weekday()<5)
+               clock.date() in replay_sessions)
     if not completed or clock.time()<time(18,0):
         return {"status":"NOT_FINAL_EOD","strategy":strategy,
                 "orders_possible":False,"paper_only":True}
@@ -612,15 +658,23 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             quote=quotes[pos["ticker"]]
             last=quote["close"]
             previous_high=_num(pos["high_water_inr"],"high_water")
+            base=_num(pos["stop_inr"],"stop")
+            prior_stop=max(base,_num(pos.get("trailing_stop_inr",base),"trail"),
+                           money(previous_high*(1-dec(trailing_pct)/100)))
             high=max(previous_high,last)
             trailing=money(high*(1-dec(trailing_pct)/100))
-            base=_num(pos["stop_inr"],"stop")
-            stop=max(base,_num(pos.get("trailing_stop_inr",base),"trail"),trailing)
+            stop=max(prior_stop,trailing)
             pos["high_water_inr"]=float(high)
             pos["trailing_stop_inr"]=float(money(stop))
             target=_num(pos["target_inr"],"target") if pos.get("target_inr") else None
             reason=None
-            if last<=stop:
+            if quote["open"]<=prior_stop:
+                reason="EOD_GAP_STOP_BREACH"
+                stop_count+=1
+            elif quote["low"]<=prior_stop:
+                reason="EOD_INTRADAY_STOP_BREACH"
+                stop_count+=1
+            elif last<=stop:
                 reason="EOD_STOP_MONITOR"
                 stop_count+=1
             elif target is not None and last>=target:

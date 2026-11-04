@@ -107,6 +107,17 @@ services:
       retries: 3
       start_period: 25m
 
+  universe:
+    <<: *paper-service
+    stop_grace_period: 25m
+    command: ["python", "-m", "india_trader", "overnight-universe", "run"]
+    volumes:
+      - trader_data:/app/trader
+      - codex_home:/data/codex
+    depends_on:
+      database:
+        condition: service_healthy
+
   notifications:
     <<: *paper-service
     command: ["python", "-m", "india_trader", "deploy", "notifications", "--event-driven"]

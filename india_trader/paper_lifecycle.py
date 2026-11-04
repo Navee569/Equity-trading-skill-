@@ -739,7 +739,10 @@ class PaperLifecycle:
                         except (CommitteeError, LifecycleError, MachineError, ExitError,
                                 OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                             report["entry_wait"].append({"ticker": raw.get("ticker", "*"),
-                                                         "reason": "direct replay or signal unavailable: " +
+                                                         "reason": "SIGNAL_EXPIRED" if
+                                                         isinstance(exc, CommitteeError) and
+                                                         str(exc) == "SIGNAL_STALE_OR_FUTURE" else
+                                                         "direct replay or signal unavailable: " +
                                                          type(exc).__name__})
             except LifecycleError as exc:
                 report["entry_wait"].append({"ticker": "*", "reason": str(exc)})

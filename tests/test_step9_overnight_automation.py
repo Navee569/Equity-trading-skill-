@@ -147,6 +147,31 @@ class Step9Automation(unittest.TestCase):
         self.assertIs(json.loads(path.read_text())["orders_possible"],False)
         self.assertEqual(account.snapshot(self.root,"swing")["positions"],{})
 
+    def test_11_disabled_stop_monitor_cannot_stage_new_buy(self):
+        self._account()
+        self.cfg["monitor_stops"]=False
+        with patch.object(runner,"_scan",side_effect=AssertionError("scan must be blocked")):
+            result=self._run()
+        self.assertEqual(result["status"],"OVERNIGHT_ATTENTION_REQUIRED")
+        self.assertEqual(result["strategies"][0]["status"],
+                         "ENTRY_BLOCKED_MONITOR_DISABLED")
+        self.assertEqual(self._batches(),[])
+
+    def test_11_disabled_monitor_with_holding_requires_attention(self):
+        self._account()
+        account.stage(self.root,"swing",swing_report(),now=SIGNAL_TIME)
+        settled=account.settle(self.root,"swing",
+            manager=NextDayFeed({NAME:swing_report()["signals"][0]["entry"]}),
+            now=SETTLE_TIME)
+        self.assertEqual(settled["status"],"SETTLED")
+        self.cfg["monitor_stops"]=False
+        with patch.object(runner,"_scan",side_effect=AssertionError("scan must be blocked")):
+            result=self._run(at=SECOND_TIME)
+        self.assertEqual(result["status"],"OVERNIGHT_ATTENTION_REQUIRED")
+        self.assertEqual(result["strategies"][0]["status"],
+                         "MONITOR_DISABLED_OPEN_POSITION")
+        self.assertTrue(account.snapshot(self.root,"swing")["positions"])
+
     def test_12_replay_same_eod_cannot_simulate_fill_or_rescan(self):
         self._account()
         self._run()

@@ -39,6 +39,8 @@ For AI4, run `docker compose exec committee codex login --device-auth` and compl
 
 The scanner obtains the official NSE EQ symbol list when it starts and no list exists in its persistent volume. If that fetch fails, it records `UNIVERSE_UNAVAILABLE` and retries without inventing broad-market coverage. You can inspect the exact worker statuses with `docker compose exec backend python -m india_trader deploy status`.
 
+The separate `universe` service starts the resumable full NSE overnight pass after midnight when full-universe screening is enabled. It fetches one stock at a time, saves progress in the shared paper volume, and completes the pass before staging overnight paper buys. Check it with `docker compose ps universe` and `docker compose logs --tail=100 universe`. The ordinary `overnight` worker continues to settle and monitor paper holdings independently.
+
 The scanner worker also maintains one read-only market-data socket for its current shortlist when provider credentials are configured. The Docker image installs the official Upstox and FYERS SDKs; the socket uses the same secret files as the scanner and stores only bounded, short-lived quotes in the shared volume. A missing or failed socket falls back to validated REST quotes. The dashboard shows the socket status. Completed broker candles and a market-status check remain required for a paper signal.
 
 The `notifications` service runs independently of open dashboard tabs. In the HTTPS private dashboard, each browser can enable background paper alerts in Settings. The service sends only recent saved paper fills, scanner handoffs, AI selections and exit-data warnings through Web Push. Subscriptions and delivery receipts live in the backed-up operations database; the private VAPID signing key is a separate ignored file in the persistent `trader` volume. After restoring to a different host without that key, enable alerts again on each browser. Check service health with `docker compose exec notifications python -m india_trader deploy health notifications`. Delivery depends on browser permission and its push service; it is not a trading or emergency-control channel.
@@ -75,7 +77,7 @@ The dashboard's **Stop new entries** control is stored in the shared paper volum
 Back up after stopping the writers so the JSON files and database represent one quiet point in time:
 
 ```bash
-docker compose stop orchestrator scanner committee paper notifications backend database
+docker compose stop orchestrator scanner committee paper overnight universe notifications backend database
 docker compose --profile tools run --rm --no-deps maintenance backup \
   --out /backup/paper-YYYYMMDD.tar.gz --workers-stopped
 docker compose up -d

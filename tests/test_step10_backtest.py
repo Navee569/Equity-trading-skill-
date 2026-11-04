@@ -21,7 +21,7 @@ from india_trader import swing_scan, positional_scan
 
 def sample_tape(n=325):
     dates=[d.date() for d in pd.bdate_range(
-        end="2026-11-03",periods=500)
+        end="2026-11-03",periods=max(500,n+30))
         if (d.year!=2026 or trading_day(d.date())[0])][-n:]
     if len(dates)!=n:
         raise ValueError("Synthetic calendar fixture too short")
@@ -59,6 +59,50 @@ def sample_tape(n=325):
 class TapeValidationTests(unittest.TestCase):
     def setUp(self):
         self.payload=sample_tape()
+    def test_00_five_year_tape_keeps_live_strategy_window_bounded(self):
+        payload=sample_tape(1250)
+        tape=b.ReplayTape(payload)
+        self.assertEqual(len(tape.sessions),1250)
+        self.assertEqual(len(tape.bars("TEST.NS",tape.sessions[-1])),
+                         swing_scan.MAX_BARS)
+        self.assertEqual(len(b.OfflineFeed(tape).history("TEST.NS",tape.sessions[-1])),
+                         swing_scan.MAX_BARS)
+        with self.assertRaises(swing_scan.SwingDataError):
+            swing_scan._validated_rows(payload["history"]["TEST.NS"],
+                                       tape.sessions[-1],max_age=0)
+        oversized=deepcopy(payload)
+        oversized["history"]["TEST.NS"] += oversized["history"]["TEST.NS"][:251]
+        with self.assertRaisesRegex(b.BacktestError,"INVALID_OHLCV_COVERAGE"):
+            b.ReplayTape(oversized)
+    def test_00_official_index_can_temporarily_have_fifty_one_members(self):
+        payload=sample_tape()
+        for number in range(50):
+            payload["history"][f"EXTRA{number:02d}.NS"]=deepcopy(
+                payload["history"]["TEST.NS"])
+        payload["membership_events"][0]["members"]=sorted(
+            key for key in payload["history"] if key!="^NSEI")
+        self.assertEqual(len(b.ReplayTape(payload).members_at(
+            datetime.fromisoformat(payload["captured_at"]).date())),51)
+        for number in range(13):
+            payload["history"][f"FORMER{number:02d}.NS"]=deepcopy(
+                payload["history"]["TEST.NS"])
+        self.assertEqual(len(b.ReplayTape(payload).history)-1,64)
+        payload["membership_events"][0]["members"].append("FORMER00.NS")
+        payload["membership_events"][0]["members"].sort()
+        with self.assertRaisesRegex(b.BacktestError,"INVALID_MEMBERSHIP_NAMES"):
+            b.ReplayTape(payload)
+    def test_00_announced_future_membership_waits_for_effective_session(self):
+        payload=sample_tape()
+        dates=[datetime.fromisoformat(row["date"]).date()
+               for row in payload["history"]["^NSEI"]]
+        payload["membership_policy"]="OBSERVED_AS_OF"
+        payload["membership_events"][0]["observed_at"]=datetime.combine(
+            dates[-10],time(19,0),IST).isoformat()
+        payload["membership_events"][0]["effective_date"]=dates[-5].isoformat()
+        tape=b.ReplayTape(payload)
+        with self.assertRaisesRegex(b.BacktestError,"NO_MEMBERSHIP_KNOWN"):
+            tape.members_at(dates[-6])
+        self.assertEqual(tape.members_at(dates[-5]),["TEST.NS"])
     def test_01_tape_preserves_original_source_and_immutable_sha(self):
         first=b.ReplayTape(self.payload)
         second=b.ReplayTape(deepcopy(self.payload))
@@ -173,6 +217,15 @@ class ResearchReplayTests(unittest.TestCase):
         self.assertEqual(report["fill_model"],"NEXT_COMPLETED_SESSION_CLOSE_RETROSPECTIVE")
         self.assertFalse(report["orders_possible"])
         self.assertEqual(len(report["equity_curve"]),12)
+    def test_15_risk_off_swing_session_is_valid_no_entry(self):
+        def risk_off(*args, **kwargs):
+            return {"status":"RISK_OFF","as_of":kwargs["as_of"].isoformat()}
+        with patch.object(swing_scan,"screen_swing",side_effect=risk_off), \
+             patch.object(overnight_paper,"stage") as stage:
+            report=b._run_one(self.tape,"swing",first=280,last=280)
+        self.assertEqual(report["status"],"REPLAY_COMPLETE",report["diagnostics"])
+        self.assertEqual(report["equity_curve"][0]["status"],"RISK_OFF_NO_ENTRY")
+        stage.assert_not_called()
     def test_16_positional_reuses_clenow_and_weekly_gate(self):
         with patch.object(positional_scan,"screen_positional",
                           wraps=positional_scan.screen_positional) as spy:

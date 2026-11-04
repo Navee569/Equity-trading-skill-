@@ -211,6 +211,14 @@ class LifecycleTests(unittest.TestCase):
         chart.assert_called_once()
         replay.assert_called_once()
 
+    def test_ai_off_expired_handoff_explains_no_paper_order(self):
+        self.cfg["ai_debate_enabled"] = False
+        later = DAY + timedelta(minutes=6)
+        result = self.cycle(FakeManager(), later)
+        self.assertEqual(result["fills"], [])
+        self.assertEqual(result["entry_wait"][0]["reason"], "SIGNAL_EXPIRED")
+        self.assertEqual(self.read()["orders"], [])
+
     def test_ai_debate_on_requires_committee_selection(self):
         self.committee.unlink()
         result = self.cycle(FakeManager())
@@ -323,6 +331,37 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(saved["trades"][0]["reason"], "STOP_OR_TRAIL")
         self.assertLess(saved["trades"][0]["net_pnl_inr"], 0)
         self.assertLess(saved["realized_pnl_inr"], 0)
+
+    def test_intraday_ai_modes_strategy_hit_and_reject_through_close(self):
+        for ai_enabled, accepted in ((True, True), (True, False),
+                                     (False, True), (False, False)):
+            with self.subTest(ai_enabled=ai_enabled, accepted=accepted):
+                self.state.unlink(missing_ok=True)
+                self.cfg["ai_debate_enabled"] = ai_enabled
+                self.engine.write_text(json.dumps({
+                    "day": DAY.date().isoformat(),
+                    "signals": [signal()] if accepted else [],
+                    "orders_possible": False}), encoding="utf-8")
+                if not ai_enabled:
+                    self.committee.unlink(missing_ok=True)
+                manager = FakeManager()
+                with patch("india_trader.paper_lifecycle.fetch_chart",
+                           return_value=([], "offline")), \
+                     patch("india_trader.paper_lifecycle.run_machine",
+                           return_value={"mc": {"pool_sessions": 30,
+                                                   "p_stop": 0.2},
+                                         "source": "offline"}):
+                    first = self.cycle(manager)
+                self.assertEqual(any(f["side"] == "BUY" for f in first["fills"]), accepted)
+                if accepted:
+                    manager.price = 99
+                    sold = self.cycle(manager, DAY + timedelta(minutes=1))
+                    self.assertTrue(any(f["side"] == "SELL" for f in sold["fills"]))
+                    self.assertEqual(self.read()["positions"], [])
+                    self.assertEqual(len(self.read()["trades"]), 1)
+                else:
+                    self.assertEqual(self.read()["positions"], [])
+                    self.assertEqual(self.read()["trades"], [])
 
     def test_target_and_time_cutoff_are_independent_exit_reasons(self):
         for price, when, reason in ((110, DAY + timedelta(minutes=1), "TARGET"),

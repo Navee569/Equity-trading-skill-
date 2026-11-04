@@ -2,6 +2,8 @@
 import hashlib
 import json
 import math
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -26,6 +28,22 @@ def daily_frame():
 
 
 class Step4SwingSourceTests(unittest.TestCase):
+    def test_00_vendor_sources_keep_lf_on_windows_checkouts(self):
+        if shutil.which("git") is None:
+            self.skipTest("Git is needed to inspect checkout attributes")
+        swing_manifest = json.loads((ROOT / "docs" / "STEP4_SWING_SOURCE_MANIFEST.json").read_text())
+        clenow_manifest = json.loads((ROOT / "docs" / "STEP6_CLENOW_SOURCE_MANIFEST.json").read_text())
+        paths = ["vendor/momentum_swing_india/" + item["path"]
+                 for item in swing_manifest["preserved_files"]]
+        paths += [item["local_path"] for item in clenow_manifest["files"]]
+        for path in paths:
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    ["git", "-C", str(ROOT), "check-attr", "eol", "--", path],
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertEqual(result.stdout.strip(), f"{path}: eol: lf")
+
     def test_01_source_hashes_match_original_pinned_blobs(self):
         manifest = json.loads((ROOT / "docs" / "STEP4_SWING_SOURCE_MANIFEST.json").read_text())
         self.assertEqual(manifest["upstream_commit"], "7e3443bc00fb8f0639406dcfcf4e4e39a08968bb")

@@ -7,7 +7,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 
 from .core import IST, DataError, parse_bars, symbol
@@ -406,8 +406,8 @@ def _daily_rows(rows):
     return [result[day] for day in sorted(result)]
 
 
-def upstox_daily_bars(ticker, isin, token, end_day=None):
-    """Read completed daily V3 bars for one cash equity (roughly three months)."""
+def upstox_daily_bars(ticker, isin, token, end_day=None, start_day=None):
+    """Read completed daily V3 bars; default to the scanner's 105-day window."""
     if not ticker.endswith((".NS", ".BO")) or not token or \
             not re.fullmatch(r"IN[A-Z0-9]{10}", isin or ""):
         raise DataError("Upstox daily request needs an equity and read-only token")
@@ -420,7 +420,15 @@ def upstox_daily_bars(ticker, isin, token, end_day=None):
         end -= timedelta(days=1)
     segment = "NSE_EQ" if ticker.endswith(".NS") else "BSE_EQ"
     key = urllib.parse.quote(segment + "|" + isin, safe="")
-    start = end - timedelta(days=105)
+    start = start_day if start_day is not None else end - timedelta(days=105)
+    if isinstance(start, str):
+        try:
+            start = date.fromisoformat(start)
+        except ValueError as exc:
+            raise DataError("invalid Upstox daily start date") from exc
+    if not isinstance(start, date) or isinstance(start, datetime) or \
+            start > end or (end - start).days > 3652:
+        raise DataError("Upstox daily range must be ordered and within ten years")
     url = f"{UPSTOX}/{key}/days/1/{end.isoformat()}/{start.isoformat()}"
     req = urllib.request.Request(url, headers={**UPSTOX_HEADERS,
                                                "Authorization": "Bearer " + token})
@@ -432,9 +440,12 @@ def upstox_daily_bars(ticker, isin, token, end_day=None):
         doc = json.loads(raw)
         if doc.get("status") != "success":
             raise ValueError("daily API failed")
-        return _daily_rows(doc["data"]["candles"])
+        rows = _daily_rows(doc["data"]["candles"])
     except (ValueError, TypeError, KeyError) as exc:
         raise DataError("unusable Upstox daily candles") from exc
+    if any(not start <= date.fromisoformat(row["date"]) <= end for row in rows):
+        raise DataError("Upstox returned a daily candle outside the requested range")
+    return rows
 
 
 def fyers_daily_bars(ticker, app_id, token, end_day=None):

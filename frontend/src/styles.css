@@ -7,3 +7,32 @@
 .quality-reason{grid-column:1/-1;color:#9b4b34;font-weight:600;line-height:1.4}
 
 @media(max-width:760px){.bottom-nav{grid-template-columns:repeat(7,minmax(0,1fr))}.bottom-nav button{min-width:0;padding:6px 1px}.bottom-nav small{font-size:.54rem}.bottom-nav span{font-size:1rem}}
+
+/* Control center: a compact map of the desk with one settings area in view. */
+:root{background:#07151c;color:#e8f4f2}
+body{background:radial-gradient(circle at 80% 0%,#123542 0,#0a1d26 34%,#07151c 78%);color:#e8f4f2}
+.sidebar{background:linear-gradient(180deg,#061c25,#0a2d35);border-right:1px solid #25505a}
+.sidebar-foot{border-color:#25505a}.nav-item:hover,.nav-item.active{background:#1b424b}
+.topbar{background:rgba(9,28,37,.94);border-color:#244550;backdrop-filter:blur(20px)}
+.card,.metric,.agent-card{background:linear-gradient(145deg,rgba(24,51,62,.96),rgba(13,35,45,.97));border-color:#31515b;box-shadow:0 18px 42px rgba(0,0,0,.13)}
+.hero{background:radial-gradient(circle at 86% 20%,#216e70,#123c4b 42%,#102b3a 100%);border:1px solid #43807f}
+.eyebrow,.breadcrumb{color:#82bebc}.asof,.section-right,.hint,.page-foot{color:#a8c4c5}
+.health-grid strong,.candidate-main strong,.empty strong,.decision-result span:last-child{color:#e8f4f2}
+.metric>span,.metric small,.candidate-main small,.candidate-end small,.health-grid>div,.list-row small{color:#a5c4c3}
+.pill.muted{background:#25414b;color:#b7d0cf}.pill.positive{background:#164b46;color:#8be1c2}.pill.negative{background:#573238;color:#f3a6ad}
+.field{color:#c5dedb}.field input,.field textarea,.field select{background:#102b36;border-color:#3a5a63;color:#f2fbf9}
+.field input:disabled{background:#233740;color:#8eaaa9}.button,.lock-button{background:#143845;color:#b9efdf;border-color:#40766f}.button.primary{background:#55d5ad;color:#092b32;border-color:#55d5ad}.check-row,.cost-settings,.list-row,.candidate-row,th,td{border-color:#31515b}
+.provider-grid>div,.decision,.position-card,.analyst-setting,.analysis{background:#112d38;border-color:#355763}.analysis p,.decision p{color:#b1cdca}.notice{background:#134d48;color:#b8f1de}
+.settings-heading{margin-bottom:16px}.settings-heading h2{font-size:1.8rem;margin:6px 0}.settings-heading p{color:#abc9c9;font-size:.86rem}
+.settings-layout{display:grid;grid-template-columns:245px minmax(0,1fr);column-gap:22px}.settings-heading{grid-column:1/-1}.settings-nav{display:grid;align-content:start;gap:8px;position:sticky;top:92px;max-height:calc(100vh - 110px);overflow:auto}.settings-nav button{border:1px solid #32535e;border-radius:14px;background:#102c38;color:#e5f5f2;display:flex;align-items:center;gap:12px;text-align:left;padding:13px 12px}.settings-nav button:hover,.settings-nav button.selected{background:#194a52;border-color:#64d4b1;box-shadow:inset 3px 0 #64d4b1}.settings-nav-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;background:#204954;border-radius:10px;color:#89dfc7;font-size:1.2rem}.settings-nav strong,.settings-nav small{display:block}.settings-nav strong{font-size:.85rem}.settings-nav small{color:#a7c5c3;margin-top:3px;font-size:.69rem}.settings-main{min-width:0}.settings-main>.notice{margin-bottom:16px}.settings-main>section:not(.settings-guide),.settings-main>.panel{margin-top:0}
+.settings-area-guide .settings-main>section:not(.settings-guide){display:none}.settings-area-data .settings-main>section:not(.settings-data){display:none}.settings-area-ai .settings-main>section:not(.settings-ai){display:none}.settings-area-intraday .settings-main>section:not(.settings-intraday){display:none}.settings-area-alerts .settings-main>section:not(.settings-alerts){display:none}.settings-area-overnight .settings-main>section:not(.settings-overnight){display:none}.settings-area-access .settings-main>section:not(.settings-access){display:none}
+.settings-guide{border-color:#488d83;background:radial-gradient(circle at 95% 0%,#1f5760,#102c38 48%)}.guide-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:22px 0}.guide-grid>div{background:#143c47;border:1px solid #38616a;border-radius:14px;padding:18px}.guide-grid span{color:#70dcbc;font-size:.78rem;font-weight:800}.guide-grid h3{margin:13px 0 7px}.guide-grid p,.guide-status p{font-size:.81rem;line-height:1.55;color:#b6d1d0;margin:0}.guide-status{border-top:1px solid #407069;padding-top:16px}.guide-status strong{display:block;margin-bottom:6px}.field-help{color:#9fbdba;font-weight:400;line-height:1.4}.settings-main .form-grid{gap:18px}
+.settings-main .check-row{padding:15px 0}.settings-main .check-row small{line-height:1.4}.settings-main h2{color:#f2faf8}
+td,.list-row,.decision-meta,.position-prices b,.candidate-facts b,.health-grid strong{color:#dcefed}
+th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot small{color:#a6c4c2}
+.position-card,.agent-card,.decision,.analysis,.provider-grid>div{color:#e6f4f1}
+.bar-track{background:#163741}.bar{background:#65d7b4}.ticker-icon,.agent-number{background:#20544f;color:#a1e7cd}
+.login-card{background:#102d38}.login-card p,.login-card>small{color:#bbd0ce}.login-shell{background:radial-gradient(circle at 73% 12%,#1b5962,#092832 45%,#061a24)}
+.alert-box{background:#4d3236;color:#ffd2ca}.lock-button{color:#c0e8df}.candidate-facts small,.candidate-end small{color:#a6c4c2}
+@media(max-width:1100px){.settings-layout{grid-template-columns:1fr}.settings-nav{display:flex;position:static;overflow-x:auto;max-height:none;padding-bottom:10px;margin-bottom:12px}.settings-nav button{min-width:155px}.guide-grid{grid-template-columns:1fr}}
+@media(max-width:760px){.settings-heading h2{font-size:1.45rem}.settings-nav button{min-width:145px}.settings-main .panel{padding:18px}.settings-main .form-grid{grid-template-columns:1fr}.guide-grid{gap:8px}}

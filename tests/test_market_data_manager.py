@@ -95,6 +95,26 @@ class MarketDataManagerTests(unittest.TestCase):
                                            compose_dir=root / "missing")
             self.assertEqual(second["upstox"]["auth_status"], "VERIFIED")
 
+    def test_old_auth_success_does_not_verify_removed_credential(self):
+        with tempfile.TemporaryDirectory() as folder, env():
+            root=Path(folder)
+            audit=root/"trader/state/data-provider-events.jsonl"
+            audit.parent.mkdir(parents=True)
+            audit.write_text(json.dumps({"at":NOW.isoformat(),
+                "kind":"provider_validated","provider":"UPSTOX"})+"\n",
+                encoding="utf-8")
+            status=provider_token_status(root,NOW+timedelta(seconds=1),
+                                         compose_dir=root/"missing")["upstox"]
+            self.assertFalse(status["configured"])
+            self.assertEqual(status["auth_status"],"NOT_CHECKED")
+            self.assertIsNone(status["last_auth_check_at"])
+            with env(UPSTOX_ANALYTICS_TOKEN="expired-upstox-token",
+                     UPSTOX_ANALYTICS_EXPIRES_AT=(NOW-timedelta(seconds=1)).isoformat()):
+                expired=provider_token_status(root,NOW,
+                    compose_dir=root/"missing")["upstox"]
+            self.assertEqual(expired["status"],"EXPIRED")
+            self.assertEqual(expired["auth_status"],"NOT_CHECKED")
+
     def test_upstox_is_first_and_completed_bar_is_entry_ready(self):
         with tempfile.TemporaryDirectory() as folder, env(UPSTOX_ANALYTICS_TOKEN="test-secret"), \
                 patch("india_trader.intraday_sources.upstox_instrument", return_value="INE002A01018"), \
@@ -239,6 +259,16 @@ class MarketDataManagerTests(unittest.TestCase):
                 MarketDataManager(audit_path=None, now=NOW).fetch_candles(
                     TICKER, "1d", require_entry_ready=True, allow_yahoo=False)
 
+    def test_future_dated_open_market_status_cannot_authorize_entry(self):
+        with env(UPSTOX_ANALYTICS_TOKEN="test-secret"), \
+                patch("india_trader.intraday_sources.upstox_market_status",
+                      return_value={"exchange":"NSE","state":"NORMAL_OPEN",
+                          "open":True,"updated_at":(NOW+timedelta(minutes=1)).isoformat(),
+                          "source":"Upstox exchange status"}):
+            with self.assertRaises(FeedUnavailable):
+                MarketDataManager(audit_path=None,now=NOW).fetch_market_status(
+                    "NSE",require_open=True)
+
     def test_quote_falls_back_to_fyers_only_when_status_and_time_are_valid(self):
         with env(UPSTOX_ANALYTICS_TOKEN="test-secret", FYERS_APP_ID="APP-100",
                  FYERS_ACCESS_TOKEN="another-secret"), \
@@ -319,6 +349,20 @@ class MarketDataManagerTests(unittest.TestCase):
         upstox.assert_called_once()
         nse.assert_not_called()
         yahoo.assert_not_called()
+
+    def test_completed_nse_session_rejects_stale_upstox_daily_and_uses_final_report(self):
+        clock = NOW.replace(hour=16, minute=0)
+        with env(UPSTOX_ANALYTICS_TOKEN="test-secret"), \
+                patch("india_trader.intraday_sources.upstox_instrument", return_value="INE002A01018"), \
+                patch("india_trader.intraday_sources.upstox_daily_bars",
+                      return_value=daily_rows()[:-1]), \
+                patch.object(MarketDataManager, "_nse_daily", return_value=daily_rows()) as nse:
+            result = MarketDataManager(None, clock).fetch_daily(TICKER)
+        self.assertEqual(result["provider"], "NSE")
+        self.assertEqual(result["bars"][-1]["date"], NOW.date().isoformat())
+        self.assertEqual(result["attempts"][0]["source"], "UPSTOX")
+        self.assertEqual(result["attempts"][0]["status"], "FAILED")
+        nse.assert_called_once()
 
     def test_daily_manager_uses_nse_final_reports_before_yahoo(self):
         with env(), patch.object(MarketDataManager, "_nse_daily", return_value=daily_rows()) as nse:

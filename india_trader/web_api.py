@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 
 from .web_dashboard import snapshot
 from .web_settings import FILES, SettingsError, save_settings
@@ -63,12 +64,51 @@ def create_app(root=None, token=None, frontend_dist=None):
     dist = Path(frontend_dist or root / "frontend/dist")
     app = FastAPI(title="Day Trader India paper dashboard", docs_url=None,
                   redoc_url=None, openapi_url=None)
+    token_lock = threading.Lock()
+    token_path = root / "trader/state/ui-access-token.txt"
+    file_managed = (not os.environ.get("DAY_TRADER_UI_TOKEN") and token_path.is_file()
+                    and secrets.compare_digest(token_path.read_text(encoding="utf-8").strip(), expected))
 
     def authorize(authorization: str | None = Header(default=None)):
+        current = token_path.read_text(encoding="utf-8").strip() if file_managed else expected
         if not authorization or not authorization.startswith("Bearer ") or \
-                not secrets.compare_digest(authorization[7:], expected):
+                not secrets.compare_digest(authorization[7:], current):
             raise HTTPException(status_code=401, detail="Dashboard access required")
         return True
+
+    @app.get("/api/dashboard/access-key", dependencies=[Depends(authorize)])
+    def dashboard_key_status():
+        return {"editable": file_managed,
+                "source": "dashboard" if file_managed else "server"}
+
+    @app.put("/api/dashboard/access-key", dependencies=[Depends(authorize)])
+    def change_dashboard_key(payload: dict, authorization: str = Header()):
+        nonlocal expected
+        if not file_managed:
+            raise HTTPException(status_code=409, detail="Access key is controlled by the server environment")
+        new_key = payload.get("new_key")
+        if not isinstance(new_key, str) or len(new_key) < 24 or len(new_key) > 256 or new_key != new_key.strip():
+            raise HTTPException(status_code=400, detail="Use a key of 24–256 characters without surrounding spaces")
+        with token_lock:
+            if not token_path.is_file():
+                raise HTTPException(status_code=409, detail="Access key is controlled outside the dashboard")
+            current = token_path.read_text(encoding="utf-8").strip()
+            if not secrets.compare_digest(authorization[7:], current):
+                raise HTTPException(status_code=401, detail="Dashboard access required")
+            if secrets.compare_digest(new_key, current):
+                raise HTTPException(status_code=400, detail="Choose a different key")
+            temp_path = token_path.with_name(token_path.name + "." + secrets.token_hex(8) + ".new")
+            try:
+                with temp_path.open("x", encoding="utf-8") as handle:
+                    handle.write(new_key + "\n")
+                if os.name != "nt":
+                    temp_path.chmod(0o600)
+                os.replace(temp_path, token_path)
+            except OSError:
+                temp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=500, detail="Could not save the new access key")
+            expected = new_key
+        return {"status": "CHANGED"}
 
     @app.middleware("http")
     async def safe_headers(request: Request, call_next):

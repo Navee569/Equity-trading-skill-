@@ -228,7 +228,9 @@ def health(root, now=None):
         row = db.execute("SELECT value,at FROM orchestration_state WHERE name='heartbeat'").fetchone()
         counts = dict(db.execute("SELECT state,count(*) FROM orchestration_jobs GROUP BY state"))
         pending = db.execute("SELECT count(*) FROM orchestration_events WHERE routed_at IS NULL").fetchone()[0]
-    if not row or not 0 <= (clock - datetime.fromisoformat(row[1])).total_seconds() <= 120:
+    # A dashboard snapshot can start just before the next heartbeat commits.
+    # Allow a small negative age from that read race; old heartbeats still fail.
+    if not row or not -30 <= (clock - datetime.fromisoformat(row[1])).total_seconds() <= 120:
         raise ValueError("orchestrator heartbeat is stale")
     return {"session": row[0], "at": row[1], "jobs": counts,
             "pending_events": pending, "paper_only": True}
