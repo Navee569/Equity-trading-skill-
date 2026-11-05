@@ -107,7 +107,7 @@ class SectorResolver:
                 try:
                     mapping = parse_classifications(self.fetch())
                 except (OSError, TimeoutError, SectorError) as exc:
-                    raise SectorError("NSE sector classification unavailable") from exc
+                    raise SectorError("SECTOR_CLASSIFICATION_UNAVAILABLE") from exc
                 self.mapping, self.checked_at = mapping, now
                 try:
                     self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,5 +121,5 @@ class SectorResolver:
                     pass
         sector = self.mapping.get(ticker[:-3])
         if not sector:
-            raise SectorError("symbol outside NSE classified universe")
+            raise SectorError("SECTOR_NOT_MAPPED")
         return sector

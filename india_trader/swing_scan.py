@@ -140,6 +140,11 @@ def yahoo_daily_history(ticker: str, cutoff: date) -> list[dict]:
             # Yahoo's live/current-day daily bar is not yet final before 18:00 IST.
             continue
         values = [data[k][i] for k in ("o", "h", "l", "c", "v")]
+        if ticker == "^NSEI" and values[-1] is None and all(
+                value is not None for value in values[:-1]):
+            # An index is not traded as shares; Yahoo may omit its volume.
+            # Zero records that absence without fabricating an OHLC value.
+            values[-1] = 0
         if any(value is None for value in values):
             if day == cutoff:
                 # Yahoo can publish a partial row for the latest completed

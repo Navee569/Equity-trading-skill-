@@ -221,7 +221,35 @@ class Step9Automation(unittest.TestCase):
             result=self._run()
         source.assert_called_once()
         self.assertEqual(result["strategies"][0]["status"],"SCREEN_STALE_EOD")
+        self.assertEqual(result["status"], "OVERNIGHT_ATTENTION_REQUIRED")
+        state = json.loads((self.root / runner.ROOT_STATE).read_text())
+        self.assertNotIn("swing", state["last_scan"])
         self.assertEqual(self._batches(),[])
+
+    def test_stale_screen_retries_after_data_recovers_same_evening(self):
+        self._account()
+        stale = copy.deepcopy(swing_report())
+        stale["as_of"] = "2026-11-02"
+        with patch.object(runner, "_scan", side_effect=[stale, swing_report()]) as scan:
+            first = self._run()
+            second = self._run()
+        self.assertEqual(scan.call_count, 2)
+        self.assertEqual(first["strategies"][0]["status"], "SCREEN_STALE_EOD")
+        self.assertEqual(second["strategies"][0]["status"], "STAGED")
+        self.assertEqual(len(self._batches()), 1)
+
+    def test_unavailable_benchmark_is_reported_and_retried(self):
+        self._account()
+        blocked = {**swing_report(), "status": "BLOCKED",
+                   "reason": "BENCHMARK_UNAVAILABLE_OR_INVALID"}
+        with patch.object(runner, "_scan", side_effect=[blocked, swing_report()]) as scan:
+            first = self._run()
+            second = self._run()
+        self.assertEqual(first["status"], "OVERNIGHT_ATTENTION_REQUIRED")
+        self.assertEqual(first["strategies"][0]["reason"],
+                         "BENCHMARK_UNAVAILABLE_OR_INVALID")
+        self.assertEqual(second["strategies"][0]["status"], "STAGED")
+        self.assertEqual(scan.call_count, 2)
 
     def test_17_unavailable_scanner_is_documented_without_phantom_order(self):
         self._account()

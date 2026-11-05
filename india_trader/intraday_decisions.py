@@ -1,0 +1,69 @@
+"""Durable paper-only intraday gate history; no credentials or broker commands."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+
+FIELDS = frozenset((
+    "signal_id ticker trigger_at recorded_at processed_at age_seconds stage status reason "
+    "provider_1m provider_5m quote_provider one_bar_start five_bar_start "
+    "one_close five_close quote_price opening_high signal_opening_high "
+    "quote_age_seconds one_bar_age_seconds five_bar_age_seconds "
+    "spread_pct spread_limit_pct replay_sessions "
+    "replay_stop_share sector available_cash_inr risk_reasons order_id "
+    "fill_quantity attempts"
+).split())
+TERMINAL = frozenset(("EXPIRED", "REPLAY_REJECTED",
+                      "RISK_REJECTED", "ORDER_REJECTED", "ORDER_CANCELLED",
+                      "BUY_FILLED"))
+
+
+def path_for(state_path):
+    return Path(state_path).with_name("paper-decisions.jsonl")
+
+
+def append(path, record):
+    if not isinstance(record, dict) or set(record) - FIELDS or not all(
+            isinstance(record.get(key), str) and 0 < len(record[key]) <= limit
+            for key, limit in (("signal_id", 150), ("ticker", 40),
+                               ("processed_at", 40), ("stage", 40),
+                               ("status", 40), ("reason", 120))):
+        raise ValueError("invalid intraday decision record")
+    raw = json.dumps(record, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    if len(raw.encode("utf-8")) > 4096:
+        raise ValueError("oversized intraday decision record")
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(descriptor, (raw + "\n").encode("utf-8"))
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def recent(path, limit=200):
+    target = Path(path)
+    if not target.is_file():
+        return []
+    count = max(1, min(limit, 500))
+    # Keep the append-only history intact while reading a bounded tail, even
+    # after a long-running paper installation has accumulated many sessions.
+    with target.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        start = max(0, size - count * 4097)
+        handle.seek(start)
+        tail = handle.read().decode("utf-8", "replace").splitlines()
+        if start:
+            tail = tail[1:]
+    rows = []
+    for line in tail[-count:]:
+        try:
+            row = json.loads(line)
+            if isinstance(row, dict) and not set(row) - FIELDS:
+                rows.append(row)
+        except (ValueError, TypeError):
+            continue
+    return rows

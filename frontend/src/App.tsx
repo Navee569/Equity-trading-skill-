@@ -9,6 +9,9 @@ import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, P
 import OvernightDesk from './OvernightDesk';
 import OvernightSettings from './OvernightSettings';
 
+declare const __APP_VERSION__: string;
+declare const __BUILD_TIME__: string;
+
 type Tab = 'dashboard' | 'scanner' | 'debate' | 'trading' | 'swing' | 'positional' | 'settings';
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
@@ -200,7 +203,7 @@ function Scanner({ data }: { data: Snapshot }) {
     </section>
     <section className="card panel"><SectionTitle eyebrow="VERIFIED HANDOFFS" title="Recent signals" />
       {data.scanner.signals.length ? <div className="table-scroll"><table><thead><tr><th>Stock</th><th>State</th><th>Breakout</th><th>Quote</th><th>Sources</th><th>Time</th></tr></thead><tbody>
-        {data.scanner.signals.map((row) => <tr key={row.id}><td><strong>{row.ticker}</strong></td><td><Pill value={row.display_status || row.status} /></td>
+        {data.scanner.signals.map((row) => <tr key={row.id}><td><strong>{row.ticker}</strong></td><td><Pill value={row.display_status || row.status} />{row.paper_reason && <small className="hint">{row.paper_reason.replaceAll('_', ' ')}</small>}</td>
           <td>{inr(row.opening_range_high)}</td><td>{inr(row.quote_price)}</td>
           <td>{row.source_1m || '—'} / {row.source_5m || '—'}</td><td>{when(row.recorded_at)}</td></tr>)}</tbody></table></div> :
         <Empty title="No verified handoffs" text="A research chart alone cannot create a paper entry." />}
@@ -276,6 +279,7 @@ function PositionCard({ position }: { position: Position }) {
 
 function Trading({ data }: { data: Snapshot }) {
   const balance = data.trading.balance;
+  const history = data.trading.decision_history || [];
   return <>
     <SectionTitle eyebrow="PAPER TRADING" title="Portfolio and activity" right="Local simulation only" />
     <div className="metric-grid compact">
@@ -303,6 +307,16 @@ function Trading({ data }: { data: Snapshot }) {
           <Empty title="No closed trades" text="Net paper P&L appears after a simulated sell." />}
       </section>
     </div>
+    <section className="card panel"><SectionTitle eyebrow="WHY A PAPER BUY DID OR DID NOT HAPPEN" title="Decision history" right={`${history.length} recent checks`} />
+      <p className="hint">Each check stays in the saved history. Waiting means the signal can be checked again until it expires.</p>
+      {data.trading.sector_coverage && <p className="hint">Sector data: {data.trading.sector_coverage.status.replaceAll('_', ' ').toLowerCase()} · {data.trading.sector_coverage.mapped_count} mapped stocks. {data.trading.sector_coverage.unmapped_signals.length} recent signals lack a sector.</p>}
+      {history.length ? <div className="stack-list">{history.map((item, index) => <details className="list-row" key={`${item.signal_id}-${item.processed_at}-${index}`}>
+        <summary><strong>{item.ticker}</strong> · {item.status.replaceAll('_', ' ')} · {when(item.processed_at)}</summary>
+        <small>{item.stage.replaceAll('_', ' ')}: {item.reason.replaceAll('_', ' ')} · Signal age {item.age_seconds ?? '—'} seconds</small>
+        <small>Sources: {item.provider_1m || '—'} / {item.provider_5m || '—'} / {item.quote_provider || '—'} · One-minute close {inr(item.one_close)} · Breakout {inr(item.signal_opening_high ?? item.opening_high)} · Quote {inr(item.quote_price)}</small>
+        {item.risk_reasons?.length ? <small>Risk: {item.risk_reasons.join(', ')}</small> : null}
+      </details>)}</div> : <Empty title="No paper decisions recorded yet" text="New scanner signals will show each waiting, blocked, or simulated buy step here." />}
+    </section>
     <section className="card panel"><SectionTitle eyebrow="DAILY SUMMARY" title="Cash and modeled costs" />
       {data.trading.daily.length ? <div className="table-scroll"><table><thead><tr><th>Day</th><th>Realized P&L</th><th>Charges</th><th>Fills</th><th>Ending cash</th><th>Equity</th></tr></thead><tbody>
         {[...data.trading.daily].reverse().map((day) => <tr key={day.date}><td>{day.date}</td>
@@ -589,7 +603,8 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
   }
   return <div className={`settings-layout settings-area-${area}`}>
     <div className="settings-heading"><span className="eyebrow">CONTROL CENTER</span><h2>Make one clear change at a time</h2>
-      <p>Choose an area. Each setting explains what it does to your paper trading desk.</p></div>
+      <p>Choose an area. Each setting explains what it does to your paper trading desk.</p>
+      <p className="hint" data-testid="dashboard-version">Dashboard version <strong>{__APP_VERSION__}</strong> · Built {when(__BUILD_TIME__)}</p></div>
     <nav className="settings-nav" aria-label="Settings areas">{settingsAreas.map((item) => <button key={item.id}
       type="button" className={area === item.id ? 'selected' : ''} aria-current={area === item.id ? 'page' : undefined}
       onClick={() => { setArea(item.id); setMessage(''); }}><span className="settings-nav-icon">{item.icon}</span>

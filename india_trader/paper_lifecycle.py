@@ -33,6 +33,7 @@ from .entry_control import control_path, read_control, set_control
 from .exit_planner import calculate as calculate_exit_plan, ExitError
 from .sector_risk import SectorResolver, SectorError
 from .time_machine import fetch_chart, normalize_plan, run_machine, MachineError
+from .intraday_decisions import append as append_decision, path_for as decision_path
 
 
 DEFAULT_CONFIG = Path("examples/paper_lifecycle_config.json")
@@ -44,6 +45,12 @@ DEFAULT_COMMITTEE = Path("trader/state/ai-committee.json")
 
 class LifecycleError(ValueError):
     pass
+
+
+class SnapshotError(LifecycleError):
+    def __init__(self, reason, **details):
+        super().__init__(reason)
+        self.details = details
 
 
 def _stamp(value):
@@ -139,7 +146,8 @@ def _blank(cfg):
             float(money(cfg["initial_capital_inr"])), "cash_inr":
             float(money(cfg["initial_capital_inr"])), "realized_pnl_inr": 0.0,
             "positions": [], "orders": [], "events": [], "trades": [], "last_marks": {},
-            "seen_signals": [], "direct_replay_cache": {}, "last_cycle": None,
+            "seen_signals": [], "blocked_signal_ids": [],
+            "direct_replay_cache": {}, "last_cycle": None,
             "orders_possible": False}
 
 
@@ -258,26 +266,39 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
             quote.get("provider") not in ("UPSTOX", "FYERS") or \
             one.get("provider") not in ("UPSTOX", "FYERS") or \
             five is not None and five.get("provider") not in ("UPSTOX", "FYERS"):
-        raise LifecycleError("broker snapshot not entry ready")
+        raise SnapshotError("BROKER_SNAPSHOT_NOT_ENTRY_READY",
+                            provider_1m=one.get("provider"),
+                            provider_5m=five.get("provider") if five else None,
+                            quote_provider=quote.get("provider"))
     last = one["bars"][-1]
     at = _stamp(last["timestamp"])
-    if at.date() != now.date() or not 0 <= (now - at - timedelta(minutes=1)).total_seconds() <= 120 or \
+    one_age = (now - at - timedelta(minutes=1)).total_seconds()
+    if at.date() != now.date() or not 0 <= one_age <= 120 or \
             last["volume"] <= 0:
-        raise LifecycleError("one-minute bar stale or empty")
+        raise SnapshotError("ONE_MINUTE_BAR_STALE_OR_EMPTY", provider_1m=one["provider"],
+                            one_bar_start=at.isoformat(),
+                            one_bar_age_seconds=round(one_age, 1))
     if five is not None:
         latest_five = five["bars"][-1]
         five_at = _stamp(latest_five["timestamp"])
+        five_age = (now - five_at - timedelta(minutes=5)).total_seconds()
         if five_at.date() != now.date() or \
-                not 0 <= (now - five_at - timedelta(minutes=5)).total_seconds() <= completed_bar_age_limit(5) or \
+                not 0 <= five_age <= completed_bar_age_limit(5) or \
                 latest_five["volume"] <= 0:
-            raise LifecycleError("five-minute bar stale or empty")
+            raise SnapshotError("FIVE_MINUTE_BAR_STALE_OR_EMPTY",
+                                provider_5m=five["provider"],
+                                five_bar_start=five_at.isoformat(),
+                                five_bar_age_seconds=round(five_age, 1))
     qt = _stamp(quote["time"])
-    if qt.date() != now.date() or not 0 <= (now - qt).total_seconds() <= max_quote_age:
-        raise LifecycleError("quote stale")
+    quote_age = (now - qt).total_seconds()
+    if qt.date() != now.date() or not 0 <= quote_age <= max_quote_age:
+        raise SnapshotError("QUOTE_STALE", quote_provider=quote["provider"],
+                            quote_age_seconds=round(quote_age, 1))
     bid, ask = quote.get("bid"), quote.get("ask")
     if type(bid) not in (int, float) or type(ask) not in (int, float) or \
             not math.isfinite(bid) or not math.isfinite(ask) or bid <= 0 or ask < bid:
-        raise LifecycleError("bid/ask depth unavailable")
+        raise SnapshotError("BID_ASK_DEPTH_UNAVAILABLE", quote_provider=quote["provider"],
+                            quote_age_seconds=round(quote_age, 1))
     spread = 100 * (ask - bid) / ((ask + bid) / 2)
     return {"one": one, "five": five, "quote": quote, "bar": last,
             "bar_start": at.isoformat(), "spread_pct": spread}
@@ -304,8 +325,38 @@ class PaperLifecycle:
     def _sector(self, row, now):
         sector = self.sectors.resolve(row["ticker"], now)
         if not isinstance(sector, str) or not sector:
-            raise SectorError("sector classification unavailable")
+            raise SectorError("SECTOR_CLASSIFICATION_UNAVAILABLE")
         return sector
+
+    def _record_decision(self, signal, now, stage, status, reason, **details):
+        trigger = _stamp(signal["trigger_at"])
+        record = {"signal_id": signal["id"], "ticker": signal["ticker"],
+                  "trigger_at": trigger.isoformat(),
+                  "recorded_at": signal.get("recorded_at"),
+                  "processed_at": now.isoformat(),
+                  "age_seconds": round((now - trigger).total_seconds()),
+                  "stage": stage, "status": status, "reason": reason,
+                  **{key: value for key, value in details.items() if value is not None}}
+        append_decision(decision_path(self.state_path), record)
+
+    def _record_order_decision(self, order, now, status, reason, **details):
+        signal_id = order.get("signal_id")
+        if not isinstance(signal_id, str) or not signal_id:
+            return
+        trigger_at = signal_id.rsplit("|", 1)[-1]
+        try:
+            _stamp(trigger_at)
+        except (ValueError, TypeError):
+            return
+        self._record_decision({"id": signal_id, "ticker": order["ticker"],
+                               "trigger_at": trigger_at}, now, "FILL", status, reason,
+                              order_id=order["id"], **details)
+
+    @staticmethod
+    def _block_signal(state, signal_id):
+        blocked = state.setdefault("blocked_signal_ids", [])
+        if signal_id not in blocked:
+            blocked.append(signal_id)
 
     def _sector_exposure(self, state, sector, now):
         total = Decimal(0)
@@ -458,24 +509,71 @@ class PaperLifecycle:
     def _entry_one(self, state, decision, signal, now, report):
         broker = self._broker(state)
         ticker = decision["ticker"]
+        stage = "REPLAY"
+        detail = {}
         try:
             if read_control(control_path(self.state_path))["halted"]:
                 raise LifecycleError("new paper entries halted")
+            gate = decision.get("time_machine")
+            if not isinstance(gate, dict) or gate.get("status") != "PASS":
+                self._record_decision(signal, now, stage, "REPLAY_REJECTED",
+                                      "REPLAY_GATE_BLOCKED")
+                self._block_signal(state, decision["signal_id"])
+                report["entry_blocked"].append({"ticker": ticker,
+                                                 "reasons": ["REPLAY_GATE_BLOCKED"]})
+                return
+            summary = state.get("direct_replay_cache", {}).get(gate.get("plan_key"), {})
+            self._record_decision(signal, now, stage, "REPLAY_PASSED",
+                                  "REPLAY_GATE_PASSED",
+                                  replay_sessions=summary.get("pool_sessions"),
+                                  replay_stop_share=summary.get("stop_first_share"))
+            stage = "FRESH_DATA"
             snap = _verified_snapshot(self.manager, ticker, now,
                                       self.cfg["max_quote_age_seconds"], need_five=True)
+            detail = {"provider_1m": snap["one"]["provider"],
+                      "provider_5m": snap["five"]["provider"],
+                      "quote_provider": snap["quote"]["provider"],
+                      "one_bar_start": snap["bar_start"],
+                      "five_bar_start": snap["five"]["bars"][-1]["timestamp"],
+                      "one_close": snap["bar"]["close"],
+                      "five_close": snap["five"]["bars"][-1]["close"],
+                      "quote_price": snap["quote"]["price"],
+                      "quote_age_seconds": snap["quote"].get("age_seconds"),
+                      "spread_pct": snap["spread_pct"],
+                      "spread_limit_pct": self.cfg["max_spread_pct"]}
             if snap["spread_pct"] > dec(self.cfg["max_spread_pct"]):
-                raise LifecycleError("entry spread too wide")
+                raise LifecycleError("SPREAD_TOO_WIDE")
+            self._record_decision(signal, now, stage, "FRESH_DATA_PASSED",
+                                  "BROKER_DATA_VERIFIED", **detail)
+            stage = "CONFIRMATION"
             opening_high, opening_low = _opening(snap["five"], now)
             bar, quote = snap["bar"], snap["quote"]
             bar_end = _stamp(bar["timestamp"]) + timedelta(minutes=1)
             if bar_end <= _stamp(decision["decided_at"]) or \
                     bar_end <= _stamp(signal["trigger_at"]):
-                raise LifecycleError("await next completed confirmation bar")
+                self._record_decision(signal, now, stage, "WAITING_FOR_CONFIRMATION",
+                                      "NEXT_COMPLETED_ONE_MINUTE_BAR_REQUIRED", **detail)
+                report["entry_wait"].append({"ticker": ticker,
+                                             "reason": "WAITING_FOR_CONFIRMATION"})
+                return
             if bar["close"] <= max(opening_high, signal["opening_range_high"]) or \
                     snap["five"]["bars"][-1]["close"] <= opening_high or \
                     dec(quote["price"]) <= opening_high or \
                     abs(dec(quote["price"]) / dec(bar["close"]) - 1) > Decimal("0.005"):
-                raise LifecycleError("breakout not reconfirmed")
+                self._record_decision(signal, now, stage, "CONFIRMATION_NOT_MET",
+                                      "BREAKOUT_OR_QUOTE_NOT_RECONFIRMED",
+                                      opening_high=opening_high,
+                                      signal_opening_high=signal["opening_range_high"],
+                                      **detail)
+                report["entry_wait"].append({"ticker": ticker,
+                                             "reason": "CONFIRMATION_NOT_MET"})
+                return
+            self._record_decision(signal, now, stage, "CONFIRMATION_PASSED",
+                                  "BREAKOUT_RECONFIRMED",
+                                  opening_high=opening_high,
+                                  signal_opening_high=signal["opening_range_high"],
+                                  **detail)
+            stage = "RISK"
             if not trading_day(now.date())[0] or now.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
                 raise LifecycleError("entry session closed")
             active_symbols = {p["ticker"] for p in state["positions"]} | \
@@ -536,14 +634,22 @@ class PaperLifecycle:
             max_notional = max_exposure
             fee_guard = dec(self.cfg["risk_fee_buffer_inr"])
             risk_cap = dec(self.cfg["_risk"]["max_loss_per_trade_inr"])
-            sector = self.sectors.resolve(ticker, now)
+            stage = "SECTOR"
+            sector = self._sector({"ticker": ticker}, now)
             sector_room = (self._sector_equity(state) *
                            dec(self.cfg["max_sector_exposure_pct"]) / 100 -
                            self._sector_exposure(state, sector, now))
             if whole((sector_room - fee_guard) / cap) < 1:
+                self._record_decision(signal, now, stage, "SECTOR_BLOCKED",
+                                      "SECTOR_EXPOSURE_LIMIT", sector=sector,
+                                      available_cash_inr=float(available), **detail)
+                self._block_signal(state, decision["signal_id"])
                 report["entry_blocked"].append({"ticker": ticker, "sector": sector,
                                                 "reasons": ["SECTOR_EXPOSURE_LIMIT"]})
                 return
+            self._record_decision(signal, now, stage, "SECTOR_PASSED",
+                                  "SECTOR_CLASSIFIED", sector=sector, **detail)
+            stage = "RISK"
             max_notional = min(max_notional, sector_room - fee_guard)
             sizing, proposal = size_trade(
                 exit_plan, {**self.cfg["_risk"], "blocked": set()}, now, budget=equity,
@@ -551,21 +657,36 @@ class PaperLifecycle:
                 max_loss=risk_cap, max_notional_inr=max_notional,
                 extra_entry_pct=self.cfg["max_entry_move_pct"])
             if proposal is None:
-                raise LifecycleError("paper capital or risk insufficient")
+                self._record_decision(signal, now, stage, "RISK_REJECTED",
+                                      "PAPER_CAPITAL_OR_RISK_INSUFFICIENT",
+                                      risk_reasons=[sizing["refusal"]] if sizing.get("refusal") else [],
+                                      available_cash_inr=float(available), **detail)
+                self._block_signal(state, decision["signal_id"])
+                report["entry_blocked"].append({"ticker": ticker,
+                                                 "reasons": ["PAPER_CAPITAL_OR_RISK_INSUFFICIENT"]})
+                return
             qty = proposal["quantity"]
             proposal["trigger_at"] = bar_end.isoformat()
             proposal["fingerprint"] = _fingerprint(proposal)
             verdict = self._gate(proposal, quote, now, state)
             if verdict["status"] != "PASS":
+                self._record_decision(signal, now, stage, "RISK_REJECTED",
+                                      "RISK_MANAGER_BLOCKED",
+                                      risk_reasons=verdict["reasons"],
+                                      available_cash_inr=float(available), **detail)
                 report["entry_blocked"].append({"ticker": ticker,
                                                 "reasons": verdict["reasons"]})
                 broker.reject(proposal, now, verdict["reasons"], decision["signal_id"])
                 state["seen_signals"].append(decision["signal_id"])
                 _save(self.state_path, state)
                 return
+            self._record_decision(signal, now, stage, "RISK_PASSED",
+                                  "RISK_MANAGER_PASSED",
+                                  available_cash_inr=float(available), **detail)
             reserve_per_share = money(cap + fee_guard / qty)
             if read_control(control_path(self.state_path))["halted"]:
                 raise LifecycleError("new paper entries halted")
+            stage = "ORDER"
             order = broker.submit({"id": f"BUY|{decision['signal_id']}",
                                    "ticker": ticker, "instrument_id": decision["instrument_id"],
                                    "sector": sector,
@@ -581,6 +702,10 @@ class PaperLifecycle:
             state["last_marks"][ticker] = {"price_inr": quote["price"],
                                            "at": quote["time"], "provider": quote["provider"]}
             _save(self.state_path, state)
+            self._record_decision(signal, now, "ORDER", "PAPER_BUY_SUBMITTED",
+                                  "LOCAL_PAPER_ORDER_CREATED", order_id=order["id"],
+                                  **detail)
+            stage = "FILL"
             if read_control(control_path(self.state_path))["halted"]:
                 broker.cancel(order, now, "EMERGENCY_ENTRY_HALT")
                 _save(self.state_path, state)
@@ -588,12 +713,46 @@ class PaperLifecycle:
             filled = broker.fill(order, now, quote, bar["volume"], snap["bar_start"])
             if filled:
                 report["fills"].append(filled)
+                self._record_decision(signal, now, "FILL", "BUY_FILLED",
+                                      "SIMULATED_FILL_RECORDED", order_id=order["id"],
+                                      fill_quantity=filled.get("quantity"), **detail)
+            else:
+                self._record_decision(signal, now, "FILL", "ORDER_PENDING",
+                                      "AWAITING_SIMULATED_FILL", order_id=order["id"],
+                                      **detail)
             _save(self.state_path, state)
-        except (FeedUnavailable, LifecycleError, ExitError, RiskError, BudgetError, SectorError, ValueError, TypeError,
-                KeyError, IndexError, OSError) as exc:
+        except SectorError as exc:
+            reason = str(exc) if str(exc) in (
+                "SECTOR_NOT_MAPPED", "SECTOR_CLASSIFICATION_UNAVAILABLE") else \
+                "SECTOR_CLASSIFICATION_UNAVAILABLE"
+            self._record_decision(signal, now, "SECTOR", "SECTOR_BLOCKED", reason,
+                                  **detail)
+            if reason == "SECTOR_NOT_MAPPED":
+                self._block_signal(state, decision["signal_id"])
+            report["entry_blocked"].append({"ticker": ticker, "reasons": [reason]})
+        except FeedUnavailable as exc:
+            attempts = [{key: item[key] for key in ("source", "status", "reason",
+                                                   "detail", "quote_at", "age_seconds",
+                                                   "allowed_age_seconds")
+                         if key in item} for item in exc.attempts
+                        if isinstance(item, dict)]
+            self._record_decision(signal, now, stage, "DATA_UNAVAILABLE",
+                                  "BROKER_DATA_UNAVAILABLE", attempts=attempts, **detail)
             report["entry_wait"].append({"ticker": ticker,
-                                         "reason": str(exc) if isinstance(exc, (SectorError, LifecycleError))
-                                         else type(exc).__name__})
+                                         "reason": "BROKER_DATA_UNAVAILABLE"})
+        except (LifecycleError, ExitError, RiskError, BudgetError, ValueError, TypeError,
+                KeyError, IndexError, OSError) as exc:
+            reason = str(exc) if isinstance(exc, LifecycleError) else type(exc).__name__
+            status = ("DATA_UNAVAILABLE" if stage == "FRESH_DATA" else
+                      "ORDER_REJECTED" if stage == "ORDER" and not isinstance(exc, OSError)
+                      else "ENTRY_WAIT")
+            evidence = {**detail, **(exc.details if isinstance(exc, SnapshotError) else {})}
+            self._record_decision(signal, now, stage, status, reason[:120], **evidence)
+            if status == "ORDER_REJECTED":
+                self._block_signal(state, decision["signal_id"])
+                report["entry_blocked"].append({"ticker": ticker, "reasons": [reason]})
+            else:
+                report["entry_wait"].append({"ticker": ticker, "reason": reason})
 
     def cycle(self, now=None, engine_path=DEFAULT_ENGINE, committee_path=DEFAULT_COMMITTEE):
         with _state_lock(self.state_path):
@@ -626,10 +785,12 @@ class PaperLifecycle:
             report["entry_blocked"].append({"reason": "NO_VALID_DATA_PROVIDER"})
             for order in list(broker.pending(side="BUY")):
                 broker.cancel(order, now, "NO_VALID_DATA_PROVIDER")
+                self._record_order_decision(order, now, "ORDER_CANCELLED", "NO_VALID_DATA_PROVIDER")
             _save(self.state_path, state)
         if control["halted"]:
             for order in list(broker.pending(side="BUY")):
                 broker.cancel(order, now, "EMERGENCY_ENTRY_HALT")
+                self._record_order_decision(order, now, "ORDER_CANCELLED", "EMERGENCY_ENTRY_HALT")
             _save(self.state_path, state)
         for order in list(broker.pending(side="BUY")):
             try:
@@ -637,15 +798,18 @@ class PaperLifecycle:
                 limit = self._sector_equity(state) * dec(self.cfg["max_sector_exposure_pct"]) / 100
                 if self._sector_exposure(state, sector, now) > limit:
                     broker.cancel(order, now, "SECTOR_EXPOSURE_LIMIT")
+                    self._record_order_decision(order, now, "ORDER_CANCELLED", "SECTOR_EXPOSURE_LIMIT")
                     _save(self.state_path, state)
                     continue
             except SectorError:
                 broker.cancel(order, now, "SECTOR_CLASSIFICATION_UNAVAILABLE")
+                self._record_order_decision(order, now, "ORDER_CANCELLED", "SECTOR_CLASSIFICATION_UNAVAILABLE")
                 _save(self.state_path, state)
                 continue
             if now >= _stamp(order["expires_at"]) or \
                     now.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
                 broker.cancel(order, now, "DECISION_EXPIRED_OR_ENTRY_CUTOFF")
+                self._record_order_decision(order, now, "ORDER_CANCELLED", "DECISION_EXPIRED_OR_ENTRY_CUTOFF")
                 _save(self.state_path, state)
                 continue
             try:
@@ -655,6 +819,7 @@ class PaperLifecycle:
                     raise LifecycleError("pending entry spread too wide")
                 if read_control(control_path(self.state_path))["halted"]:
                     broker.cancel(order, now, "EMERGENCY_ENTRY_HALT")
+                    self._record_order_decision(order, now, "ORDER_CANCELLED", "EMERGENCY_ENTRY_HALT")
                     _save(self.state_path, state)
                     continue
                 filled = broker.fill(order, now, snap["quote"], snap["bar"]["volume"],
@@ -662,6 +827,8 @@ class PaperLifecycle:
                 if filled:
                     report["fills"].append(filled)
                     _save(self.state_path, state)
+                    self._record_order_decision(order, now, "BUY_FILLED", "SIMULATED_FILL_RECORDED",
+                                                fill_quantity=filled.get("quantity"))
             except (FeedUnavailable, LifecycleError, ValueError, TypeError,
                     KeyError, IndexError, OSError) as exc:
                 report["entry_wait"].append({"ticker": order["ticker"],
@@ -723,6 +890,14 @@ class PaperLifecycle:
                                 sid in state.get("blocked_signal_ids", []):
                             continue
                         try:
+                            trigger = _stamp(raw["trigger_at"])
+                            if now >= trigger + timedelta(seconds=300):
+                                self._record_decision(raw, now, "EXPIRY", "EXPIRED",
+                                                      "SIGNAL_EXPIRED")
+                                self._block_signal(state, sid)
+                                report["entry_wait"].append({"ticker": raw.get("ticker", "*"),
+                                                             "reason": "SIGNAL_EXPIRED"})
+                                continue
                             clean = _signal(raw, now, 300)
                             if broker.pending(clean["ticker"], "BUY") or \
                                     broker.position(clean["ticker"]):
@@ -738,6 +913,13 @@ class PaperLifecycle:
                             self._entry_one(state, decision, raw, now, report)
                         except (CommitteeError, LifecycleError, MachineError, ExitError,
                                 OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                            if all(isinstance(raw.get(k), str) and raw[k]
+                                   for k in ("id", "ticker", "trigger_at")):
+                                try:
+                                    self._record_decision(raw, now, "REPLAY", "REPLAY_UNAVAILABLE",
+                                                          type(exc).__name__)
+                                except (ValueError, TypeError):
+                                    pass
                             report["entry_wait"].append({"ticker": raw.get("ticker", "*"),
                                                          "reason": "SIGNAL_EXPIRED" if
                                                          isinstance(exc, CommitteeError) and

@@ -179,6 +179,18 @@ class Step5DailySwingTests(unittest.TestCase):
         self.assertEqual(manager.calls,[])
         self.assertFalse(doc["signals"])
 
+    def test_nifty_yahoo_history_accepts_missing_index_volume_only(self):
+        from india_trader.core import IST
+        from datetime import datetime
+        day = datetime(2026, 10, 28, 15, 30, tzinfo=IST)
+        chart = {"t": [day.timestamp()], "o": [100.0], "h": [101.0],
+                 "l": [99.0], "c": [100.5], "v": [None]}
+        with patch("india_trader.market_scanner.yahoo_get", return_value=b"{}"), \
+             patch("india_trader.market_scanner.parse_chart", return_value=chart):
+            rows = swing_scan.yahoo_daily_history("^NSEI", day.date())
+            self.assertEqual(rows[0]["volume"], 0)
+            self.assertEqual(swing_scan.yahoo_daily_history("RELIANCE.NS", day.date()), [])
+
     def test_10_risk_off_blocks_every_new_signal(self):
         doc=swing_scan.screen_swing([SYMBOL],manager=FakeManager(),
                 history_fetcher=fetch_source(index=_index(state="RISK-OFF")),now=NOW)

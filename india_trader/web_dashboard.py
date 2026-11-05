@@ -14,6 +14,8 @@ from .entry_control import control_path, read_control
 from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
 from .market_data_manager import provider_token_status
 from .web_settings import load_settings
+from .intraday_decisions import recent as recent_decisions, path_for as decision_path, TERMINAL
+from .sector_risk import SectorResolver
 
 
 def _clock(value):
@@ -107,13 +109,35 @@ def snapshot(root, now=None):
     debate_enabled = (settings.get("paper") or {}).get("ai_debate_enabled", True)
     decisions = [row for row in committee.get("decisions", []) if isinstance(row, dict)] if debate_enabled else []
     decisions.sort(key=lambda row: row.get("decided_at") or "", reverse=True)
+    try:
+        decision_history = recent_decisions(decision_path(root / "trader/state/paper-lifecycle.json"))
+    except (OSError, ValueError, UnicodeError):
+        decision_history = []
+        errors.append("paper decision history unavailable")
+    latest_decision = {}
+    for item in decision_history:
+        sid = item.get("signal_id")
+        if isinstance(sid, str) and (sid not in latest_decision or
+                                      latest_decision[sid].get("status") not in TERMINAL and
+                                      not (latest_decision[sid].get("status") == "SECTOR_BLOCKED" and
+                                           latest_decision[sid].get("reason") == "SECTOR_NOT_MAPPED")):
+            latest_decision[sid] = item
+    cached_sectors = SectorResolver(root / "trader/state/sector-classification.json")._cached(now)
+    sector_map = cached_sectors[0] if cached_sectors else {}
+    sector_coverage = {"status": "CURRENT" if cached_sectors else "UNAVAILABLE_OR_STALE",
+                       "mapped_count": len(sector_map),
+                       "unmapped_signals": [row.get("ticker") for row in engine.get("signals", [])
+                                            if isinstance(row, dict) and
+                                            row.get("ticker", "")[:-3] not in sector_map]}
     signals = [row for row in engine.get("signals", []) if isinstance(row, dict)]
     signals.sort(key=lambda row: row.get("recorded_at") or "", reverse=True)
     signals = [dict(row, display_status=(
+        latest_decision[row["id"]]["status"] if row.get("id") in latest_decision else
         "EXPIRED_HANDOFF" if _age(row.get("trigger_at"), now) is not None and
         _age(row.get("trigger_at"), now) >= 300 else
         "PAPER_CHECK_PENDING" if not debate_enabled and
-        row.get("status") == "AWAITING_AI_REVIEW" else row.get("status")))
+        row.get("status") == "AWAITING_AI_REVIEW" else row.get("status")),
+        paper_reason=latest_decision.get(row.get("id"), {}).get("reason"))
         for row in signals]
     live_provider = next((row for row in candidate_rows
                           if row.get("quote_provider") in ("UPSTOX", "FYERS") and
@@ -334,6 +358,8 @@ def snapshot(root, now=None):
             "ai_providers": ai_key_status(root),
             "paper_portfolios": portfolio_list,
             "trading": {"positions": paper_positions,
+                        "decision_history": decision_history[-100:][::-1],
+                        "sector_coverage": sector_coverage,
                         "orders": (paper.get("orders") or [])[-30:],
                         "trades": (paper.get("trades") or [])[-30:],
                         "daily": (account or {}).get("daily", [])[-14:],

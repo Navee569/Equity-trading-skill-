@@ -247,7 +247,7 @@ def main(argv=None):
     last_day = None
     while True:
         now = datetime.now(IST)
-        if time(0, 0) <= now.time() < time(8, 45) or args.research_only and args.as_of:
+        if time(0, 30) <= now.time() < time(8, 45) or args.research_only and args.as_of:
             day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
             if last_day != day:
                 result = once(args.root, now=now, max_symbols=args.batch_size,

@@ -489,23 +489,39 @@ def fyers_daily_bars(ticker, app_id, token, end_day=None, start_day=None):
     start = start_day if start_day is not None else end - timedelta(days=105)
     if not isinstance(start, date) or isinstance(start, datetime) or start > end or (end - start).days > 3652:
         raise DataError("FYERS daily range is invalid")
-    params = {"symbol": "NSE:NIFTY50-INDEX" if ticker == "^NSEI" else "NSE:" + ticker[:-3] + "-EQ", "resolution": "D",
-              "date_format": "1", "range_from": start.isoformat(),
-              "range_to": end.isoformat(), "cont_flag": "0"}
-    url = "https://api-t1.fyers.in/data/history?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Accept": "application/json",
-                                               "Authorization": app_id + ":" + token})
-    with urllib.request.urlopen(req, timeout=20) as response:
-        raw = response.read(MAX_RESPONSE + 1)
-    if len(raw) > MAX_RESPONSE:
-        raise DataError("FYERS daily response exceeds size limit")
-    try:
-        doc = json.loads(raw)
-        if doc.get("s") != "ok":
-            raise ValueError("daily API failed")
-        return _daily_rows(doc["candles"])
-    except (ValueError, TypeError, KeyError) as exc:
-        raise DataError("unusable FYERS daily candles") from exc
+    # FYERS permits at most 366 calendar days per daily-history request.
+    # Fetch non-overlapping windows so a strategy-length history can be used.
+    rows = []
+    cursor = start
+    while cursor <= end:
+        window_end = min(end, cursor + timedelta(days=365))
+        params = {"symbol": "NSE:NIFTY50-INDEX" if ticker == "^NSEI" else "NSE:" + ticker[:-3] + "-EQ",
+                  "resolution": "D", "date_format": "1",
+                  "range_from": cursor.isoformat(), "range_to": window_end.isoformat(),
+                  "cont_flag": "0"}
+        url = "https://api-t1.fyers.in/data/history?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={"Accept": "application/json",
+                                                   "Authorization": app_id + ":" + token})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise DataError("FYERS daily response exceeds size limit")
+        try:
+            doc = json.loads(raw)
+            if doc.get("s") != "ok":
+                raise ValueError("daily API failed")
+            window_rows = _daily_rows(doc["candles"])
+            if any(not cursor <= date.fromisoformat(row["date"]) <= window_end
+                   for row in window_rows):
+                raise ValueError("daily candle outside requested window")
+            rows.extend(window_rows)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise DataError("unusable FYERS daily candles") from exc
+        cursor = window_end + timedelta(days=1)
+    if any(rows[index]["date"] >= rows[index + 1]["date"]
+           for index in range(len(rows) - 1)):
+        raise DataError("FYERS daily windows overlap or are unordered")
+    return rows
 
 
 def fetch_preferred(ticker: str, range_: str = "5d") -> dict:

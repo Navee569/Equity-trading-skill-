@@ -16,6 +16,7 @@ from india_trader.web_dashboard import snapshot
 from india_trader.market_engine import _empty
 from india_trader.web_settings import SettingsError, load_settings, save_settings
 from india_trader.provider_credentials import save_credential
+from india_trader.intraday_decisions import append as append_decision, path_for as decision_path
 
 
 class DashboardFixture(unittest.TestCase):
@@ -30,6 +31,27 @@ class DashboardFixture(unittest.TestCase):
 
 
 class DashboardTests(DashboardFixture):
+    def test_saved_paper_rejection_remains_visible_after_signal_expiry(self):
+        day = "2026-11-04"
+        state = _empty(day)
+        state["signals"] = [{"id": "test-signal", "ticker": "TCS.NS",
+                             "status": "AWAITING_AI_REVIEW",
+                             "trigger_at": day + "T09:50:00+05:30",
+                             "recorded_at": day + "T09:51:00+05:30"}]
+        path = self.root / "trader/state/market-engine.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        append_decision(decision_path(self.root / "trader/state/paper-lifecycle.json"), {
+            "signal_id": "test-signal", "ticker": "TCS.NS",
+            "processed_at": day + "T09:52:00+05:30", "stage": "SECTOR",
+            "status": "SECTOR_BLOCKED", "reason": "SECTOR_NOT_MAPPED"})
+        view = snapshot(self.root, datetime(2026, 11, 4, 10, tzinfo=IST))
+        shown = view["scanner"]["signals"][0]
+        self.assertEqual(shown["display_status"], "SECTOR_BLOCKED")
+        self.assertEqual(shown["paper_reason"], "SECTOR_NOT_MAPPED")
+        self.assertEqual(view["trading"]["decision_history"][0]["reason"],
+                         "SECTOR_NOT_MAPPED")
+
     def test_ai_off_handoff_display_is_paper_check_then_expired(self):
         day = "2026-11-04"
         state = _empty(day)

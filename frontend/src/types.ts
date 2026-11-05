@@ -35,6 +35,7 @@ export interface Signal {
   ticker: string;
   status: string;
   display_status?: string;
+  paper_reason?: string | null;
   trigger_at?: string;
   recorded_at?: string;
   quote_price?: number;
@@ -144,6 +145,30 @@ export interface Balance {
   reserved_inr: number;
   available_cash_inr: number;
   open_positions: number;
+}
+
+export interface PaperDecision {
+  signal_id: string;
+  ticker: string;
+  processed_at: string;
+  stage: string;
+  status: string;
+  reason: string;
+  age_seconds?: number;
+  provider_1m?: string;
+  provider_5m?: string;
+  quote_provider?: string;
+  one_bar_start?: string;
+  five_bar_start?: string;
+  one_close?: number;
+  five_close?: number;
+  quote_price?: number;
+  opening_high?: number;
+  signal_opening_high?: number;
+  spread_pct?: number;
+  spread_limit_pct?: number;
+  sector?: string;
+  risk_reasons?: string[];
 }
 
 export interface AgentConfig {
@@ -328,6 +353,8 @@ export interface Snapshot {
     usage: Record<string, unknown>;
   };
   trading: {
+    decision_history?: PaperDecision[];
+    sector_coverage?: { status: string; mapped_count: number; unmapped_signals: string[] };
     positions: Position[];
     orders: PaperOrder[];
     trades: Trade[];

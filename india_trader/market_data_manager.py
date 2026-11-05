@@ -717,6 +717,8 @@ class MarketDataManager:
             if not self.quote_health.available(provider, now):
                 attempts.append({"source": provider, "status": "COOLDOWN"})
                 continue
+            quote = None
+            age = None
             try:
                 if provider == "UPSTOX":
                     quote = source.upstox_quote(ticker)
@@ -775,7 +777,14 @@ class MarketDataManager:
                     ValueError, TypeError, KeyError, OverflowError, DataError) as exc:
                 category = _category(exc)
                 self.quote_health.record(provider, "FAILED", now, category)
-                attempts.append({"source": provider, "status": "FAILED", "reason": category})
+                attempt = {"source": provider, "status": "FAILED", "reason": category}
+                if isinstance(exc, DataError) and str(exc) == \
+                        "quote is stale or not eligible for fresh paper research" and \
+                        isinstance(quote, dict) and isinstance(age, (int, float)):
+                    attempt.update({"detail": "QUOTE_STALE", "quote_at": quote.get("time"),
+                                    "age_seconds": round(age, 1),
+                                    "allowed_age_seconds": max_age_seconds})
+                attempts.append(attempt)
                 self._audit({"at": now.isoformat(), "kind": "provider_failed", "ticker": ticker,
                              "capability": "quote", "provider": provider, "reason": category})
         raise FeedUnavailable(attempts)

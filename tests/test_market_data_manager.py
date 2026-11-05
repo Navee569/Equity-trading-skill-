@@ -74,6 +74,18 @@ class MarketDataManagerTests(unittest.TestCase):
                          ["UPSTOX", "FYERS", "NSE"])
         self.assertEqual(len(result["bars"]), 300)
 
+    def test_nifty_benchmark_falls_through_to_yahoo_after_broker_sources(self):
+        rows = [{"date": day.date().isoformat(), "open": 100, "high": 101,
+                 "low": 99, "close": 100.5, "volume": 0}
+                for day in pd.bdate_range(end=NOW.date(), periods=220)]
+        with env(), patch("india_trader.swing_scan.yahoo_daily_history", return_value=rows):
+            result = MarketDataManager(None, NOW).fetch_daily_history("^NSEI", NOW.date())
+        self.assertEqual(result["provider"], "YAHOO")
+        self.assertEqual([item["source"] for item in result["attempts"]],
+                         ["UPSTOX", "FYERS", "NSE"])
+        self.assertEqual(result["attempts"][-1]["status"],
+                         "INDEX_NOT_IN_EQUITY_BHAVCOPY")
+
     def test_expired_upstox_is_skipped_and_fyers_can_take_over(self):
         with env(UPSTOX_ANALYTICS_TOKEN="expired-upstox-token",
                  UPSTOX_ANALYTICS_EXPIRES_AT=(NOW - timedelta(seconds=1)).isoformat(),

@@ -154,15 +154,15 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 ai_status="DISABLED"
                 if report.get("as_of")!=clock.date().isoformat():
                     details.append({"strategy":strategy,"status":"SCREEN_STALE_EOD"})
-                    state["last_scan"][strategy]=clock.date().isoformat()
                     continue
                 if report.get("status") not in (
                     ("SCANNED",) if strategy=="swing" else ("SCANNED","RISK_OFF")):
                     details.append({"strategy":strategy,"status":"SCREEN_NOT_ELIGIBLE",
-                                    "reason":report.get("status")})
-                    # Mark unsuccessful screen as scanned to prevent thrashing:
-                    # next session/weekly review will retry. Manual screen remains available.
-                    state["last_scan"][strategy]=clock.date().isoformat()
+                                    "screen_status":report.get("status"),
+                                    "reason":report.get("reason") or report.get("status"),
+                                    "error_category":report.get("benchmark_error_category")})
+                    # An unavailable benchmark or incomplete history may recover
+                    # later in this same completed session.
                     continue
                 from .entry_control import control_path, read_control
                 halted=read_control(control_path(root / "trader/state/paper-lifecycle.json"))
@@ -205,6 +205,7 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                                 "error_category":type(exc).__name__})
         status="OVERNIGHT_CYCLE_OK"
         if any(d["status"] in ("SETTLEMENT_BLOCKED","MONITOR_DATA_BLOCKED","EOD_ERROR",
+                               "SCREEN_STALE_EOD","SCREEN_NOT_ELIGIBLE",
                                "ACCOUNT_NOT_INITIALIZED","MONITOR_DISABLED_OPEN_POSITION",
                                "ENTRY_BLOCKED_MONITOR_DISABLED") for d in details):
             status="OVERNIGHT_ATTENTION_REQUIRED"

@@ -16,6 +16,35 @@ ROW = {"timestamp": CANDLE[0], "open": 100, "high": 101, "low": 99,
 
 
 class IntradaySourcesTests(unittest.TestCase):
+    def test_fyers_strategy_history_uses_nonoverlapping_366_day_windows(self):
+        from urllib.parse import parse_qs, urlsplit
+        from datetime import timedelta
+        requests = []
+        class Response:
+            def __init__(self, request):
+                self.request = request
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self, _):
+                params = parse_qs(urlsplit(self.request.full_url).query)
+                start = date.fromisoformat(params['range_from'][0])
+                end = date.fromisoformat(params['range_to'][0])
+                requests.append((start, end))
+                epoch = int(datetime.combine(end, datetime.min.time(), IST).timestamp())
+                return json.dumps({'s': 'ok', 'candles': [[epoch, 100, 101, 99, 100, 1000]]}).encode()
+        start, end = date(2024, 10, 1), date(2026, 10, 28)
+        with patch('india_trader.intraday_sources.urllib.request.urlopen',
+                   side_effect=lambda request, timeout: Response(request)):
+            rows = fyers_daily_bars('RELIANCE.NS', 'APP-100', 'testtoken', end, start)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[0][0], start)
+        self.assertEqual(requests[-1][1], end)
+        self.assertEqual(len(rows), 3)
+        for index, (left, right) in enumerate(requests):
+            self.assertLessEqual((right - left).days, 365)
+            if index:
+                self.assertEqual(left, requests[index - 1][1] + timedelta(days=1))
+
     def test_upstox_schema_and_start_time(self):
         rows = parse_upstox_candles({'status': 'success', 'data': {'candles': [CANDLE]}})
         self.assertEqual(rows[0]['timestamp'], CANDLE[0])
