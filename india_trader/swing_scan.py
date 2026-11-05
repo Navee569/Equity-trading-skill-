@@ -141,6 +141,11 @@ def yahoo_daily_history(ticker: str, cutoff: date) -> list[dict]:
             continue
         values = [data[k][i] for k in ("o", "h", "l", "c", "v")]
         if any(value is None for value in values):
+            if day == cutoff:
+                # Yahoo can publish a partial row for the latest completed
+                # session. Keep only earlier complete history; the broker's
+                # verified EOD row must supply this session for entry use.
+                continue
             # Yahoo occasionally includes one old, entirely empty placeholder.
             # No price is inferred; a recent, partial, or second gap still blocks.
             if all(value is None for value in values) and (cutoff-day).days > 30 and empty_sessions == 0:
@@ -159,7 +164,7 @@ def _history_for(ticker: str, cutoff: date, manager,
     primary_error = None
     try:
         result = manager.fetch_daily(ticker, end_day=cutoff)
-        if not isinstance(result, dict) or result.get("provider") not in ("UPSTOX", "FYERS", "NSE") or (
+        if not isinstance(result, dict) or result.get("provider") not in ("UPSTOX", "FYERS", "NSE", "YAHOO") or (
                 result.get("entry_ready") is not False or result.get("orders_possible") is not False):
             raise SwingDataError("UNTRUSTED_PRIMARY_DAILY_RESULT")
         recent = _validated_rows(result["bars"], cutoff)
@@ -169,7 +174,10 @@ def _history_for(ticker: str, cutoff: date, manager,
         # No provider exception text is persisted or disclosed.
         primary_error = type(exc).__name__
     try:
-        historical = _validated_rows(fetch_history(ticker, cutoff), cutoff)
+        fetched_history = fetch_history(ticker, cutoff)
+        history_provider = fetched_history.get("provider", "YAHOO") if isinstance(fetched_history, dict) else "YAHOO"
+        historical = _validated_rows(
+            fetched_history["bars"] if isinstance(fetched_history, dict) else fetched_history, cutoff)
     except Exception as exc:
         # Existing market_scanner.ScanError is not a DataError subclass.
         # Provider/parser exceptions must never escape the research boundary.
@@ -190,7 +198,7 @@ def _history_for(ticker: str, cutoff: date, manager,
         raise SwingDataError("INSUFFICIENT_260_SESSION_HISTORY")
     if stitched.index.has_duplicates or len(stitched) > MAX_BARS:
         raise SwingDataError("INVALID_STITCHED_HISTORY")
-    return stitched, {"recent_provider": provider, "history_provider": "YAHOO",
+    return stitched, {"recent_provider": provider, "history_provider": history_provider,
                       "recent_bars": 0 if recent is None else len(recent),
                       "verified_overlap": 0 if recent is None else len(common),
                       "primary_error_category": primary_error,
@@ -242,7 +250,7 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     if type(max_signals) is not int or not 1 <= max_signals <= 30:
         raise SwingDataError("INVALID_MAX_SIGNALS")
     feed = manager if manager is not None else MarketDataManager(now=clock)
-    fetch = history_fetcher if history_fetcher is not None else yahoo_daily_history
+    fetch = history_fetcher if history_fetcher is not None else getattr(feed, "fetch_daily_history", yahoo_daily_history)
     result = {"mode": "PAPER_RESEARCH_ONLY", "strategy": "MOMENTUM_SWING_INDIA",
               "upstream_revision": "7e3443bc00fb8f0639406dcfcf4e4e39a08968bb",
               "status": "BLOCKED", "orders_possible": False, "entry_ready": False,
@@ -254,7 +262,9 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
               "historically_point_in_time_verified": False,
               "backtest_ready": False, "research_archive": None}
     try:
-        index = _validated_rows(fetch(BENCHMARK, cutoff), cutoff)
+        benchmark_history = fetch(BENCHMARK, cutoff)
+        index = _validated_rows(benchmark_history["bars"] if isinstance(benchmark_history, dict)
+                                else benchmark_history, cutoff)
         if len(index) < INDEX_MIN:
             raise SwingDataError("INSUFFICIENT_NIFTY_REGIME_HISTORY")
         benchmark_day = index.index[-1].date()
@@ -262,6 +272,8 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
         if not isinstance(regime, dict) or regime.get("state") not in ("RISK-ON", "CAUTION", "RISK-OFF"):
             raise SwingDataError("INVALID_NIFTY_REGIME")
         result["as_of"] = benchmark_day.isoformat()
+        result["benchmark_provider"] = (benchmark_history.get("provider", "YAHOO")
+                                         if isinstance(benchmark_history, dict) else "YAHOO")
         result["regime"] = regime
         if archive is not None:
             result["research_archive"] = archive.capture_screen_context(

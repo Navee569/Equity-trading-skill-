@@ -87,6 +87,20 @@ class Step5DailySwingTests(unittest.TestCase):
             with self.assertRaises(swing_scan.SwingDataError):
                 swing_scan.yahoo_daily_history("^NSEI", LATEST)
 
+    def test_latest_incomplete_yahoo_row_is_excluded_from_broker_stitch(self):
+        days = [date(2026, 10, 30), date(2026, 11, 2), LATEST]
+        payload = {"t": [datetime.combine(day, time(15, 30), IST).timestamp() for day in days],
+                   "o": [100, 101, 102], "h": [102, 103, 104],
+                   "l": [99, 100, 101], "c": [101, 102, None],
+                   "v": [1000, 1100, 1200]}
+        with patch.object(market_scanner, "parse_chart", return_value=payload), \
+             patch("india_trader.market_scanner.yahoo_get", return_value={}):
+            rows = swing_scan.yahoo_daily_history("TEST.NS", LATEST)
+            self.assertEqual([row["date"] for row in rows], [days[0].isoformat(), days[1].isoformat()])
+            payload["c"][1] = None
+            with self.assertRaises(swing_scan.SwingDataError):
+                swing_scan.yahoo_daily_history("TEST.NS", LATEST)
+
     def test_01_cutoff_prevents_same_day_provisional_signals(self):
         early = datetime(2026, 11, 3, 15, 59, tzinfo=IST)
         self.assertEqual(swing_scan._cutoff(early), date(2026,11,2))

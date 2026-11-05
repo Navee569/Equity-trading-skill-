@@ -507,6 +507,92 @@ class MarketDataManager:
             self._nse_daily_index[end_day] = index
         return sorted(self._nse_daily_index[end_day].get(ticker, []), key=lambda row: row["date"])
 
+    def fetch_daily_history(self, ticker, end_day):
+        """Get strategy-length daily history in broker, NSE, Yahoo order."""
+        from . import intraday_sources as source, swing_scan
+        from .market_scanner import ScanError
+        end = date.fromisoformat(end_day) if isinstance(end_day, str) else end_day
+        if not isinstance(end, date) or isinstance(end, datetime) or end > _clock(self.now).date():
+            raise DataError("historical daily date is invalid")
+        if ticker != "^NSEI":
+            _valid_ticker(ticker)
+        start = end - timedelta(days=760)
+        minimum = 200 if ticker == "^NSEI" else 260
+        attempts = []
+
+        def sufficient(rows):
+            frame = swing_scan._validated_rows(rows, end)
+            if len(frame) < minimum or frame.index[-1].date() != end:
+                raise DataError("completed strategy history is insufficient or stale")
+            return rows
+
+        for provider in ("UPSTOX", "FYERS"):
+            try:
+                if provider == "UPSTOX":
+                    token = get_credential("UPSTOX_ANALYTICS_TOKEN")
+                    if not token:
+                        attempts.append({"source": provider, "status": "NOT_CONFIGURED"})
+                        continue
+                    rows = (source.upstox_index_daily_bars(token, end, start)
+                            if ticker == "^NSEI" else
+                            source.upstox_daily_bars(ticker, source.upstox_instrument(ticker),
+                                                     token, end, start))
+                else:
+                    app_id = get_credential("FYERS_APP_ID")
+                    token = get_credential("FYERS_ACCESS_TOKEN")
+                    if not app_id or not token or ticker.endswith(".BO"):
+                        attempts.append({"source": provider, "status": "NOT_CONFIGURED_OR_INELIGIBLE"})
+                        continue
+                    rows = source.fyers_daily_bars(ticker, app_id, token, end, start)
+                sufficient(rows)
+                return {"bars": rows, "provider": provider, "attempts": attempts,
+                        "orders_possible": False}
+            except (OSError, ValueError, TypeError, KeyError, DataError,
+                    urllib.error.HTTPError, urllib.error.URLError) as exc:
+                attempts.append({"source": provider, "status": "FAILED", "reason": _category(exc)})
+
+        nse_rows = []
+        if ticker == "^NSEI":
+            attempts.append({"source": "NSE", "status": "INDEX_NOT_IN_EQUITY_BHAVCOPY"})
+        elif ticker.endswith(".NS"):
+            try:
+                nse_rows = self._nse_daily(ticker, end)
+                if not nse_rows or nse_rows[-1]["date"] != end.isoformat():
+                    raise DataError("NSE final daily report is unavailable")
+                swing_scan._validated_rows(nse_rows, end)
+                if len(nse_rows) >= minimum:
+                    return {"bars": nse_rows, "provider": "NSE", "attempts": attempts,
+                            "orders_possible": False}
+                attempts.append({"source": "NSE", "status": "NEEDS_OLDER_HISTORY"})
+            except (OSError, ValueError, TypeError, KeyError, DataError,
+                    urllib.error.HTTPError, urllib.error.URLError) as exc:
+                nse_rows = []
+                attempts.append({"source": "NSE", "status": "FAILED", "reason": _category(exc)})
+        else:
+            attempts.append({"source": "NSE", "status": "NOT_SUPPORTED_FOR_BSE"})
+
+        try:
+            yahoo_rows = swing_scan.yahoo_daily_history(ticker, end)
+            if nse_rows:
+                overlap = {row["date"]: row for row in yahoo_rows}
+                common = [row for row in nse_rows if row["date"] in overlap]
+                if len(common) >= 3 and all(
+                    abs(row["close"] / overlap[row["date"]]["close"] - 1) <= .02
+                    for row in common[-20:]):
+                    first = nse_rows[0]["date"]
+                    combined = [row for row in yahoo_rows if row["date"] < first] + nse_rows
+                    sufficient(combined)
+                    return {"bars": combined, "provider": "NSE+YAHOO",
+                            "attempts": attempts, "orders_possible": False}
+                attempts.append({"source": "NSE+YAHOO", "status": "OVERLAP_UNVERIFIED"})
+            sufficient(yahoo_rows)
+            return {"bars": yahoo_rows, "provider": "YAHOO", "attempts": attempts,
+                    "orders_possible": False}
+        except (OSError, ValueError, TypeError, KeyError, DataError, ScanError,
+                urllib.error.HTTPError, urllib.error.URLError) as exc:
+            attempts.append({"source": "YAHOO", "status": "FAILED", "reason": _category(exc)})
+        raise FeedUnavailable(attempts)
+
     def fetch_daily(self, ticker, end_day=None):
         """Completed daily data in priority order; Yahoo batch is scanner-managed."""
         _valid_ticker(ticker)

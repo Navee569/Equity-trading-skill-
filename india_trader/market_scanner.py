@@ -25,7 +25,6 @@ from . import calendar_source
 
 UA = "Mozilla/5.0 (compatible; IndiaDayTraderPaper/0.2)"
 YAHOO_HOSTS = ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com")
-SPARK_MAX = 20
 PAUSE = 0.3
 BACKOFF = 5.0
 SLEEP = time.sleep
@@ -740,45 +739,27 @@ def fetch_spark(symbols, rng, interval, pause, a=None, day=None, manager=None):
                 data[sym] = series
             except (FeedUnavailable, OSError, ValueError, TypeError, KeyError, ScanError):
                 unresolved.append(sym)
-    batches = [unresolved[i:i + SPARK_MAX] for i in range(0, len(unresolved), SPARK_MAX)]
     retried = 0
     retry_cap = getattr(a, "max_source_fallback", 0) if a is not None else 0
-    for k, batch in enumerate(batches):
+    for k, sym in enumerate(unresolved):
         if k and pause:
             SLEEP(pause)
-        wanted = {to_yahoo(s): s for s in batch}
-        spark_errors = {}
+        if retry_cap and retried >= retry_cap:
+            failed[sym] = "Yahoo chart retry limit reached"
+            continue
+        retried += 1
         try:
-            got = parse_spark(yahoo_get(spark_path(batch, rng, interval)), wanted, spark_errors)
-        except (ScanError, ValueError, OSError):
-            got = {}
-        for sym in batch:
-            if sym in got:
-                series = got[sym]
-                series.setdefault("meta", {})["data_provider"] = "Yahoo Finance unofficial"
-                series["meta"]["entry_ready"] = False
-                data[sym] = series
-                if manager is not None:
-                    manager._selected(sym, "YAHOO", manager.now or datetime.datetime.now(IST),
-                                      capability="daily" if interval == "1d" else "candles")
-                continue
-            # A failed batch must not bypass the final per-symbol Yahoo attempt.
-            if retry_cap and retried >= retry_cap:
-                failed[sym] = spark_errors.get(sym, "Yahoo chart retry limit reached after batch gap")
-                continue
-            retried += 1
-            try:
-                series = parse_chart(yahoo_get(chart_path(sym, rng, interval)), sym)
-                series["meta"]["data_provider"] = "Yahoo Finance unofficial"
-                series["meta"]["entry_ready"] = False
-                data[sym] = series
-                if manager is not None:
-                    manager._selected(sym, "YAHOO", manager.now or datetime.datetime.now(IST),
-                                      capability="daily" if interval == "1d" else "candles")
-            except (ScanError, ValueError, OSError) as exc:
-                failed[sym] = spark_errors.get(sym, "no validated chart from any configured provider: " + type(exc).__name__)
-        if a is not None and len(batches) > 25 and (k + 1) % 50 == 0:
-            progress(a, "  Yahoo fallback batch %d of %d" % (k + 1, len(batches)))
+            series = parse_chart(yahoo_get(chart_path(sym, rng, interval)), sym)
+            series["meta"]["data_provider"] = "Yahoo Finance unofficial"
+            series["meta"]["entry_ready"] = False
+            data[sym] = series
+            if manager is not None:
+                manager._selected(sym, "YAHOO", manager.now or datetime.datetime.now(IST),
+                                  capability="daily" if interval == "1d" else "candles")
+        except (ScanError, ValueError, OSError) as exc:
+            failed[sym] = "no validated chart from any configured provider: " + type(exc).__name__
+        if a is not None and len(unresolved) > 500 and (k + 1) % 50 == 0:
+            progress(a, "  Yahoo fallback stock %d of %d" % (k + 1, len(unresolved)))
     return data, failed
 
 
@@ -1127,7 +1108,7 @@ def main(argv=None):
     p.add_argument("--max-confirm", type=int, default=MAX_CONFIRM,
                    help="v8 charts to fetch in stage 2, most traded first (%d; 0 = all)" % MAX_CONFIRM)
     p.add_argument("--max-source-fallback", type=int, default=0,
-                   help="limit per-symbol Yahoo chart retries after batch gaps (0 = all missing charts)")
+                   help="limit one-by-one Yahoo fallback requests (0 = all missing charts)")
     p.add_argument("--at", help="cut the clock at this India time, HH:MM")
     p.add_argument("--until", help="no new entries after HH:MM (default: config no_entries_after, 15:10)")
     p.add_argument("--config", default="trader/config.json")

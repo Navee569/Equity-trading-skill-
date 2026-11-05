@@ -162,7 +162,7 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
         raise PositionalDataError("INVALID_CAPITAL")
     state = _paper_snapshot(paper_snapshot, tickers, amount)
     manager = manager if manager is not None else MarketDataManager(now=now_ist)
-    fetch = history_fetcher if history_fetcher is not None else swing_scan.yahoo_daily_history
+    fetch = history_fetcher if history_fetcher is not None else getattr(manager, "fetch_daily_history", swing_scan.yahoo_daily_history)
     report = {
         "status": "BLOCKED", "mode": "PAPER_RESEARCH_ONLY",
         "strategy": STRATEGY, "upstream_revision": UPSTREAM_COMMIT,
@@ -178,11 +178,15 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
         "backtest_ready": False, "research_archive": None,
     }
     try:
-        index = swing_scan._validated_rows(fetch("^NSEI", cutoff), cutoff)
+        benchmark_history = fetch("^NSEI", cutoff)
+        index = swing_scan._validated_rows(benchmark_history["bars"] if isinstance(benchmark_history, dict)
+                                           else benchmark_history, cutoff)
         if len(index) < max(200, clenow.Config("","",[]).regime_ma):
             raise PositionalDataError("BENCHMARK_TOO_SHORT")
         latest = index.index[-1].date()
         report["as_of"] = latest.isoformat()
+        report["benchmark_provider"] = (benchmark_history.get("provider", "YAHOO")
+                                        if isinstance(benchmark_history, dict) else "YAHOO")
         if archive is not None:
             report["research_archive"] = archive.capture_screen_context(
                 tickers, index, latest, observed_at=now_ist,

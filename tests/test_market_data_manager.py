@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import urllib.error
+import pandas as pd
 from types import SimpleNamespace
 
 from india_trader.core import DataError, IST
@@ -44,6 +45,35 @@ def env(**values):
 
 
 class MarketDataManagerTests(unittest.TestCase):
+    def test_strategy_history_prefers_upstox_then_fyers(self):
+        rows = [{"date": day.date().isoformat(), "open": 100, "high": 101,
+                 "low": 99, "close": 100.5, "volume": 100000}
+                for day in pd.bdate_range(end=NOW.date(), periods=300)]
+        with env(UPSTOX_ANALYTICS_TOKEN="read-only-test-token",
+                 FYERS_APP_ID="APP-100", FYERS_ACCESS_TOKEN="fyers-test-token"), \
+                patch("india_trader.intraday_sources.upstox_instrument", return_value="INE123456789"), \
+                patch("india_trader.intraday_sources.upstox_daily_bars", return_value=rows) as upstox, \
+                patch("india_trader.intraday_sources.fyers_daily_bars", return_value=rows) as fyers:
+            manager = MarketDataManager(None, NOW)
+            self.assertEqual(manager.fetch_daily_history(TICKER, NOW.date())["provider"], "UPSTOX")
+            upstox.side_effect = DataError("unavailable")
+            result = manager.fetch_daily_history(TICKER, NOW.date())
+            self.assertEqual(result["provider"], "FYERS")
+            self.assertEqual(result["attempts"][0]["source"], "UPSTOX")
+            self.assertEqual(fyers.call_count, 1)
+
+    def test_strategy_history_uses_nse_recent_then_yahoo_backfill(self):
+        rows = [{"date": day.date().isoformat(), "open": 100, "high": 101,
+                 "low": 99, "close": 100.5, "volume": 100000}
+                for day in pd.bdate_range(end=NOW.date(), periods=300)]
+        with env(), patch.object(MarketDataManager, "_nse_daily", return_value=rows[-35:]), \
+                patch("india_trader.swing_scan.yahoo_daily_history", return_value=rows):
+            result = MarketDataManager(None, NOW).fetch_daily_history(TICKER, NOW.date())
+        self.assertEqual(result["provider"], "NSE+YAHOO")
+        self.assertEqual([x["source"] for x in result["attempts"][:3]],
+                         ["UPSTOX", "FYERS", "NSE"])
+        self.assertEqual(len(result["bars"]), 300)
+
     def test_expired_upstox_is_skipped_and_fyers_can_take_over(self):
         with env(UPSTOX_ANALYTICS_TOKEN="expired-upstox-token",
                  UPSTOX_ANALYTICS_EXPIRES_AT=(NOW - timedelta(seconds=1)).isoformat(),
@@ -298,18 +328,18 @@ class MarketDataManagerTests(unittest.TestCase):
         self.assertEqual(result["prev_close"], 99.5)
         self.assertFalse(result["entry_ready"])
 
-    def test_scanner_retries_individual_chart_when_yahoo_batch_fails(self):
+    def test_scanner_fetches_individual_yahoo_chart(self):
         series = scanner.parse_chart({"chart": {"result": [{
             "meta": {"symbol": TICKER, "currency": "INR"},
             "timestamp": [int(datetime.fromisoformat(c["timestamp"]).timestamp()) for c in candles()],
             "indicators": {"quote": [{k: [row[k] for row in candles()]
                                       for k in ("open", "high", "low", "close", "volume")}]}}]}}
             , TICKER)
-        with env(), patch.object(scanner, "yahoo_get", side_effect=[ValueError("batch failed"),
+        with env(), patch.object(scanner, "yahoo_get", return_value=
                json.dumps({"chart": {"result": [{"meta": series["meta"],
                "timestamp": series["t"], "indicators": {"quote": [{
                    "open": series["o"], "high": series["h"], "low": series["l"],
-                   "close": series["c"], "volume": series["v"]}]}}]}}).encode()]):
+                   "close": series["c"], "volume": series["v"]}]}}]}}).encode()):
             data, failed = scanner.fetch_spark([TICKER], "1d", "5m", 0)
         self.assertIn(TICKER, data)
         self.assertEqual(failed, {})

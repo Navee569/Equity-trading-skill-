@@ -6,7 +6,7 @@ produce a paper batch, and this worker never connects to a trading endpoint.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 import hashlib
 import json
 import os
@@ -62,16 +62,17 @@ class CachedManager:
     def fetch_daily(self, ticker, end_day=None):
         path = self.folder / (ticker.replace('.', '_') + '.json')
         row = json.loads(path.read_text(encoding='utf-8'))
-        if row['ticker'] != ticker or row['date'] != end_day.isoformat():
+        if row['ticker'] != ticker or row['date'] < end_day.isoformat():
             raise ValueError('STALE_UNIVERSE_CACHE')
         primary = row.get('primary')
         if not isinstance(primary, dict):
             raise ValueError('PRIMARY_DAILY_UNAVAILABLE')
-        return primary
+        return {**primary, 'bars': [bar for bar in primary['bars']
+                                    if bar['date'] <= end_day.isoformat()]}
 
 
 def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None,
-         ai_adapter=None):
+         ai_adapter=None, research_only=False, swing_only=False, as_of=None):
     root = Path(root)
     now = datetime.now(IST) if now is None else now.astimezone(IST)
     cfg = settings_load(root)
@@ -79,7 +80,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         return {'status': 'DISABLED', 'paper_only': True, 'orders_possible': False}
     if now.time() < time(0, 0):
         raise ValueError('INVALID_CLOCK')
-    day = _source_day(now)
+    day = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or _source_day(now)
+    if not isinstance(day, date) or isinstance(day, datetime) or day > _source_day(now) or not trading_day(day)[0]:
+        raise ValueError('INVALID_COMPLETED_SESSION')
     members = _members(root)
     if max_symbols is not None and (type(max_symbols) is not int or max_symbols < 1):
         raise ValueError('INVALID_BATCH_LIMIT')
@@ -89,7 +92,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
     if manager is None:
         _refresh_credentials(root, now)
     source = manager if manager is not None else MarketDataManager(now=now)
-    fetch = history_fetcher or swing_scan.yahoo_daily_history
+    fetch = history_fetcher or getattr(source, 'fetch_daily_history', swing_scan.yahoo_daily_history)
     with _state_lock(root / STATE / 'worker.json'):
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
@@ -111,11 +114,19 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             last_error = None
             for attempt in range(1, 5):
                 try:
-                    primary = source.fetch_daily(ticker, end_day=day)
-                    if primary.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or primary.get('orders_possible') is not False or primary.get('entry_ready') is not False:
-                        raise ValueError('UNTRUSTED_PRIMARY_DAILY')
                     history = fetch(ticker, day)
-                    swing_scan._validated_rows(history, day)
+                    swing_scan._validated_rows(history['bars'] if isinstance(history, dict)
+                                               else history, day)
+                    try:
+                        primary = source.fetch_daily(ticker, end_day=day)
+                        if primary.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or primary.get('orders_possible') is not False or primary.get('entry_ready') is not False:
+                            raise ValueError('UNTRUSTED_PRIMARY_DAILY')
+                    except Exception:
+                        # The last Yahoo fallback can support research, while
+                        # settlement still requires broker or NSE verification.
+                        rows = history['bars'] if isinstance(history, dict) else history
+                        primary = {'provider': 'YAHOO', 'bars': rows[-35:],
+                                   'orders_possible': False, 'entry_ready': False}
                     _save(folder / (ticker.replace('.', '_') + '.json'),
                           {'ticker': ticker, 'date': day.isoformat(), 'primary': primary,
                            'history': history})
@@ -143,15 +154,19 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             if ticker == '^NSEI':
                 return fetch(ticker, cutoff)
             row = json.loads((folder / (ticker.replace('.', '_') + '.json')).read_text(encoding='utf-8'))
-            if row['date'] != cutoff.isoformat():
+            if row['date'] < cutoff.isoformat():
                 raise ValueError('CACHE_DATE_MISMATCH')
-            return row['history']
+            history = row['history']
+            if isinstance(history, dict):
+                return {**history, 'bars': [bar for bar in history['bars']
+                                             if bar['date'] <= cutoff.isoformat()]}
+            return [bar for bar in history if bar['date'] <= cutoff.isoformat()]
         cached = CachedManager(folder)
         staged = {}
         from .entry_control import control_path, read_control
         from .overnight_ai import veto_buys, _active_buy
         halted = read_control(control_path(root / 'trader/state/paper-lifecycle.json'))['halted']
-        for strategy in ('swing', 'positional'):
+        for strategy in (('swing',) if swing_only else ('swing', 'positional')):
             if not cfg['automation_enabled'] or not cfg[strategy]['enabled'] or not _path(root, strategy).is_file():
                 continue
             if strategy == 'positional' and day.weekday() != cfg['positional']['review_weekday']:
@@ -190,6 +205,12 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                                          if not _active_buy(row, strategy)]
                         staged[strategy] = 'AI_UNAVAILABLE_NO_NEW_BUYS'
             _save(root / 'trader/state/overnight/research' / (strategy + '.json'), report)
+            if report.get('as_of') != day.isoformat():
+                staged[strategy] = 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'
+                continue
+            if research_only:
+                staged[strategy] = 'RESEARCH_ONLY_NO_PAPER_ORDERS'
+                continue
             if report['status'] in (('SCANNED',) if strategy == 'swing' else ('SCANNED', 'RISK_OFF')):
                 try:
                     staged[strategy] = stage(root, strategy, report, now=now)['status']
@@ -212,17 +233,26 @@ def main(argv=None):
     parser.add_argument('command', choices=('once', 'run'))
     parser.add_argument('--root', default='.')
     parser.add_argument('--batch-size', type=int, default=50)
+    parser.add_argument('--research-only', action='store_true',
+                        help='save reports without staging paper orders')
+    parser.add_argument('--swing-only', action='store_true',
+                        help='screen swing only after the shared history pass')
+    parser.add_argument('--as-of', help='completed NSE session to resume (YYYY-MM-DD)')
     args = parser.parse_args(argv)
     if args.command == 'once':
-        print(json.dumps(once(args.root, max_symbols=args.batch_size)))
+        print(json.dumps(once(args.root, max_symbols=args.batch_size,
+                              research_only=args.research_only,
+                              swing_only=args.swing_only, as_of=args.as_of)))
         return 0
     last_day = None
     while True:
         now = datetime.now(IST)
-        if time(0, 0) <= now.time() < time(8, 45):
-            day = _source_day(now)
+        if time(0, 0) <= now.time() < time(8, 45) or args.research_only and args.as_of:
+            day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
             if last_day != day:
-                result = once(args.root, now=now, max_symbols=args.batch_size)
+                result = once(args.root, now=now, max_symbols=args.batch_size,
+                              research_only=args.research_only,
+                              swing_only=args.swing_only, as_of=args.as_of)
                 print(json.dumps(result), flush=True)
                 if result['status'] != 'SCANNING':
                     last_day = day

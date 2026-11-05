@@ -53,19 +53,16 @@ class MarketScannerTests(unittest.TestCase):
         self.assertNotIn("TCS.NS", result)
         self.assertIn("INR", errors["TCS.NS"])
 
-    def test_spark_batch_keeps_good_symbol_when_bad_one_needs_chart_retry(self):
-        def item(sym, currency):
-            return {"symbol": sym, "response": [{"meta": {"symbol": sym, "currency": currency},
-                    "timestamp": [1793169000], "indicators": {"quote": [{"close": [100.0]}]}}]}
-        payload = json.dumps({"spark": {"result": [item("RELIANCE.NS", "INR"),
-                                                  item("TCS.NS", "USD")]}})
-        args = SimpleNamespace(max_source_fallback=1, json=True, quiet=True)
+    def test_yahoo_fallback_fetches_symbols_one_by_one(self):
+        args = SimpleNamespace(max_source_fallback=0, json=True, quiet=True)
         with patch("india_trader.provider_credentials.get_credential", return_value=""), \
-                patch.object(m, "yahoo_get", side_effect=[payload, m.ScanError("bad chart")]):
+                patch.object(m, "yahoo_get", side_effect=m.ScanError("bad chart")) as yahoo:
             data, failed = m.fetch_spark(["RELIANCE.NS", "TCS.NS"], "1d", "5m", 0, args)
-        self.assertIn("RELIANCE.NS", data)
-        self.assertNotIn("TCS.NS", data)
-        self.assertIn("INR", failed["TCS.NS"])
+        self.assertEqual(data, {})
+        self.assertEqual(set(failed), {"RELIANCE.NS", "TCS.NS"})
+        self.assertEqual(yahoo.call_count, 2)
+        self.assertIn("/chart/RELIANCE.NS", yahoo.call_args_list[0].args[0])
+        self.assertIn("/chart/TCS.NS", yahoo.call_args_list[1].args[0])
 
     def test_bse_stage_one_prefers_upstox_before_yahoo(self):
         ticker = "500325.BO"

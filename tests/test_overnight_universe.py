@@ -65,6 +65,26 @@ class Provider:
 
 
 class UniversePassTests(unittest.TestCase):
+    def test_research_only_swing_pass_writes_report_without_paper_batch(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TEST.NS\n')
+            settings = {**DEFAULT, 'universe_enabled': True,
+                        'automation_enabled': True,
+                        'swing': {**DEFAULT['swing'], 'enabled': True}}
+            (root / 'trader/settings/overnight_automation.json').write_text(json.dumps(settings))
+            at = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=at)
+            result = once(root, now=at, manager=FakeManager(),
+                          history_fetcher=fetch_source(), research_only=True,
+                          swing_only=True)
+            self.assertEqual(result['status'], 'COMPLETE')
+            self.assertEqual(result['staging']['swing'], 'RESEARCH_ONLY_NO_PAPER_ORDERS')
+            self.assertTrue((root / 'trader/state/overnight/research/swing.json').is_file())
+            self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())['overnight_batches'], [])
+            self.assertFalse((root / 'trader/state/overnight/research/positional.json').exists())
+
     def test_worker_refreshes_dashboard_data_token_between_passes(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder, \
                 patch('india_trader.overnight_universe._BASE_CREDENTIAL_ENV', {}), \
@@ -191,13 +211,17 @@ class UniversePassTests(unittest.TestCase):
             provider.fetch_daily = flaky
             row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
                     'low': 99, 'close': 100, 'volume': 1000}]
+            def unavailable_history(ticker, cutoff):
+                if ticker == 'RELIANCE.NS':
+                    raise OSError('all history sources unavailable')
+                return row
             with patch('india_trader.overnight_universe.clock_time.sleep'):
                 result = once(root, now=datetime(2026, 11, 4, 0, 5, tzinfo=IST),
-                              manager=provider, history_fetcher=lambda *_: row)
+                              manager=provider, history_fetcher=unavailable_history)
             self.assertEqual(result['status'], 'COMPLETE')
             self.assertEqual(result['completed'], 1)
             self.assertEqual(result['excluded'], 1)
-            self.assertEqual(provider.calls, ['RELIANCE.NS'] * 4 + ['TCS.NS'])
+            self.assertEqual(provider.calls, ['TCS.NS'])
 
     def test_one_by_one_resume_without_partial_stage(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:

@@ -448,9 +448,33 @@ def upstox_daily_bars(ticker, isin, token, end_day=None, start_day=None):
     return rows
 
 
-def fyers_daily_bars(ticker, app_id, token, end_day=None):
+def upstox_index_daily_bars(token, end_day, start_day):
+    """Read Nifty 50 daily candles using its documented NSE_INDEX key."""
+    if not token or not isinstance(end_day, date) or not isinstance(start_day, date):
+        raise DataError("Upstox index history needs dates and a read-only token")
+    key = urllib.parse.quote("NSE_INDEX|Nifty 50", safe="")
+    url = f"{UPSTOX}/{key}/days/1/{end_day.isoformat()}/{start_day.isoformat()}"
+    req = urllib.request.Request(url, headers={**UPSTOX_HEADERS,
+                                               "Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        raw = response.read(MAX_RESPONSE + 1)
+    if len(raw) > MAX_RESPONSE:
+        raise DataError("Upstox index response exceeds size limit")
+    try:
+        doc = json.loads(raw)
+        if doc.get("status") != "success":
+            raise ValueError("index history failed")
+        rows = _daily_rows(doc["data"]["candles"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise DataError("unusable Upstox index history") from exc
+    if any(not start_day <= date.fromisoformat(row["date"]) <= end_day for row in rows):
+        raise DataError("Upstox index returned an out-of-range candle")
+    return rows
+
+
+def fyers_daily_bars(ticker, app_id, token, end_day=None, start_day=None):
     """Read FYERS completed daily NSE cash candles, without order APIs."""
-    if not ticker.endswith(".NS") or symbol(ticker, "NSE") != ticker:
+    if ticker != "^NSEI" and (not ticker.endswith(".NS") or symbol(ticker, "NSE") != ticker):
         raise DataError("FYERS daily candles support NSE EQ only")
     if not re.fullmatch(r"[A-Za-z0-9-]{4,30}", app_id or "") or \
             not token or any(c.isspace() for c in token):
@@ -462,8 +486,10 @@ def fyers_daily_bars(ticker, app_id, token, end_day=None):
         raise DataError("daily date cannot be in the future")
     if end == datetime.now(IST).date() and datetime.now(IST).time() < time(15, 30):
         end -= timedelta(days=1)
-    start = end - timedelta(days=105)
-    params = {"symbol": "NSE:" + ticker[:-3] + "-EQ", "resolution": "D",
+    start = start_day if start_day is not None else end - timedelta(days=105)
+    if not isinstance(start, date) or isinstance(start, datetime) or start > end or (end - start).days > 3652:
+        raise DataError("FYERS daily range is invalid")
+    params = {"symbol": "NSE:NIFTY50-INDEX" if ticker == "^NSEI" else "NSE:" + ticker[:-3] + "-EQ", "resolution": "D",
               "date_format": "1", "range_from": start.isoformat(),
               "range_to": end.isoformat(), "cont_flag": "0"}
     url = "https://api-t1.fyers.in/data/history?" + urllib.parse.urlencode(params)
