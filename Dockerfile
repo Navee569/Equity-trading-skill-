@@ -13,7 +13,9 @@ WORKDIR /app
 COPY requirements-web.txt /app/requirements-web.txt
 COPY requirements-market-data.txt /app/requirements-market-data.txt
 COPY requirements-postgres.txt /app/requirements-postgres.txt
-RUN pip install --no-cache-dir -r /app/requirements-web.txt -r /app/requirements-market-data.txt -r /app/requirements-postgres.txt
+COPY requirements-swing.txt /app/requirements-swing.txt
+COPY requirements-positional.txt /app/requirements-positional.txt
+RUN pip install --no-cache-dir -r /app/requirements-web.txt -r /app/requirements-market-data.txt -r /app/requirements-postgres.txt -r /app/requirements-swing.txt -r /app/requirements-positional.txt
 COPY . /app
 RUN mkdir -p /app/trader /data/codex && \
     chown -R trader:trader /app/trader /data/codex /home/trader && \

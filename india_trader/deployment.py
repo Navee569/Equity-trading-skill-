@@ -34,6 +34,9 @@ ROLES = {
 }
 SECRET_FILES = dict(COMPOSE_FILES)
 STALE_SECONDS = 420
+# Overnight jobs run about every 15 minutes and may take up to 20 minutes.
+# Allow the scheduling interval plus the worker timeout, with margin.
+OVERNIGHT_STALE_SECONDS = 2400
 
 
 class DeploymentError(ValueError):
@@ -362,7 +365,8 @@ def worker_health(root, role, now=None):
         raise DeploymentError("worker has not completed a cycle")
     clock = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
     age = (clock - datetime.fromisoformat(row["at"])).total_seconds()
-    if age < -30 or age > STALE_SECONDS or row["consecutive_failures"] > 0 or \
+    stale_after = OVERNIGHT_STALE_SECONDS if role == "overnight" else STALE_SECONDS
+    if age < -30 or age > stale_after or row["consecutive_failures"] > 0 or \
             role == "paper" and row["status"] == "EXIT_DATA_UNAVAILABLE":
         raise DeploymentError("worker is stale or failing")
     return row

@@ -151,11 +151,12 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
     image: day-trader-india-frontend:stage7
+    user: "101:101"
     restart: unless-stopped
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=32m
-      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m,uid=101,gid=101
     security_opt:
       - no-new-privileges:true
     cap_drop:

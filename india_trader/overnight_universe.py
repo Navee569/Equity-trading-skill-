@@ -24,6 +24,13 @@ from . import swing_scan, positional_scan
 from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
 
 STATE = Path('trader/state/overnight/universe')
+# A completed history collection is not a completed swing screen.
+# Retain legacy values to recover runs that were incorrectly marked COMPLETE.
+RETRYABLE_STAGING = frozenset({
+    'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS',
+    'SCREEN_BLOCKED',
+    'SCREEN_NO_ELIGIBLE_HISTORY',
+})
 _CREDENTIAL_NAMES = {name for fields in FIELDS.values() for name in fields} | set(EXPIRY_FIELDS.values())
 _BASE_CREDENTIAL_ENV = {name: os.environ[name] for name in _CREDENTIAL_NAMES if name in os.environ}
 
@@ -98,7 +105,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
             if manifest.get('date') != day.isoformat() or manifest.get('universe_sha256') != fingerprint:
                 raise ValueError('UNIVERSE_CHANGED_DURING_PASS')
-            if manifest.get('status') == 'COMPLETE':
+            if manifest.get('status') == 'COMPLETE' and not any(
+                    value in RETRYABLE_STAGING
+                    for value in manifest.get('staging', {}).values()):
                 return {'status': 'COMPLETE', 'date': day.isoformat(),
                         'total': len(members), 'completed': len(manifest['completed']),
                         'excluded': len(manifest['excluded']),
@@ -208,8 +217,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             if report.get('as_of') != day.isoformat():
                 staged[strategy] = 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'
                 continue
-            if research_only:
-                staged[strategy] = 'RESEARCH_ONLY_NO_PAPER_ORDERS'
+            if research_only or day != _source_day(now):
+                staged[strategy] = ('RESEARCH_ONLY_NO_PAPER_ORDERS' if research_only
+                                    else 'HISTORICAL_RESEARCH_ONLY_NO_PAPER_ORDERS')
                 continue
             if report['status'] in (('SCANNED',) if strategy == 'swing' else ('SCANNED', 'RISK_OFF')):
                 try:
@@ -219,8 +229,12 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             else:
                 staged[strategy] = 'SCREEN_' + report['status']
         manifest['staging'] = staged
-        manifest['status'] = 'COMPLETE' if all(
-            not value.startswith('BLOCKED_') for value in staged.values()) else 'STAGE_BLOCKED'
+        if any(value in RETRYABLE_STAGING for value in staged.values()):
+            manifest['status'] = 'SCREEN_BLOCKED'
+        elif any(value.startswith('BLOCKED_') for value in staged.values()):
+            manifest['status'] = 'STAGE_BLOCKED'
+        else:
+            manifest['status'] = 'COMPLETE'
         _save(manifest_path, manifest)
         return {'status': manifest['status'], 'date': day.isoformat(), 'total': len(members),
                 'completed': len(available), 'excluded': len(manifest['excluded']),
@@ -245,17 +259,26 @@ def main(argv=None):
                               swing_only=args.swing_only, as_of=args.as_of)))
         return 0
     last_day = None
+    last_blocked_retry = None
+    last_blocked_day = None
     while True:
         now = datetime.now(IST)
         if time(0, 30) <= now.time() < time(8, 45) or args.research_only and args.as_of:
             day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
-            if last_day != day:
+            # A failed benchmark gets another chance without rescanning saved stocks.
+            # Back off instead of hitting broker APIs every 30 seconds.
+            due = (last_blocked_day != day or last_blocked_retry is None or
+                   now - last_blocked_retry >= timedelta(minutes=15))
+            if last_day != day and due:
                 result = once(args.root, now=now, max_symbols=args.batch_size,
                               research_only=args.research_only,
                               swing_only=args.swing_only, as_of=args.as_of)
                 print(json.dumps(result), flush=True)
-                if result['status'] != 'SCANNING':
+                if result['status'] == 'SCREEN_BLOCKED':
+                    last_blocked_day, last_blocked_retry = day, now
+                elif result['status'] != 'SCANNING':
                     last_day = day
+                    last_blocked_day, last_blocked_retry = None, None
         clock_time.sleep(30)
 
 
