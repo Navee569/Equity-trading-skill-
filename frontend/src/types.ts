@@ -256,6 +256,21 @@ export interface NseNextSession {
   display_only: true;
   execution_calendar_unchanged: true;
   warning: string;
+  crosscheck?: {
+    enabled: boolean;
+    date_timings: {
+      state: string; health: 'FRESH' | 'STALE' | 'UNAVAILABLE';
+      checked_at?: string | null; source_url?: string | null;
+      revisions: { date: string; reason: string }[];
+    };
+    nse_circulars: {
+      state: 'CHECKED' | 'REVIEW_REQUIRED' | 'UNAVAILABLE';
+      health: 'FRESH' | 'STALE' | 'UNAVAILABLE';
+      checked_at?: string | null;
+      source_url?: string | null; review_scope: string;
+      notices: { title: string; url: string; published_at: string }[];
+    };
+  };
   session: null | {
     date: string;
     kind: 'NORMAL' | 'SPECIAL';

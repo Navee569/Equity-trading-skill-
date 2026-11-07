@@ -174,11 +174,66 @@ def _candidate(day, calendar, health):
     }
 
 
-def next_session(root, *, now=None, fetcher=None, refresh=False):
-    """Find the next/current cash trading window; fail visibly if unverified.
+def _combine_candidate(day, annual, timed, revisions):
+    """Use exact-date NSE evidence without treating RSS text as an order gate."""
+    key = day.isoformat()
+    if not timed or timed.get("health") not in ("FRESH", "STALE") or (
+            not isinstance(timed.get("evidence"), dict)):
+        return annual, "NOT_CHECKED"
+    evidence = timed["evidence"]
+    if evidence.get("state") == "CLOSED":
+        if annual and key in OFFICIAL_SPECIAL_SESSIONS:
+            annual["source_conflict"] = True
+            revisions.append({"date": key, "reason": "NSE_OPEN_IN_OFFICIAL_CIRCULAR_BUT_TIMINGS_CLOSED"})
+            return annual, "CONFLICT"
+        if annual:
+            revisions.append({"date": key, "reason": "HOLIDAY_UPDATE_NSE_CLOSED"})
+        return None, "CLOSED_BY_DATE_API"
+    if evidence.get("state") != "OPEN":
+        return annual, "NOT_CHECKED"
+    start, end = evidence["start"], evidence["end"]
+    if annual:
+        if annual["start"] == start and annual["end"] == end:
+            return annual, "MATCH"
+        annual["source_conflict"] = True
+        revisions.append({"date": key, "reason": "NSE_DAILY_TIMING_DISAGREES_WITH_ANNUAL_OR_CIRCULAR"})
+        if key in OFFICIAL_SPECIAL_SESSIONS:
+            # A parsed official NSE circular is not silently overruled.
+            return annual, "CONFLICT"
+        annual["start"], annual["end"] = start, end
+        annual["kind"] = ("SPECIAL" if day.weekday() >= 5 or
+                          (start, end) != ("09:15", "15:30")
+                          else "NORMAL")
+        annual["description"] = "Date-specific NSE cash timing (provider disagreement)"
+        annual["source"] = "Upstox date-specific market timings"
+        annual["source_url"] = evidence["source_url"]
+        annual["notice"] = "Annual market-calendar timing differs; review the exchange circular."
+        annual["confidence"] = "RECENT_PROVIDER_CALENDAR"
+        return annual, "CONFLICT"
+    special = day.weekday() >= 5 or (start, end) != ("09:15", "15:30")
+    return {
+        "date": key,
+        "kind": "SPECIAL" if special else "NORMAL",
+        "description": "Date-specific NSE cash timing",
+        "start": start, "end": end,
+        "source": "Upstox date-specific market timings",
+        "source_url": evidence["source_url"],
+        "notice": ("This session was not listed in the annual provider calendar."
+                   if special else "Confirmed from Upstox's date-specific NSE timing feed."),
+        "confidence": "RECENT_PROVIDER_CALENDAR" if timed["health"] == "FRESH"
+                      else "CACHED_PROVIDER_CALENDAR",
+        "source_conflict": False,
+    }, "DATE_API_DISCOVERY"
 
-    Time boundaries are cash continuous trading, NOT pre-open, block deals,
-    auction, and not the engine's eligibility schedule.
+
+def next_session(root, *, now=None, fetcher=None, refresh=False,
+                 timing_fetcher=None, rss_fetcher=None):
+    """Return the current/next NSE cash session, independently crosschecked.
+
+    If just an annual fixture fetcher is injected, the pre-existing deterministic
+    annual-calendar API is preserved without unmocked network requests. Production
+    or explicit injected crosscheck fixtures use short-horizon NSE date timings
+    and the NSE official circular RSS review feed.
     """
     now = datetime.now(IST) if now is None else now
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
@@ -187,10 +242,36 @@ def next_session(root, *, now=None, fetcher=None, refresh=False):
     if refresh not in (True, False):
         raise ValueError("invalid calendar refresh argument")
     calendar, health = _calendar(root, now, fetcher, refresh)
+    baseline = None
     for i in range(MAX_SEARCH_DAYS):
         day = now.date() + timedelta(days=i)
-        candidate = _candidate(day, calendar if calendar and calendar.get("year") == day.year
-                               else None, health)
+        item = _candidate(day, calendar if calendar and calendar.get("year") == day.year
+                          else None, health)
+        if item is not None:
+            try:
+                close = datetime.combine(day, time.fromisoformat(item["end"]), IST)
+                if close > now:
+                    baseline = item
+                    break
+            except (TypeError, ValueError):
+                pass
+    checks = None
+    use_crosscheck = (fetcher is None or timing_fetcher is not None or
+                      rss_fetcher is not None)
+    if use_crosscheck:
+        from .session_crosscheck import check
+        checks = check(root, now,
+                       through=date.fromisoformat(baseline["date"]) if baseline else None,
+                       force=refresh, timing_fetcher=timing_fetcher,
+                       rss_fetcher=rss_fetcher)
+    revised = []
+    selected, selected_status = None, "NOT_CHECKED"
+    for i in range(MAX_SEARCH_DAYS):
+        day = now.date() + timedelta(days=i)
+        original = _candidate(day, calendar if calendar and calendar.get("year") == day.year
+                              else None, health)
+        timed = checks["days"].get(day.isoformat()) if checks else None
+        candidate, state = _combine_candidate(day, original, timed, revised)
         if candidate is None:
             continue
         try:
@@ -200,34 +281,80 @@ def next_session(root, *, now=None, fetcher=None, refresh=False):
             continue
         if not opening < closing or closing <= now:
             continue
-        active = opening <= now < closing
         candidate["start_at"] = opening.isoformat()
         candidate["end_at"] = closing.isoformat()
-        candidate["active"] = active
-        return {
-            "status": "VERIFIED" if candidate["confidence"] in (
-                "OFFICIAL_CIRCULAR", "RECENT_PROVIDER_CALENDAR") and
-                not candidate["source_conflict"] else "PROVISIONAL",
-            "session": candidate,
-            "exchange": "NSE", "segment": "EQUITY_CASH",
-            "timezone": "Asia/Kolkata", "as_of": now.isoformat(),
-            "calendar_health": health,
-            "calendar_retrieved_at": calendar.get("retrieved_at") if calendar else None,
-            "display_only": True,
-            "execution_calendar_unchanged": True,
-            "warning": ("Conflicting provider and NSE circular schedules; confirm with NSE."
-                        if candidate["source_conflict"] else
-                        "Exchange may amend announced times. Special-session paper execution "
-                        "requires independent eligibility validation."
-                        if candidate["kind"] == "SPECIAL" else
-                        "Calendar is a schedule, not live exchange-status confirmation.")
-        }
-    return {
-        "status": "UNAVAILABLE", "session": None,
+        candidate["active"] = opening <= now < closing
+        selected, selected_status = candidate, state
+        break
+    source_row = (checks["days"].get(selected["date"]) if checks and selected else None)
+    daily = {
+        "state": selected_status if selected is not None else "NOT_FOUND",
+        "health": source_row.get("health") if source_row else "UNAVAILABLE",
+        "checked_at": source_row.get("checked_at") if source_row else None,
+        "source_url": (source_row.get("evidence") or {}).get("source_url")
+            if source_row else None,
+        "revisions": revised[:8],
+    }
+    rss_state = (checks or {}).get("rss") or {}
+    rss_data = rss_state.get("evidence") or {}
+    notices = rss_data.get("notices", []) if isinstance(rss_data, dict) else []
+    announcements = {
+        "state": ("REVIEW_REQUIRED" if notices else
+                  "CHECKED" if rss_state.get("health") == "FRESH"
+                  else "UNAVAILABLE"),
+        "health": rss_state.get("health", "UNAVAILABLE"),
+        "checked_at": rss_state.get("checked_at"),
+        "source_url": (checks or {}).get("circulars_source_url"),
+        "notices": notices[:6],
+        "review_scope": ("Recent NSE circular RSS headlines; PDF amendments are not "
+                         "automatically interpreted as new trading hours."),
+    }
+    crosscheck = {
+        "date_timings": daily,
+        "nse_circulars": announcements,
+        "enabled": checks is not None,
+    }
+    common = {
         "exchange": "NSE", "segment": "EQUITY_CASH",
         "timezone": "Asia/Kolkata", "as_of": now.isoformat(),
         "calendar_health": health,
         "calendar_retrieved_at": calendar.get("retrieved_at") if calendar else None,
         "display_only": True, "execution_calendar_unchanged": True,
-        "warning": "A trustworthy upcoming NSE cash session cannot be established."
+        "crosscheck": crosscheck,
+    }
+    if not selected:
+        return {
+            **common,
+            "status": "UNAVAILABLE", "session": None,
+            "warning": ("No trustworthy upcoming NSE cash session could be established. "
+                        "Official circulars and date-specific timings may be incomplete."),
+        }
+    basic_verified = (selected["confidence"] in
+                      ("OFFICIAL_CIRCULAR", "RECENT_PROVIDER_CALENDAR") and
+                      not selected["source_conflict"])
+    if checks is not None:
+        basic_verified = (basic_verified and
+                          selected_status in ("MATCH", "DATE_API_DISCOVERY") and
+                          daily["health"] == "FRESH" and
+                          announcements["state"] == "CHECKED" and
+                          announcements["health"] == "FRESH" and not revised)
+    warnings = []
+    if selected["source_conflict"] or selected_status == "CONFLICT":
+        warnings.append("Published calendar and NSE date-specific timing disagree; review sources.")
+    if revised:
+        warnings.append("Recent date-specific exchange updates changed the expected session.")
+    if announcements["state"] == "REVIEW_REQUIRED":
+        warnings.append("New relevant NSE circular headlines require manual verification; "
+                        "linked circular details are not automatically interpreted.")
+    elif checks is not None and announcements["state"] != "CHECKED":
+        warnings.append("Official NSE circular feed unavailable; no absence-of-change assurance.")
+    if checks is not None and daily["health"] != "FRESH":
+        warnings.append("Date-specific NSE session hours are unverified or cached.")
+    if selected["kind"] == "SPECIAL":
+        warnings.append("Special cash-session times are display only; instrument auctions may differ.")
+    if not warnings:
+        warnings.append("Crosschecked schedules are not a live exchange-status guarantee.")
+    return {
+        **common, "status": "VERIFIED" if basic_verified else "PROVISIONAL",
+        "session": selected, "warning": " ".join(warnings),
     }

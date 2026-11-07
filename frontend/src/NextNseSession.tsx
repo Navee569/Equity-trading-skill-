@@ -79,7 +79,7 @@ export default function NextNseSession({ token }: { token: string }) {
       </div>
       <div className="next-session-actions">
         <span className={'pill ' + (verified ? 'positive' : 'muted')}>
-          {verified ? 'Exchange schedule verified' : result?.status === 'PROVISIONAL' ? 'Provisional schedule'
+          {verified ? 'Calendar cross-checked' : result?.status === 'PROVISIONAL' ? 'Provisional schedule'
             : 'Not verified'}
         </span>
         {session && <strong className="next-session-countdown">{ongoing
@@ -90,13 +90,50 @@ export default function NextNseSession({ token }: { token: string }) {
       </div>
     </div>
     <div className="next-session-source">
-      {session && <span>Source: <a href={session.source_url} target="_blank"
+      {session && <span>Annual source: <a href={session.source_url} target="_blank"
         rel="noreferrer noopener">{session.source}</a></span>}
-      <span>{sourceTime ? 'Calendar fetched ' + clock(sourceTime)
-        : 'No recent broker-calendar fetch'}</span>
-      <span>{result?.calendar_health || (error ? 'FETCH_ERROR' : 'CHECKING')}</span>
+      <span>{sourceTime ? 'Annual calendar fetched ' + clock(sourceTime)
+        : 'No recent annual-calendar fetch'}</span>
+      <span>Annual: {result?.calendar_health || (error ? 'FETCH_ERROR' : 'CHECKING')}</span>
       <span>Calendar display only · paper-trading eligibility remains unchanged</span>
     </div>
+    <div className="next-session-verifications">
+      <div>
+        <strong>Upstox date-specific NSE timing</strong>
+        <span>{result?.crosscheck
+          ? result.crosscheck.date_timings.state + ' · ' + result.crosscheck.date_timings.health
+          : 'NOT_CHECKED'}</span>
+        {result?.crosscheck?.date_timings.checked_at &&
+          <small>Checked: {clock(result.crosscheck.date_timings.checked_at)}</small>}
+        {result?.crosscheck?.date_timings.source_url && <a
+          href={result.crosscheck.date_timings.source_url} target="_blank"
+          rel="noopener noreferrer">View source</a>}
+      </div>
+      <div>
+        <strong>Official NSE circulars monitor</strong>
+        <span>{result?.crosscheck
+          ? result.crosscheck.nse_circulars.state + ' · ' + result.crosscheck.nse_circulars.health
+          : 'NOT_CHECKED'}</span>
+        {result?.crosscheck?.nse_circulars.checked_at &&
+          <small>Checked: {clock(result.crosscheck.nse_circulars.checked_at)}</small>}
+        {result?.crosscheck?.nse_circulars.source_url && <a
+          href={result.crosscheck.nse_circulars.source_url} target="_blank"
+          rel="noopener noreferrer">NSE announcements</a>}
+      </div>
+    </div>
+    {!!result?.crosscheck?.date_timings.revisions?.length &&
+      <p className="next-session-warning" role="status">
+        NSE date-specific timings changed or disagreed with the annual calendar:
+        {result.crosscheck.date_timings.revisions.map(x => ' ' + x.date + ': ' + x.reason).join('; ')}
+      </p>}
+    {!!result?.crosscheck?.nse_circulars.notices?.length && <div
+      className="next-session-circular-alert" role="status">
+      <strong>NSE circulars that may affect upcoming sessions — review the full circular</strong>
+      <ul>{result.crosscheck.nse_circulars.notices.map(x =>
+        <li key={x.url}><a href={x.url} target="_blank"
+          rel="noreferrer noopener">{x.title}</a> <small>Published {clock(x.published_at)}</small></li>)}</ul>
+      <small>Headlines alone do not establish approved session times.</small>
+    </div>}
     {error && <p className="next-session-warning" role="status">{error}</p>}
     {result?.warning && <p className="next-session-smallprint">{result.warning}</p>}
   </section>;

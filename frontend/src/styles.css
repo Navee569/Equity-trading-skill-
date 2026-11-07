@@ -50,3 +50,16 @@ th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot smal
 .next-session-source{display:flex;flex-wrap:wrap;gap:7px 20px;border-top:1px solid #315663;padding-top:11px;margin-top:11px;color:#9ec2bf;font-size:.69rem}
 .next-session-source a{color:#a2edcc;text-decoration:underline}
 @media(max-width:760px){.next-session-card{padding:17px}.next-session-main{flex-direction:column;gap:8px}.next-session-main h2{font-size:1.18rem}.next-session-actions{align-items:flex-start;flex-direction:row;flex-wrap:wrap;white-space:normal;align-items:center}.next-session-countdown{font-size:.75rem}.next-session-source{flex-direction:column;gap:5px}}
+
+/* Evidence-status rows for the read-only exchange session calendar. */
+.next-session-verifications{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:12px}
+.next-session-verifications>div{display:grid;align-content:start;gap:6px;border:1px solid #345966;border-radius:11px;padding:10px 12px;background:rgba(0,0,0,.10);min-width:0}
+.next-session-verifications strong{font-size:.77rem;color:#d9f4eb}
+.next-session-verifications span,.next-session-verifications small{font-size:.69rem;color:#b0cbc8}
+.next-session-verifications a,.next-session-circular-alert a{font-size:.7rem;color:#9ef0cf;text-decoration:underline;overflow-wrap:anywhere}
+.next-session-circular-alert{margin-top:12px;border-radius:11px;border:1px solid #b17c55;padding:12px;background:rgba(160,92,37,.13);font-size:.76rem;color:#f3d8ad}
+.next-session-circular-alert strong{display:block;margin-bottom:8px}
+.next-session-circular-alert ul{padding-left:18px;margin:7px 0}
+.next-session-circular-alert li{margin-bottom:6px}
+.next-session-circular-alert small{font-size:.66rem;color:#cfb9a4}
+@media(max-width:760px){.next-session-verifications{grid-template-columns:1fr}}
