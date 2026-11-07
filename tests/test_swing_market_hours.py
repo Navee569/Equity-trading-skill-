@@ -181,6 +181,17 @@ class SwingProtectionTests(TestCase):
                 self.assertGreater(len(result["alerts"]), 0)
                 self.assertEqual(len(self._state()["orders"]), initial_orders)
 
+    def test_quote_before_position_entry_does_not_trigger_exit(self):
+        state = self._state()
+        state["positions"][0]["opened_at"] = (NOW + timedelta(minutes=1)).isoformat()
+        ov._save(self.path, state)
+        stop = float(state["positions"][0]["stop_inr"])
+        result = self._cycle(TapeFeed(NOW, stop-3))
+        self.assertEqual(result["fills"], [])
+        self.assertEqual(len(self._state()["positions"]), 1)
+        self.assertIn("QUOTE_BEFORE_POSITION_ENTRY",
+                      [item["status"] for item in result["alerts"]])
+
     def test_weekend_does_not_fetch_or_fill(self):
         saturday = datetime(2026, 11, 7, 11, 0, tzinfo=IST)
         feed = TapeFeed(saturday, 1)

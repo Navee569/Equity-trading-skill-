@@ -18,6 +18,7 @@ from .paper_lifecycle import _save
 
 MODEL = "NEXT_SESSION_INTRADAY_PAPER"
 END_OF_SESSION = "15:30"
+MAX_ENTRY_SPREAD_PCT = Decimal("0.5")  # Execution-quality gate; not a Swing signal rule.
 
 
 def first_session(source_day):
@@ -72,12 +73,21 @@ def expire_if_due(root, state, broker, now):
     return None
 
 
+def _entry_spread_ok(quote):
+    bid, ask = dec(quote["bid"]), dec(quote["ask"])
+    if bid <= 0 or ask < bid:
+        return False
+    return (ask - bid) * 100 / ((ask + bid) / 2) <= MAX_ENTRY_SPREAD_PCT
+
+
 def _budget(state, broker, plan, quote):
     """Use the existing overnight capital/risk schedule and delivery charges."""
     policy = _policy(state)
     entry = money(plan["reference_close"])
     stop, target = money(plan["stop"]), money(plan["target"])
     ask = money(quote["ask"])
+    if not _entry_spread_ok(quote):
+        return 0, None, "SWING_ENTRY_SPREAD_TOO_WIDE"
     if not stop < entry < target:
         return 0, None, "SWING_ENTRY_BRACKET_INVALID"
     if ask < entry:
@@ -187,6 +197,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                     .replace(hour=15, minute=30).isoformat()}, current)
             _save(root, state)
         else:
+            if not _entry_spread_ok(quote):
+                outcomes.append({"ticker": ticker, "status": "SWING_ENTRY_SPREAD_TOO_WIDE"})
+                continue
             # A pending order is NOT a permanent authority to buy at any
             # later quote. The source buy-stop and gap cap must still hold.
             policy = _policy(state)

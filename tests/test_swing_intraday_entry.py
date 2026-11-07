@@ -102,6 +102,43 @@ class SwingEntryModelTests(TestCase):
         self.assertEqual(self.state()["orders"], [])
         self.assertEqual(self.state()["positions"], [])
 
+    def test_wide_spread_blocks_new_buy_without_changing_strategy_signal(self):
+        feed = self.tape()
+        original = feed.fetch_quote
+
+        def wide(*args, **kwargs):
+            doc = original(*args, **kwargs)
+            doc["bid"] = doc["price"] - 1.2
+            return doc
+
+        feed.fetch_quote = wide
+        result = swing_protection.once(self.root, now=NEXT, manager=feed)
+        self.assertIn("SWING_ENTRY_SPREAD_TOO_WIDE",
+                      [event["status"] for event in result["entry_events"]])
+        self.assertEqual(self.state()["orders"], [])
+        self.assertEqual(self.state()["positions"], [])
+
+    def test_pending_buy_does_not_fill_on_wide_spread(self):
+        first = swing_protection.once(self.root, now=NEXT,
+                                       manager=self.tape(depth=None))
+        self.assertEqual(first["fills"], [])
+        self.assertEqual(self.state()["orders"][0]["status"], "PENDING")
+        later = NEXT + timedelta(minutes=1)
+        feed = self.tape(later)
+        original = feed.fetch_quote
+
+        def wide(*args, **kwargs):
+            doc = original(*args, **kwargs)
+            doc["bid"] = doc["price"] - 1.2
+            return doc
+
+        feed.fetch_quote = wide
+        result = swing_protection.once(self.root, now=later, manager=feed)
+        self.assertIn("SWING_ENTRY_SPREAD_TOO_WIDE",
+                      [event["status"] for event in result["entry_events"]])
+        self.assertEqual(self.state()["positions"], [])
+        self.assertEqual(self.state()["orders"][0]["status"], "PENDING")
+
     def test_large_gap_rejected_not_chased(self):
         max_gap = self.entry+(self.entry-self.stop)/2
         result = swing_protection.once(self.root, now=NEXT,

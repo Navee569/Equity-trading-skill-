@@ -149,6 +149,10 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["alerts"].append({"ticker": ticker,
                                           "status": "DATA_UNAVAILABLE"})
                 continue
+            if stamp < _stamp(position["opened_at"]):
+                result["alerts"].append({"ticker": ticker,
+                                          "status": "QUOTE_BEFORE_POSITION_ENTRY"})
+                continue
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
