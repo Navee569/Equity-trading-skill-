@@ -92,3 +92,26 @@ still requires authenticated live Upstox NSE market-status/timing checks, live
 per-ticker quote/candle/depth integration, special-session calendar amendments,
 and a supervised Google Cloud VM paper-only dry run. Exchange-wide proof never
 proves instrument-specific CAS eligibility or guarantees any paper fill.
+
+## Independent watcher liveness and protective readiness
+
+The container watcher healthcheck uses `session-runtime health`, which checks
+that the read-only watcher has written a well-formed, current heartbeat within
+75 seconds. This is **not** proof that any market is open. The existing
+`session-runtime status` command still fails whenever exchange permission is
+missing. Docker therefore treats an actively polling watcher as healthy on
+holidays, during auctions and after the close, without claiming any trade
+permission.
+
+Swing and Positional protective-monitor readiness now marks an expected NSE
+session as DEGRADED if exchange evidence is missing. It consults the watcher's
+verified calendar window for special days and conservative weekday reference
+hours for ordinary dates. A `MARKET_CLOSED` monitor heartbeat during an
+announced session must not become `READY_OFF_SESSION` because the exchange
+proof expired. These are alert/health checks only, never alternate order gates.
+
+Future special sessions unknown to *all* connected sources cannot be promised
+or inferred. Upstox and the NSE RSS checker remain external dependencies;
+automatically interpreting every circular amendment and verifying individual
+security-level CAS eligibility are **not supported**, and such uncertainty
+must continue to block unsafe paper execution.

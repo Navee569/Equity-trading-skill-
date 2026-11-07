@@ -10,15 +10,46 @@ from datetime import time
 import json
 from pathlib import Path
 
-from .market_scanner import trading_day
+from .market_scanner import NSE_HOLIDAYS
 
-OPEN, CLOSE = time(9, 15), time(15, 30)
+OPEN, CLOSE = time(9, 15), time(15, 15)
 VALID_STATUSES = frozenset((
     "MONITOR_OK", "MONITOR_DEGRADED", "MARKET_CLOSED", "ACCOUNT_NOT_INITIALIZED"))
 
 
 class ReadinessEvidenceError(ValueError):
     pass
+
+
+def _scheduled_session_unverified(root, clock, *, currently_active):
+    """An absent exchange proof must not mean 'safe market closure'.
+
+    A validated session watcher may have observed today's expected cash
+    opening but failed to verify the actual exchange-open phase. Treat its
+    recorded start/end as *attention* evidence only, never trade authority.
+    Also guard known normal weekday cash hours if the watcher is absent.
+    """
+    if currently_active:
+        return False
+    from .market_session_runtime import STATE, _read, _stamp
+    record = _read(Path(root) / STATE)
+    if record and record.get("date") == clock.date().isoformat():
+        scheduled = record.get("continuous_window")
+        if isinstance(scheduled, dict) and (
+                scheduled.get("date") == clock.date().isoformat()):
+            try:
+                beginning = _stamp(scheduled["start_at"])
+                ending = _stamp(scheduled["end_at"])
+                if (beginning.date() == ending.date() == clock.date() and
+                        beginning < ending and beginning <= clock < ending):
+                    return True
+            except (ValueError, TypeError, KeyError, OverflowError):
+                pass
+    # Calendar silence during a regular session is a monitoring risk; do not
+    # mark Docker 'ready off session' solely because proof could not be read.
+    return bool(clock.weekday() < 5 and
+                clock.date().isoformat() not in NSE_HOLIDAYS and
+                OPEN <= clock.time() < CLOSE)
 
 
 def assess(root, strategy, doc, clock):
@@ -45,6 +76,8 @@ def assess(root, strategy, doc, clock):
     from .market_scanner import session as nse_session
     bounds = nse_session(clock.date(), now=clock, root=root)
     active = bool(bounds and bounds[0] <= clock.time() < bounds[1])
+    expected_but_unverified = _scheduled_session_unverified(
+        root, clock, currently_active=active)
     # F-04: an off-session heartbeat is not proof that an EOD stop breach
     # was resolved. Inspect the isolated durable paper ledger read-only;
     # require explicit, consistent evidence rather than stale status text.
@@ -90,6 +123,8 @@ def assess(root, strategy, doc, clock):
         readiness, reason = "DEGRADED", "PROTECTIVE_CHECK_ALERT"
     elif status == "ACCOUNT_NOT_INITIALIZED" and not account_present:
         readiness, reason = "IDLE_UNCONFIGURED", "PAPER_ACCOUNT_NOT_INITIALIZED"
+    elif status == "MARKET_CLOSED" and expected_but_unverified:
+        readiness, reason = "DEGRADED", "EXPECTED_NSE_SESSION_WITHOUT_LIVE_PROOF"
     elif status == "MARKET_CLOSED" and not active:
         readiness, reason = "READY_OFF_SESSION", "OUTSIDE_SUPPORTED_NSE_SESSION"
     elif status == "MONITOR_OK" and active and account_present:
@@ -102,6 +137,7 @@ def assess(root, strategy, doc, clock):
         "alerts_count": len(alerts),
         "pending_exits_count": len(pending),
         "session_active": bool(active),
+        "expected_session_unverified": expected_but_unverified,
         "paper_only": True,
         "orders_possible": False,
     }

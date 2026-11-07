@@ -27,6 +27,14 @@ services:
   session_runtime:
     <<: *paper-service
     command: ["python", "-m", "india_trader", "session-runtime", "run", "--interval", "15"]
+    healthcheck:
+      # Watcher liveness is checked independently of market-open authority.
+      # Closed and auction sessions may be healthy; stale proof never trades.
+      test: ["CMD", "python", "-m", "india_trader", "session-runtime", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
 
   database:
     <<: *paper-service

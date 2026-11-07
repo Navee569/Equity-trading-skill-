@@ -268,15 +268,55 @@ def observed_session_day(day, *, root=".", now=None):
         return False
 
 
+def watcher_health(root=".", *, now=None, max_age_seconds=75):
+    """Process-liveness health only; NOT permission for a paper trade.
+
+    The market can be closed, pre-open, or in outage while the watcher itself
+    remains healthy. Trading readiness stays strictly in current_window().
+    """
+    clock = _clock(now)
+    record = _read(Path(root) / STATE)
+    if not isinstance(record, dict):
+        raise ValueError("SESSION_WATCHER_HEARTBEAT_MISSING")
+    try:
+        at = _stamp(record["at"])
+        age = (clock - at).total_seconds()
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise ValueError("SESSION_WATCHER_HEARTBEAT_INVALID") from exc
+    if (record.get("date") != clock.date().isoformat() or
+            record.get("paper_only") is not True or
+            record.get("orders_possible") is not False or
+            not 0 <= age <= max_age_seconds):
+        raise ValueError("SESSION_WATCHER_HEARTBEAT_STALE_OR_INVALID")
+    return {
+        "status": "SESSION_WATCHER_ALIVE",
+        "liveness": "ALIVE",
+        "last_observed_at": at.isoformat(),
+        "age_seconds": round(age, 2),
+        "continuous_window_verified": bool(current_window(
+            clock.date(), root=root, now=clock)),
+        "paper_only": True,
+        "orders_possible": False,
+    }
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="python -m india_trader session-runtime",
                                 description="Read-only, fail-closed NSE cash execution status")
-    p.add_argument("command", choices=("once", "run", "status"))
+    p.add_argument("command", choices=("once", "run", "status", "health"))
     p.add_argument("--root", default=".")
     p.add_argument("--interval", type=int, default=15)
     args = p.parse_args(argv)
     if not 5 <= args.interval <= 120:
         p.error("interval must be 5–120 seconds")
+    if args.command == "health":
+        try:
+            print(json.dumps(watcher_health(args.root), allow_nan=False))
+            return 0
+        except (ValueError, TypeError, OSError):
+            print(json.dumps({"status": "SESSION_WATCHER_UNHEALTHY",
+                              "paper_only": True, "orders_possible": False}))
+            return 2
     if args.command == "status":
         saved = _read(Path(args.root) / STATE)
         print(json.dumps(saved or {"status": "UNAVAILABLE", "orders_possible": False}))
