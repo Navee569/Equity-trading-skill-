@@ -22,6 +22,7 @@ from .overnight_paper import (_path, _load, _broker_settings, _clock,
                                _stamp, _num, OvernightError)
 from .paper_lifecycle import _save, _state_lock
 from .paper_accounting import reconcile
+from .protection_latency import append_rows, provider_failover
 
 MAX_QUOTE_AGE = 30
 TRAILING_PCT = 8  # Reuse existing monitor_eod() default. Not a strategy change.
@@ -148,7 +149,7 @@ def _persist_health(root, result):
 
 
 def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
-         clock_fn=None, strategy="swing"):
+         clock_fn=None, strategy="swing", latency_clock=None):
     """Protect isolated overnight holdings; no trading outside NSE hours.
 
     A current quote can stage a SELL intent even if the completed 1m candle
@@ -157,7 +158,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     """
     if strategy not in ("swing", "positional"):
         raise OvernightError("UNKNOWN_OVERNIGHT_PROTECTION_STRATEGY")
-    cycle_started = clock_time.monotonic()
+    tick = latency_clock or clock_time.monotonic
+    cycle_started = tick()
     root = Path(root)
     observed = _clock(now)
     result = {"status": "MONITOR_OK", "strategy": strategy,
@@ -204,6 +206,18 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             stream_cache_path=root / "trader/state/market-stream-quotes.json")
     real_time = now is None and clock_fn is None
     real_clock = clock_fn or (lambda: datetime.now(IST) if now is None else observed)
+    # Append only after the protective ledger has reconciled and been saved.
+    # Elapsed timings use monotonic time. Replay observations remain explicitly
+    # separate from live market/VM measurements.
+    latency_rows = []
+    mode = "LIVE_CLOCK" if real_time else "REPLAY_CLOCK"
+
+    def _elapsed(since):
+        return max(0.0, (tick() - since) * 1000.0)
+
+    def _complete_latency(row, since):
+        row["position_elapsed_ms"] = _elapsed(since)
+
     with _state_lock(path):
         state = _load(path, strategy)
         broker = LocalPaperBroker(state, {
@@ -217,33 +231,62 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             result["alerts"].append({"ticker": "ALL", "status": "TRIGGER_JOURNAL_DEGRADED"})
         for position in list(state["positions"]):
             ticker = position["ticker"]
+            position_started = tick()
+            metric = {
+                "strategy": strategy, "ticker": ticker, "clock_mode": mode,
+                "observation_at": observed.isoformat(), "provider": None,
+                "failover": "NOT_REPORTED", "outcome": "NO_TRIGGER",
+                "trigger_source": "NONE",
+            }
+            latency_rows.append(metric)
             checked = _clock(real_clock())
             checked_window = nse_session(checked.date(), now=checked, root=root)
             if (checked.date() != observed.date() or not checked_window or
                     not checked_window[0] <= checked.time() < checked_window[1]):
                 result["alerts"].append({"ticker": ticker,
                                           "status": "MARKET_CLOSED"})
+                metric["outcome"] = "SESSION_CLOSED"
+                _complete_latency(metric, position_started)
                 continue
+            quote_request_started = tick()
             try:
                 doc, stamp = _quote(manager, ticker, checked, real_time=real_time)
             except (FeedUnavailable, OvernightError, ValueError, TypeError,
                     KeyError, IndexError, OSError):
+                metric["quote_fetch_ms"] = _elapsed(quote_request_started)
+                metric["outcome"] = "QUOTE_UNAVAILABLE"
                 result["alerts"].append({"ticker": ticker,
                                           "status": "DATA_UNAVAILABLE"})
                 try:
                     # A witnessed crossing must survive a later quote outage.
                     # This path ONLY stages a SELL intent, never a fill.
-                    _latch_recorded_crossing_without_quote(
+                    latched = _latch_recorded_crossing_without_quote(
                         path, root, state, broker, position, checked,
                         result, strategy)
+                    if latched:
+                        metric["outcome"] = "JOURNAL_TRIGGER_PENDING"
+                        metric["trigger_source"] = "JOURNAL"
+                        metric["trigger_detected_at"] = _clock(real_clock()).isoformat()
                 except (OvernightError, ValueError, TypeError, KeyError,
                         IndexError, OSError):
                     result["alerts"].append({"ticker": ticker,
                                               "status": "TRIGGER_JOURNAL_UNAVAILABLE"})
+                _complete_latency(metric, position_started)
                 continue
+            metric["quote_fetch_ms"] = _elapsed(quote_request_started)
+            metric["provider"] = doc.get("provider")
+            metric["failover"] = provider_failover(
+                doc.get("provider"), doc.get("attempts"))
+            metric["quote_at"] = stamp.isoformat()
+            metric["quote_received_at"] = _clock(real_clock()).isoformat()
+            metric["quote_source_age_ms"] = max(0, (
+                _clock(real_clock()) - stamp).total_seconds() * 1000)
+            quote_received_tick = tick()
             if stamp < _stamp(position["opened_at"]):
                 result["alerts"].append({"ticker": ticker,
                                           "status": "QUOTE_BEFORE_POSITION_ENTRY"})
+                metric["outcome"] = "QUOTE_UNUSABLE"
+                _complete_latency(metric, position_started)
                 continue
             previous_mark = state["last_marks"].get(ticker, {})
             if previous_mark.get("mark_kind") == "LIVE_INTRADAY_BROKER":
@@ -252,10 +295,14 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 except (OvernightError, ValueError, KeyError, TypeError):
                     result["alerts"].append({
                         "ticker": ticker, "status": "PREVIOUS_MARK_UNVERIFIED"})
+                    metric["outcome"] = "QUOTE_UNUSABLE"
+                    _complete_latency(metric, position_started)
                     continue
                 if stamp < last_observed:
                     result["alerts"].append({
                         "ticker": ticker, "status": "QUOTE_OUT_OF_ORDER"})
+                    metric["outcome"] = "QUOTE_UNUSABLE"
+                    _complete_latency(metric, position_started)
                     continue
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
@@ -307,6 +354,15 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             except (JournalError, OSError, ValueError):
                 result["alerts"].append({"ticker": ticker,
                                           "status": "TRIGGER_JOURNAL_UNAVAILABLE"})
+            if reason is not None:
+                trigger_tick = tick()
+                metric["trigger_detected_at"] = _clock(real_clock()).isoformat()
+                metric["receipt_to_trigger_ms"] = _elapsed(quote_received_tick)
+                metric["trigger_source"] = ("JOURNAL" if crossed is not None and
+                                            crossed["reason"] == reason else "QUOTE")
+                metric["outcome"] = "TRIGGER_DETECTED"
+            else:
+                trigger_tick = None
             if (strategy == "positional" and target is not None and
                     dec(doc["bid"]) >= target and reason is None):
                 # The 3R adapter bracket is not an approved Clenow exit.
@@ -322,7 +378,10 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 _save(path, state)
                 order = None
             if order is None and reason is None:
+                _complete_latency(metric, position_started)
                 continue
+            if order is not None:
+                metric["outcome"] = "ORDER_REUSED"
             if order is None:
                 identifier = (("SWINGM|" if strategy == "swing" else "POSITIONALM|") +
                               position["signal_id"] + "|" + reason + "|" +
@@ -331,6 +390,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 if any(item["id"] == identifier for item in state["orders"]):
                     result["alerts"].append({"ticker": ticker,
                                                "status": "PREVIOUS_EXIT_INTENT_REQUIRES_REVIEW"})
+                    metric["outcome"] = "ORDER_PENDING"
+                    _complete_latency(metric, position_started)
                     continue
                 order = broker.submit({
                     "id": identifier, "ticker": ticker,
@@ -346,6 +407,13 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "crossing_quote_at": crossed["source_quote_at"]
                         if crossed and reason == crossed["reason"] else None},
                     checked)
+                metric["intent_created_at"] = _clock(real_clock()).isoformat()
+                metric["trigger_to_intent_ms"] = (
+                    _elapsed(trigger_tick) if trigger_tick is not None else None)
+                metric["outcome"] = "ORDER_PENDING"
+                intent_tick = tick()
+            else:
+                intent_tick = None
             # Same atomic write: terminal intent, BUY remainder cancellation,
             # and the permanent signal-level block. Also repairs pre-upgrade
             # portfolios where a terminal SELL was left pending.
@@ -367,14 +435,23 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["pending_exits"].append({
                     "ticker": ticker, "remaining": remaining,
                     "status": "TARGET_QUOTE_NO_LONGER_VALID"})
+                _complete_latency(metric, position_started)
                 continue
+            candle_request_started = tick()
             try:
                 # Only spend the depth from the observed quote if the required
                 # completed minute is available and quote remains fresh.
                 volume, bar_start = _bar(manager, ticker, _clock(real_clock()), stamp, real_time=real_time)
+                metric["candle_fetch_ms"] = _elapsed(candle_request_started)
                 fill_at = _clock(real_clock())
                 fill = broker.fill(order, fill_at, doc, volume, bar_start)
                 if fill is not None:
+                    metric["modeled_fill_at"] = fill_at.isoformat()
+                    metric["outcome"] = "SIMULATED_FILL"
+                    metric["trigger_to_fill_ms"] = (
+                        _elapsed(trigger_tick) if trigger_tick is not None else None)
+                    metric["intent_to_fill_ms"] = (
+                        _elapsed(intent_tick) if intent_tick is not None else None)
                     result["last_exit_fill_at"] = fill_at.isoformat()
                     result["fills"].append({
                         **fill, "trigger_at": order["submitted_at"],
@@ -385,12 +462,17 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     _save(path, state)
             except (FeedUnavailable, OvernightError, ValueError, TypeError,
                     KeyError, IndexError, OSError):
+                metric["candle_fetch_ms"] = _elapsed(candle_request_started)
+                metric["outcome"] = "EVIDENCE_UNAVAILABLE"
                 order["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
                 _save(path, state)
             if order["status"] in ("PENDING", "PARTIAL"):
                 result["pending_exits"].append({
                     "ticker": ticker, "remaining": order["quantity"] - order["filled_quantity"],
                     "status": order.get("pending_reason", "LIQUIDITY_UNAVAILABLE")})
+                if metric["outcome"] not in ("SIMULATED_FILL", "EVIDENCE_UNAVAILABLE"):
+                    metric["outcome"] = "ORDER_PENDING"
+            _complete_latency(metric, position_started)
         # Entry research already completed after EOD. This separate opt-in
         # execution path never calls the Swing scanner or the AI committee.
         if strategy == "swing":
@@ -430,7 +512,15 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         _save(path, state)
     result["at"] = _clock(real_clock()).isoformat()
     result["cycle_duration_ms"] = round(
-        (clock_time.monotonic() - cycle_started) * 1000, 2)
+        (tick() - cycle_started) * 1000, 2)
+    for row in latency_rows:
+        row["cycle_total_ms"] = result["cycle_duration_ms"]
+    # Telemetry I/O must never block an otherwise safe protective SELL.
+    try:
+        append_rows(root, strategy, latency_rows)
+        result["latency_telemetry_status"] = "RECORDED"
+    except (OSError, ValueError, TypeError, UnicodeError):
+        result["latency_telemetry_status"] = "UNAVAILABLE"
     _persist_health(root, result)
     return result
 
@@ -489,14 +579,21 @@ def readiness(root, *, now=None, max_age_seconds=180, strategy="swing"):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m india_trader swing-protection")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("once", "run", "health", "ready"):
+    for name in ("once", "run", "health", "ready", "latency-report"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=".")
         p.add_argument("--strategy", choices=("swing", "positional"), default="swing")
         if name == "run":
             p.add_argument("--interval", type=int, default=15)
+        if name == "latency-report":
+            p.add_argument("--days", type=int, default=30)
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "latency-report":
+            from .protection_latency import report
+            print(json.dumps(report(args.root, strategy=args.strategy,
+                                    days=args.days), allow_nan=False))
+            return 0
         if args.cmd in ("health", "ready"):
             probe = readiness if args.cmd == "ready" else health
             print(json.dumps(probe(args.root, strategy=args.strategy), allow_nan=False))
