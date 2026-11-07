@@ -57,9 +57,22 @@ class RootIsolatedCrossingJournal(TestCase):
         with TemporaryDirectory() as first, TemporaryDirectory() as second:
             high = quote(bid=149, price=149.5, ask=150)
             low = quote(bid=99, price=99.5, ask=100)
-            self.assertIsNone(journal._event_for(position(stop=80, high=100),
-                                                  'swing', high, NOW, Path(first)))
-            # A 150 high from the first root must not trigger a 92% stop in
-            # a second root that never saw a price above 100.
-            self.assertIsNone(journal._event_for(position(stop=80, high=100),
-                                                  'swing', low, NOW, Path(second)))
+            a, b = prepare(first), prepare(second)
+            # Both ledgers start with the same position identity/price level.
+            for root in (a, b):
+                path = root / 'overnight/swing/ledger.json'
+                ledger = json.loads(path.read_text(encoding='utf-8'))
+                ledger['positions'] = [position(stop=80, high=100)]
+                path.write_text(json.dumps(ledger), encoding='utf-8')
+            self.assertEqual(journal.capture_crossings(a, high, NOW), 0)
+            self.assertTrue((a / 'overnight-stream-peaks.json').is_file())
+            self.assertFalse((b / 'overnight-stream-peaks.json').exists())
+            # A 149.5 high in the first root must not raise the second
+            # root's trailing threshold. 99 is safe with its 100 high.
+            self.assertEqual(journal.capture_crossings(b, low, NOW), 0)
+            self.assertEqual(journal.pending_crossings(
+                b, 'swing', position(stop=80, high=100), NOW), [])
+            # Only the first root should see the 149.5-based trailing breach.
+            self.assertEqual(journal.capture_crossings(a, low, NOW), 1)
+            self.assertEqual(len(journal.pending_crossings(
+                a, 'swing', position(stop=80, high=100), NOW)), 1)
