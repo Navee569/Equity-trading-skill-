@@ -269,7 +269,15 @@ def create_app(root=None, token=None, frontend_dist=None):
             def settled_control():
                 with _state_lock(state):
                     return read_control(target)
-            return {"entry_control": await asyncio.to_thread(settled_control),
+            control = await asyncio.to_thread(settled_control)
+            if payload["halted"]:
+                from .overnight_entry_controls import revoke_all_for_global_halt
+                revocation = await asyncio.to_thread(revoke_all_for_global_halt, root)
+                return {"entry_control": control,
+                        "entry_revocation": revocation,
+                        "status": revocation["status"],
+                        "paper_only": True}
+            return {"entry_control": control, "status": "ENTRIES_RESUMED",
                     "paper_only": True}
         except (EntryControlError, ValueError, TypeError, OSError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -320,6 +328,24 @@ def create_app(root=None, token=None, frontend_dist=None):
             from .overnight_paper import initialize
             return await asyncio.to_thread(initialize, root, strategy,
                                            payload["initial_capital_inr"])
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=type(exc).__name__) from exc
+
+    @app.post("/api/overnight/{strategy}/cancel-buys", dependencies=[Depends(authorize)])
+    async def overnight_buy_revoke(strategy: str, request: Request):
+        if strategy not in ("swing", "positional"):
+            raise HTTPException(status_code=404, detail="Unknown overnight strategy")
+        raw = await request.body()
+        if len(raw) > 512:
+            raise HTTPException(status_code=413, detail="Cancellation payload too large")
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict) or set(payload) != {"confirmation"}:
+                raise ValueError("Explicit cancellation confirmation required")
+            from .overnight_entry_controls import cancel_pending_buys
+            return await asyncio.to_thread(
+                cancel_pending_buys, root, strategy,
+                confirmation=payload["confirmation"])
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=type(exc).__name__) from exc
 

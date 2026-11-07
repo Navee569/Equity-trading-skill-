@@ -1,0 +1,211 @@
+"""F-04: independent, durable EOD protection for staged overnight batches.
+
+A staged next-session entry/rebalance must NEVER suppress the inspection of
+existing Swing/Positional holdings. EOD evidence may submit a *pending* paper
+SELL intent only; it cannot simulate an intraday fill or mutate the batch.
+No live broker APIs, AI, real orders, or special-session authorizations.
+"""
+from __future__ import annotations
+
+from datetime import time
+
+from .auto_paper_broker import LocalPaperBroker, dec, money
+from .market_data_manager import MarketDataManager
+from .market_scanner import trading_day
+from .paper_lifecycle import _save, _state_lock
+from . import swing_scan
+
+
+TRIGGER_ACTIONS = frozenset((
+    "EOD_GAP_STOP_BREACH", "EOD_INTRADAY_STOP_BREACH", "EOD_STOP_MONITOR"))
+
+
+def blocks_new_buy(state, ticker):
+    """Prevent new paper exposure to holdings with unresolved EOD risk.
+
+    A failed daily-data check is NOT evidence that the stock was safe. This
+    gate is deliberately restricted to existing overnight holdings; normal
+    Intraday paper research and unrelated symbols remain untouched.
+    """
+    if state.get("account_kind") != "OVERNIGHT_PAPER":
+        return False
+    guard = state.get("eod_risk_guard") or {}
+    if guard.get("status") not in (
+            "EOD_PROTECTIVE_RISK_DETECTED", "EOD_RISK_EVIDENCE_UNAVAILABLE"):
+        return False
+    holdings = {p.get("ticker") for p in state.get("positions", ())
+                if isinstance(p, dict)}
+    if ticker not in holdings:
+        return False
+    observed = ({row.get("ticker") for row in guard.get("confirmed_stops", ())
+                 if isinstance(row, dict)} |
+                set(guard.get("missing_evidence_tickers", ())) |
+                set(guard.get("conflicting_order_tickers", ())) |
+                set(guard.get("pending_protective_tickers", ())))
+    return ticker in observed
+
+
+def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
+                            trailing_pct=8):
+    """Risk-only EOD observation while an incompatible paper batch is STAGED.
+
+    Uses the same verified exact-date OHLC source and original-stop semantics
+    as overnight_paper.monitor_eod. The active staged batch is left untouched;
+    an evidence-backed stop is escalated into an *unfilled* market-hours paper
+    SELL intent for the already-owned quantity, never a synthetic historical
+    fill. Current market quote/book/candle is still mandatory for eventual
+    fill by the existing Swing/Positional market-hours monitor.
+
+    All journal, order and state changes are saved atomically under the
+    strategy-specific ledger lock; never changes the other portfolio.
+    """
+    from .overnight_paper import (
+        STRATEGIES, OvernightError, _path, _clock, _load, _num, _verified_daily,
+        _broker_settings,
+    )
+    if strategy not in STRATEGIES:
+        raise OvernightError("UNSUPPORTED_OVERNIGHT_STRATEGY")
+    clock = _clock(now)
+    if (type(trailing_pct) not in (int, float) or
+            not 0 <= trailing_pct <= 20):
+        raise OvernightError("INVALID_TRAILING_STOP_SETTING")
+    if not trading_day(clock.date())[0] or clock.time() < time(18, 0):
+        return {"status": "NOT_FINAL_EOD", "strategy": strategy,
+                "paper_only": True, "orders_possible": False}
+    cutoff = swing_scan._cutoff(clock)
+    path = _path(root, strategy)
+    with _state_lock(path):
+        state = _load(path, strategy)
+        staged = [b for b in state["overnight_batches"] if b["status"] == "STAGED"]
+        if not staged:
+            return {"status": "NO_STAGED_BATCH", "strategy": strategy,
+                    "paper_only": True, "orders_possible": False}
+        if len(staged) != 1:
+            raise OvernightError("MULTIPLE_STAGED_BATCHES_DURING_EOD_RISK_CHECK")
+        if not state["positions"]:
+            return {"status": "NO_OPEN_OVERNIGHT_POSITIONS", "strategy": strategy,
+                    "paper_only": True, "orders_possible": False}
+        # Check every held symbol independently. A source outage on one symbol
+        # never suppresses confirmed risk on another symbol.
+        feed = manager if manager is not None else MarketDataManager(now=clock)
+        confirmed = []
+        unavailable = []
+        for position in state["positions"]:
+            ticker = position["ticker"]
+            try:
+                verified = _verified_daily(feed, ticker, cutoff)
+                if verified["session"] != cutoff:
+                    raise OvernightError("EOD_RISK_REQUIRES_EXACT_SESSION")
+                previous_high = _num(position["high_water_inr"], "high_water")
+                base = _num(position["stop_inr"], "stop")
+                prior_stop = max(
+                    base, _num(position.get("trailing_stop_inr", base), "trail"),
+                    money(previous_high * (1 - dec(trailing_pct) / 100)),
+                )
+                close = verified["close"]
+                new_high = max(previous_high, close)
+                prospective_stop = max(
+                    prior_stop, money(new_high * (1 - dec(trailing_pct) / 100)),
+                )
+                reason = ("EOD_GAP_STOP_BREACH" if verified["open"] <= prior_stop else
+                          "EOD_INTRADAY_STOP_BREACH" if verified["low"] <= prior_stop else
+                          "EOD_STOP_MONITOR" if close <= prospective_stop else None)
+                if reason:
+                    confirmed.append({
+                        "ticker": ticker,
+                        "signal_id": position["signal_id"],
+                        "opened_at": position["opened_at"],
+                        "reason": reason, "quantity": position["quantity"],
+                        "stop_inr": float(prior_stop),
+                        "reference_close_inr": float(close),
+                        "provider": verified["provider"],
+                        "source_date": cutoff.isoformat(),
+                        "evidence_kind": "COMPLETED_EOD_BROKER_DAILY",
+                    })
+            except (OvernightError, ValueError, TypeError, KeyError, OSError):
+                unavailable.append(ticker)
+        broker = LocalPaperBroker(state, {
+            **_broker_settings(state), "intraday_book_required": True,
+            "max_quote_age_seconds": 30,
+        })
+        protected_ids = []
+        conflicting_ids = []
+        for item in confirmed:
+            ticker = item["ticker"]
+            position = broker.position(ticker)
+            if position is None or position["signal_id"] != item["signal_id"]:
+                # Fail closed rather than placing a SELL for a replaced holding.
+                conflicting_ids.append(ticker)
+                continue
+            existing = broker.pending(ticker, "SELL")
+            for old in list(existing):
+                if old.get("reason") in ("TARGET", "TARGET_T1") and (
+                        old.get("id", "").startswith("SWINGM|")):
+                    broker.cancel(old, clock, "EOD_STOP_SUPERSEDES_TARGET")
+            existing = broker.pending(ticker, "SELL")
+            if existing:
+                old = existing[0]
+                if old.get("reason") == "STOP_OR_TRAIL" and (
+                        old.get("signal_id") == item["signal_id"] and
+                        old.get("id", "").startswith(("SWINGM|", "POSITIONALM|"))):
+                    broker.invalidate_overnight_entry(
+                        ticker, item["signal_id"], clock, old)
+                    protected_ids.append(old["id"])
+                else:
+                    conflicting_ids.append(ticker)
+                continue
+            prefix = "SWINGM|" if strategy == "swing" else "POSITIONALM|"
+            order_id = (prefix + item["signal_id"] + "|STOP_OR_TRAIL|" +
+                        item["opened_at"])
+            old = next((row for row in state["orders"]
+                        if row["id"] == order_id), None)
+            if old is not None:
+                # Prevent duplicate orders after restart/cancellation. A
+                # prior terminal intent that is not pending requires review.
+                conflicting_ids.append(ticker)
+                continue
+            submitted = broker.submit({
+                "id": order_id, "ticker": ticker,
+                "instrument_id": position["instrument_id"],
+                "signal_id": item["signal_id"], "side": "SELL",
+                "quantity": position["quantity"], "reserved_inr": 0.0,
+                "source_strategy": strategy,
+                "reason": "STOP_OR_TRAIL",
+                "risk_fingerprint": order_id,
+                "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+                "trigger_evidence_kind": "COMPLETED_EOD_BROKER_DAILY",
+                "trigger_evidence_at": cutoff.isoformat(),
+                "trigger_source_action": item["reason"],
+            }, clock)
+            broker.invalidate_overnight_entry(
+                ticker, item["signal_id"], clock, submitted)
+            protected_ids.append(order_id)
+        own_prefix = "SWINGM|" if strategy == "swing" else "POSITIONALM|"
+        unresolved_pending = sorted({
+            order["ticker"] for order in state["orders"]
+            if order.get("side") == "SELL" and
+               order.get("id", "").startswith(own_prefix) and
+               order.get("status") in ("PENDING", "PARTIAL")
+        })
+        if unavailable or conflicting_ids:
+            status = "EOD_RISK_EVIDENCE_UNAVAILABLE"
+        elif confirmed or unresolved_pending:
+            status = "EOD_PROTECTIVE_RISK_DETECTED"
+        else:
+            status = "EOD_STAGED_RISK_CLEARED"
+        result = {
+            "status": status, "strategy": strategy,
+            "source_date": cutoff.isoformat(), "at": clock.isoformat(),
+            "staged_batch_id": staged[0]["id"],
+            "confirmed_stops": confirmed[:50],
+            "missing_evidence_tickers": sorted(set(unavailable)),
+            "conflicting_order_tickers": sorted(set(conflicting_ids)),
+            "pending_protective_tickers": unresolved_pending,
+            "protected_sell_intents": protected_ids,
+            "paper_only": True, "orders_possible": False,
+            "historical_eod_fill_performed": False,
+            "staged_batch_mutated": False,
+        }
+        state["eod_risk_guard"] = result
+        _save(path, state)
+        return result

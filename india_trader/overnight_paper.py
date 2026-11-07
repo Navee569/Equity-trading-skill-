@@ -140,6 +140,22 @@ def _load(path, strategy):
     if not 1000 <= dec(state["initial_capital_inr"]) <= 100_000_000:
         raise OvernightError("INVALID_OVERNIGHT_CAPITAL")
     _policy(state)
+    # Additive, backward-compatible schema for intentional paper-BUY
+    # cancellation. Never place a free-standing audit event in the fill
+    # event stream, which requires a matching submitted order ID.
+    history = state.setdefault("entry_cancel_audit", [])
+    if (not isinstance(history, list) or len(history) > 100 or
+            any(not isinstance(row, dict) or
+                row.get("strategy") != strategy or
+                row.get("paper_only") is not True or
+                row.get("reason") not in (
+                    "USER_WITHDREW_PENDING_BUYS", "GLOBAL_ENTRY_HALT_REVOKES_BUYS",
+                    "USER_CANCELLED_STAGED_BATCH") or
+                not isinstance(row.get("at"), str) or
+                not isinstance(row.get("blocked_order_ids"), list) or
+                not isinstance(row.get("cancelled_pending_order_ids"), list)
+                for row in history)):
+        raise OvernightError("INVALID_ENTRY_CANCEL_AUDIT")
     reconcile(state)
     return state
 
@@ -496,6 +512,16 @@ def _model_one(working, broker, plan, quote, when, session, result):
         if currently is not None and plan["source_action"] != "RESIZE":
             raise OvernightError("OVERNIGHT_DUPLICATE_POSITION")
     order_id = "OV8|" + result["batch_id"] + "|" + side + "|" + name
+    if side == "BUY":
+        from .overnight_eod_guard import blocks_new_buy
+        if blocks_new_buy(working, name):
+            result["skipped"].append({
+                "ticker": name, "reason": "UNRESOLVED_EOD_RISK_BLOCKS_EOD_BUY"})
+            return
+    if side == "BUY" and broker.entry_invalidated(order_id, order_id):
+        result["skipped"].append({
+            "ticker": name, "reason": "TERMINAL_EXIT_BLOCKS_STAGED_EOD_REENTRY"})
+        return
     base = {
         "id": order_id, "ticker": name, "side": side,
         "quantity": qty, "reserved_inr": 0.0 if side == "SELL" else float(reserve),
@@ -695,6 +721,16 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
     if type(trailing_pct) not in (int,float) or not 0<=trailing_pct<=20:
         raise OvernightError("INVALID_TRAILING_STOP_SETTING")
     cutoff=swing_scan._cutoff(clock)
+    # A staged batch may suppress normal EOD staging, but must never suppress
+    # independent verification of pre-existing stop-loss exposure.
+    # Replay fixtures are intentionally delegated to the unchanged replay path.
+    if replay_sessions is None:
+        from .overnight_eod_guard import observe_staged_eod_risk
+        risk = observe_staged_eod_risk(
+            root, strategy, manager=manager, now=clock, trailing_pct=trailing_pct)
+        if risk["status"] in (
+                "EOD_PROTECTIVE_RISK_DETECTED", "EOD_RISK_EVIDENCE_UNAVAILABLE"):
+            return risk
     with _state_lock(path):
         state=_load(path,strategy)
         if not state["positions"]:
@@ -776,6 +812,19 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                for ticker,info in quotes.items()},
         }
         working["last_monitor_session"]=cutoff.isoformat()
+        # Clear an old outage warning only after a genuinely verified EOD
+        # inspection and only when no new stop is triggered.
+        if not triggers and working.get("eod_risk_guard"):
+            working["eod_risk_guard"] = {
+                "status": "EOD_STAGED_RISK_CLEARED",
+                "source_date": cutoff.isoformat(), "at": clock.isoformat(),
+                "staged_batch_id": "", "confirmed_stops": [],
+                "missing_evidence_tickers": [], "conflicting_order_tickers": [],
+                "pending_protective_tickers": [], "protected_sell_intents": [],
+                "paper_only": True, "orders_possible": False,
+                "historical_eod_fill_performed": False,
+                "staged_batch_mutated": False,
+            }
         if triggers:
             if len(working["overnight_batches"])>=MAX_BATCHES:
                 raise OvernightError("OVERNIGHT_BATCH_HISTORY_FULL")
@@ -819,10 +868,24 @@ def cancel_staged(root, strategy, batch_id, reason, *, now=None):
             raise OvernightError("UNKNOWN_OVERNIGHT_BATCH")
         batch = rows[0]
         if batch["status"] == "CANCELLED":
+            # Repair pre-F06 cancellations with orphaned partial BUY orders.
+            from .overnight_entry_controls import revoke_buy_state
+            cleanup = revoke_buy_state(state, strategy, clock, batch_id=batch_id,
+                                       reason="USER_CANCELLED_STAGED_BATCH")
+            if cleanup["audit_recorded"]:
+                _save(path, state)
             return {"status": "ALREADY_CANCELLED", "batch_id": batch_id,
                     "strategy": strategy, "orders_possible": False}
         if batch["status"] != "STAGED":
             raise OvernightError("SETTLED_OVERNIGHT_BATCH_CANNOT_BE_CANCELLED")
+        if (batch.get("source_kind") in (
+                "EOD_PROTECTIVE_OR_TARGET_MONITOR", "EOD_PROTECTIVE_REMAINDER") or
+                any(str(a.get("source_action", "")).startswith("EOD_")
+                    for a in batch.get("actions", []))):
+            raise OvernightError("PROTECTIVE_EOD_SELL_BATCH_CANNOT_BE_WITHDRAWN")
+        from .overnight_entry_controls import revoke_buy_state
+        revoke_buy_state(state, strategy, clock, batch_id=batch_id,
+                         reason="USER_CANCELLED_STAGED_BATCH")
         batch["status"] = "CANCELLED"
         batch["cancelled_at"] = clock.isoformat()
         batch["cancel_reason"] = reason
@@ -846,8 +909,15 @@ def snapshot(root, strategy):
         }
 
 
-def overview(root, strategy):
-    """Authoritative reconciliation; never claim a stale EOD mark is live."""
+def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
+    """Read-only reconciled paper view with strict *display* quote freshness.
+
+    Preserve durable last_marks and last completed-EOD equity unchanged; never
+    show a stale intraday broker quote or P&L as a currently verified live mark.
+    """
+    from .overnight_mark_freshness import display_mark
+    from .overnight_entry_controls import remaining_staged_buy_actions
+    clock = _clock(now)
     path = _path(root, strategy)
     with _state_lock(path):
         state = _load(path, strategy)
@@ -880,10 +950,15 @@ def overview(root, strategy):
                 last_fill = max((e.get("at", "") for e in state["events"]
                                  if e.get("kind") == "SIMULATED_FILL" and
                                  e.get("order_id") in exit_ids), default=None)
-                live_mark = mark.get("mark_kind") == "LIVE_INTRADAY_BROKER"
+                # Protect the dashboard from age-invalid, future-dated,
+                # fabricated-source and outside-session 'live' quote marks.
+                # An old ledger mark remains useful *historical* evidence,
+                # but it cannot be presented as a fresh executable quote.
+                live = display_mark(mark, p, clock,
+                                    max_age_seconds=max_mark_age_seconds)
                 raw_unrealized = (float(money(
-                    (dec(mark["price_inr"]) - dec(p["average_cost_inr"])) * p["quantity"]))
-                    if live_mark else None)
+                    (dec(live["price"]) - dec(p["average_cost_inr"])) * p["quantity"]))
+                    if live["status"] == "FRESH" else None)
                 protected_rows.append({
                     "ticker": p["ticker"], "quantity": p["quantity"],
                     "last_exit_trigger_at": last_exit,
@@ -898,12 +973,14 @@ def overview(root, strategy):
                                               if pending else 0),
                     "pending_exit_reason": pending.get("reason") if pending else None,
                     "pending_status": pending.get("status") if pending else None,
-                    "market_price_inr": (mark.get("price_inr") if
-                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
-                    "market_price_at": (mark.get("at") if
-                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
-                    "market_price_provider": (mark.get("provider") if
-                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
+                    # Last observed quote timestamp/provider remain visible
+                    # for provenance, but stale price/P&L MUST be null.
+                    "market_price_inr": live["price"],
+                    "market_price_at": live["at"],
+                    "market_price_provider": live["provider"],
+                    "market_mark_status": live["status"],
+                    "market_mark_age_seconds": live["age_seconds"],
+                    "market_mark_max_age_seconds": live["max_age_seconds"],
                 })
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
@@ -912,6 +989,12 @@ def overview(root, strategy):
             "positional_protection": protect if strategy == "positional" else None,
             "positional_protected_positions": (protected_rows if
                                                strategy == "positional" else []),
+            "live_mark_max_age_seconds": max_mark_age_seconds,
+            "live_mark_fresh_positions": sum(
+                row["market_mark_status"] == "FRESH" for row in protected_rows),
+            "live_mark_unavailable_positions": sum(
+                row["market_mark_status"] != "FRESH" for row in protected_rows),
+            "live_mark_checked_at": clock.isoformat(),
             "orders_possible": False, "paper_only": True,
             "portfolio_id": state["portfolio_id"], "accounting": summary,
             "eod_marked_equity_inr": valuation,
@@ -920,6 +1003,14 @@ def overview(root, strategy):
                                "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK"),
             "last_settlement_session": state["last_settlement_session"],
             "last_monitor_session": state.get("last_monitor_session"),
+            "entry_cancel_audit": state.get("entry_cancel_audit", [])[-5:],
+            "pending_buy_orders": sum(1 for o in state["orders"]
+                if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
+            "pending_buy_remaining_shares": sum(
+                o["quantity"] - o["filled_quantity"] for o in state["orders"]
+                if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
+            "staged_buy_actions": remaining_staged_buy_actions(state, strategy),
+            "eod_risk_guard": state.get("eod_risk_guard"),
             "last_mark_session": last,
             "weekly_reviews": state["weekly_reviews"],
             "batches": [{key: b.get(key) for key in

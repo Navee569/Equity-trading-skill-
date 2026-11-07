@@ -519,10 +519,13 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
     finally { setSaving(false); }
   }
   async function changeEntryHalt(halted: boolean) {
+    if(halted && !window.confirm('Emergency halt all NEW PAPER BUYs and revoke outstanding '+
+      'unfilled BUY orders across Intraday, Swing and Positional accounts? '+
+      'Previously completed fills will not be reversed; protective SELLs continue.')) return;
     setStopping(true); setMessage('');
     try {
-      await setEntryHalt(token, halted);
-      setMessage(halted ? 'New paper entries stopped. Protective exits continue.' : 'New paper entries resumed.');
+      const detail = await setEntryHalt(token, halted);
+      setMessage(detail);
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not update entry stop'); }
     finally { setStopping(false); }
   }
@@ -620,7 +623,11 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
       <p className="hint">Same-day trading closes during the trading session. Swing and positional accounts hold overnight and use completed daily prices.</p></section>}
     {message && <div className="notice" role="status">{message}</div>}
     <section className="card panel settings-intraday"><SectionTitle eyebrow="SAFETY SWITCH" title="Allow new paper buys" right={data.entry_control.halted ? 'Stopped' : 'Allowed'} />
-      <p className="hint">Stopping cancels pending paper buys and blocks new buys. Open positions continue to be checked for protective paper sells.</p>
+      <p className="hint">This is the global emergency paper-entry halt. Stopping blocks future BUYs
+        and revokes existing BUY remainders across Intraday, Swing and Positional accounts.
+        Protective SELLs continue. Any ledger cancellation error is shown explicitly.
+        Resuming NEVER resurrects cancelled orders or previously blocked staged BUYs.
+        Turning OFF ordinary Swing/Positional scans does NOT perform this emergency halt.</p>
       <button className="button primary" disabled={stopping} onClick={() => changeEntryHalt(!data.entry_control.halted)}>
         {stopping ? 'Applying…' : data.entry_control.halted ? 'Resume new entries' : 'Stop new entries'}</button>
       {data.entry_control.changed_at && <p className="hint">Last changed {when(data.entry_control.changed_at)} · {data.entry_control.reason}</p>}</section>

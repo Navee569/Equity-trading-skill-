@@ -104,6 +104,31 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
             # the just-generated signal day (no same-close paper fills).
             portfolio=_load(_path(root,strategy),strategy)
             open_batches=[b for b in portfolio["overnight_batches"] if b["status"]=="STAGED"]
+            # Risk inspection ALWAYS precedes early WAIT_INTRADAY / staged-day
+            # exits. No in-flight entry batch is overwritten or settled here.
+            if open_batches and portfolio["positions"]:
+                try:
+                    from .overnight_eod_guard import observe_staged_eod_risk
+                    risk_check = observe_staged_eod_risk(
+                        root, strategy, manager=manager, now=clock)
+                except Exception as exc:
+                    details.append({"strategy": strategy,
+                                    "status": "EOD_RISK_CHECK_FAILED",
+                                    "error_category": type(exc).__name__})
+                    continue
+                if risk_check["status"] in (
+                        "EOD_PROTECTIVE_RISK_DETECTED", "EOD_RISK_EVIDENCE_UNAVAILABLE"):
+                    details.append({
+                        "strategy": strategy,
+                        "status": ("EOD_PROTECTIVE_RISK_UNRESOLVED"
+                                   if risk_check["status"] == "EOD_PROTECTIVE_RISK_DETECTED"
+                                   else "EOD_RISK_EVIDENCE_UNAVAILABLE"),
+                        "confirmed_stops": len(risk_check["confirmed_stops"]),
+                        "unverified_tickers": len(risk_check["missing_evidence_tickers"]),
+                        "protective_sell_intents": len(risk_check["protected_sell_intents"]),
+                        "pending_protective_tickers": risk_check["pending_protective_tickers"],
+                    })
+                    continue
             if open_batches and open_batches[0]["source_date"]==clock.date().isoformat():
                 details.append({"strategy":strategy,"status":"WAIT_NEXT_COMPLETED_SESSION"})
                 continue
@@ -220,7 +245,10 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                                "SCREEN_STALE_EOD","SCREEN_NOT_ELIGIBLE",
                                "ACCOUNT_NOT_INITIALIZED","MONITOR_DISABLED_OPEN_POSITION",
                                "ENTRY_BLOCKED_MONITOR_DISABLED",
-                               "PROTECTIVE_EXIT_PENDING") for d in details):
+                               "PROTECTIVE_EXIT_PENDING",
+                               "EOD_PROTECTIVE_RISK_UNRESOLVED",
+                               "EOD_RISK_EVIDENCE_UNAVAILABLE",
+                               "EOD_RISK_CHECK_FAILED") for d in details):
             status="OVERNIGHT_ATTENTION_REQUIRED"
         response={"at":clock.isoformat(),"status":status,
                   "day":clock.date().isoformat(),"completed_session":completed,

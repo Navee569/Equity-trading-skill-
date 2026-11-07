@@ -52,7 +52,84 @@ class LocalPaperBroker:
         reserved = sum((dec(o["reserved_inr"]) for o in self.pending(side="BUY")), Decimal(0))
         return money(dec(self.state["cash_inr"]) - reserved)
 
+    def entry_invalidated(self, signal_id, order_id=None):
+        """Persistent overnight entry tombstone, isolated from Intraday paper.
+
+        Reuses the existing ledger blocked_signal_ids. Historic terminal
+        paper exits also invalidate the signal for pre-upgrade portfolios.
+        """
+        if self.state.get("account_kind") != "OVERNIGHT_PAPER":
+            return False
+        blocked = self.state.get("blocked_signal_ids", ())
+        if signal_id in blocked or (order_id is not None and order_id in blocked):
+            return True
+        return any(
+            prior.get("side") == "SELL" and
+            prior.get("reason") in ("STOP_OR_TRAIL", "TARGET") and
+            prior.get("id", "").startswith(("SWINGM|", "POSITIONALM|")) and
+            prior.get("signal_id") == signal_id
+            for prior in self.state["orders"])
+
+    def invalidate_overnight_entry(self, ticker, signal_id, now, exit_order):
+        """Cancel current batch's pending/prospective BUY after terminal exit.
+
+        Called under the strategy ledger lock; caller persists the terminal
+        SELL intent, BUY cancellation, and tombstones in one atomic _save.
+        """
+        strategy = self.state.get("overnight_strategy")
+        if (self.state.get("account_kind") != "OVERNIGHT_PAPER" or
+                strategy not in ("swing", "positional") or
+                self.state.get("portfolio_id") != "overnight-" + strategy or
+                exit_order.get("side") != "SELL" or
+                exit_order.get("ticker") != ticker or
+                exit_order.get("signal_id") != signal_id or
+                exit_order.get("source_strategy") != strategy or
+                exit_order.get("reason") not in ("STOP_OR_TRAIL", "TARGET")):
+            raise ValueError("invalid terminal paper exit invalidation")
+        blocked = self.state["blocked_signal_ids"]
+        to_block = {signal_id}
+        # Staged-but-not-submitted BUYs must not be created after a stop-out.
+        for batch in self.state.get("overnight_batches", ()):
+            if batch.get("status") != "STAGED":
+                continue
+            for action in batch.get("actions", ()):
+                if action.get("ticker") != ticker or action.get("side") != "BUY":
+                    continue
+                if batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
+                    identifier = (
+                        "SWINGE|" + batch["id"] + "|" + ticker if strategy == "swing"
+                        else "POSITIONALE|" + batch["id"] + "|BUY|" + ticker)
+                else:
+                    # Legacy next-close orders are staged but not submitted.
+                    # Their eventual OV8 identifier must be blocked too.
+                    identifier = "OV8|" + batch["id"] + "|BUY|" + ticker
+                to_block.add(identifier)
+        cancelled = []
+        for entry in list(self.pending(ticker, "BUY")):
+            to_block.add(entry["id"])
+            to_block.add(entry["signal_id"])
+            self.cancel(entry, now, "TERMINAL_PROTECTIVE_EXIT_CANCELS_ENTRY_REMAINDER")
+            cancelled.append(entry["id"])
+        new_ids = sorted(to_block - set(blocked))
+        if new_ids:
+            if any(not isinstance(x, str) or not x or len(x) > 150 for x in new_ids):
+                raise ValueError("invalid overnight entry signal identity")
+            blocked.extend(new_ids)
+        if not any(e.get("kind") == "ENTRY_INVALIDATED" and
+                   e.get("order_id") == exit_order["id"] for e in self.state["events"]):
+            self._event(now, exit_order, "ENTRY_INVALIDATED",
+                        reason="TERMINAL_PROTECTIVE_EXIT",
+                        blocked_entry_ids=sorted(to_block), cancelled_order_ids=cancelled)
+        return cancelled
+
     def submit(self, order, now):
+        if order["side"] == "BUY" and self.state.get("account_kind") == "OVERNIGHT_PAPER":
+            from .overnight_eod_guard import blocks_new_buy
+            if blocks_new_buy(self.state, order.get("ticker")):
+                raise ValueError("unresolved EOD protection blocks new overnight BUY")
+        if order["side"] == "BUY" and self.entry_invalidated(
+                order.get("signal_id"), order.get("id")):
+            raise ValueError("overnight entry invalidated by terminal protective exit")
         if order["id"] in {o["id"] for o in self.state["orders"]}:
             raise ValueError("duplicate paper order ID")
         if order["side"] not in ("BUY", "SELL") or order["quantity"] < 1:
@@ -96,6 +173,15 @@ class LocalPaperBroker:
     def fill(self, order, now, quote, bar_volume, bar_start):
         if order["status"] not in ("PENDING", "PARTIAL"):
             raise ValueError("paper order is not pending")
+        if order["side"] == "BUY" and self.entry_invalidated(
+                order.get("signal_id"), order.get("id")):
+            self.cancel(order, now, "INVALIDATED_OVERNIGHT_ENTRY_REJECTED")
+            return None
+        if order["side"] == "BUY" and self.state.get("account_kind") == "OVERNIGHT_PAPER":
+            from .overnight_eod_guard import blocks_new_buy
+            if blocks_new_buy(self.state, order.get("ticker")):
+                self.cancel(order, now, "UNRESOLVED_EOD_RISK_BLOCKS_BUY_FILL")
+                return None
         strict_intraday = self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD")
         if strict_intraday:
             if quote.get("ticker") != order["ticker"] or quote.get("provider") not in ("UPSTOX", "FYERS"):

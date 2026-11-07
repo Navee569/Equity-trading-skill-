@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { cancelOvernightBatch } from './api';
+import { useEffect, useState } from 'react';
+import { cancelOvernightBatch, cancelPendingOvernightBuys } from './api';
 import type { OvernightKind, Snapshot } from './types';
 
 const money = (v:number|null|undefined) => v == null || !Number.isFinite(v)
@@ -41,17 +41,60 @@ export default function OvernightDesk({data,strategy,token}:{
 }) {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
+  // A previously fetched SSE/API snapshot can become stale while the user
+  // keeps the screen open. Expire quotes even without a new server response.
+  const [viewClock,setViewClock]=useState(()=>Date.now());
+  useEffect(()=>{
+    const timer=window.setInterval(()=>setViewClock(Date.now()),5000);
+    return ()=>window.clearInterval(timer);
+  },[]);
   const view=data.overnight?.[strategy];
   const account=view?.account;
   const research=view?.research;
   const config=data.settings.overnight;
   const automated=Boolean(config?.automation_enabled && config[strategy].enabled);
   const cycleState=data.overnight_automation?.strategies.find(x=>x.strategy===strategy)?.status;
+  const pendingBuys=account?.pending_buy_orders||0;
+  const stagedBuys=account?.staged_buy_actions||0;
   const label=strategy==='swing'?'Swing trading':'Positional trading';
   const protection = strategy==='swing'?account?.swing_protection:account?.positional_protection;
   const protectedPositions = strategy==='swing'?
     account?.swing_protected_positions:account?.positional_protected_positions;
+  const quoteFresh = (row: {market_mark_status?:string;market_price_at:string|null;
+      market_price_inr:number|null;market_mark_max_age_seconds?:number}):boolean=>{
+    if(row.market_mark_status!=='FRESH'||row.market_price_inr===null||
+       !Number.isFinite(row.market_price_inr)||!row.market_price_at)return false;
+    const ms=Date.parse(row.market_price_at);
+    if(!Number.isFinite(ms))return false;
+    const age=viewClock-ms;
+    const maxSeconds=Math.min(30,row.market_mark_max_age_seconds||30);
+    return age>=0 && age<=maxSeconds*1000;
+  };
+  const monitorAgeMs = protection?.at ? Date.now()-new Date(protection.at).getTime() : NaN;
+  const monitorReadiness = (Number.isFinite(monitorAgeMs) &&
+    monitorAgeMs >= -30000 && monitorAgeMs <= 180000)
+    ? protection?.readiness||'NOT_VERIFIED' : 'STALE_OR_UNKNOWN';
+  async function revokeBuys(){
+    const approved=window.confirm('Cancel all currently pending '+strategy.toUpperCase()+
+      ' PAPER BUY orders and remaining staged BUY instructions? This cannot undo past fills. '+
+      'Existing holdings, SELL reductions and protective SELL orders remain active.');
+    if(!approved)return;
+    setBusy(true);setNotice('');
+    try {
+      const result=await cancelPendingOvernightBuys(token,strategy);
+      setNotice(result.status==='BUY_INTENTS_REVOKED'
+        ? 'Cancelled '+result.cancelled_pending_buys+' pending BUY orders ('+
+          result.cancelled_remaining_shares+' unfilled shares) and blocked '+
+          result.newly_blocked_entry_ids+' staged/order IDs. Protective SELLs unchanged.'
+        : 'No eligible pending or staged BUY instructions remain.');
+    }catch(error){
+      setNotice(error instanceof Error?error.message:'BUY cancellation unavailable');
+    }finally{setBusy(false);}
+  }
   async function withdraw(id:string) {
+    if(!window.confirm('Withdraw this staged '+strategy+' PAPER batch? '+
+      'This may cancel its remaining BUYs and remove unexecuted research actions. '+
+      'Already filled shares cannot be reversed. Protective EOD SELL batches cannot be withdrawn.')) return;
     setBusy(true);setNotice('');
     try {
       await cancelOvernightBatch(token,strategy,id);
@@ -68,10 +111,23 @@ export default function OvernightDesk({data,strategy,token}:{
       <span className="eyebrow">ISOLATED OVERNIGHT · PAPER ONLY</span>
       <h2>{label}</h2>
       <p className="hint">Automation: {automated?'ENABLED':'DISABLED'} ·
+        Automation OFF disables future scans only, NOT a previously staged batch.
         EOD quote marks are not live prices. Simulation places no broker orders.
          Market-hours paper stops can create protective SELL intents. A fill requires
         validated broker book depth and completed-bar evidence; no stop price is guaranteed.</p>
       {notice && <div className="notice" role="status">{notice}</div>}
+      {view?.status==='ACTIVE' && account && <div>
+        <p className="hint" role="status">Unfinished paper BUY orders: {pendingBuys} ·
+          Unfilled BUY shares: {account.pending_buy_remaining_shares||0} ·
+          Previously staged BUY instructions still eligible: {stagedBuys}.
+          Existing SELL and protective orders continue whether scans are ON or OFF.</p>
+        <button type="button" className="button" disabled={busy||(!pendingBuys&&!stagedBuys)}
+          onClick={()=>void revokeBuys()}>Cancel pending {strategy} PAPER BUYs</button>
+        {!!account.entry_cancel_audit?.length && <p className="hint">
+          Last BUY cancellation: {stamp(account.entry_cancel_audit[account.entry_cancel_audit.length-1]?.at)} ·
+          {account.entry_cancel_audit[account.entry_cancel_audit.length-1]?.reason.replaceAll('_',' ')}
+          (audited in the separate paper ledger).</p>}
+      </div>}
     </section>
     {view?.status!=='ACTIVE' || !account ? <section className="card panel">
       <h3>{view?.status==='LEDGER_UNAVAILABLE'?'Portfolio validation failed':'No separate overnight account yet'}</h3>
@@ -89,7 +145,15 @@ export default function OvernightDesk({data,strategy,token}:{
       </div>
       {<section className="card panel" aria-label={strategy+' protective monitoring'}>
         <h2>Market-hours paper protection</h2>
-        <p className="hint">Last monitor: {stamp(protection?.at)} · Status: {protection?.status||'NOT_RUN'}.
+        {(monitorReadiness==='DEGRADED' || monitorReadiness==='STALE_OR_UNKNOWN') &&
+          <div className="notice" role="alert">
+          Protective monitor not ready: {monitorReadiness==='STALE_OR_UNKNOWN'
+            ? 'HEARTBEAT STALE OR MISSING'
+            : protection?.readiness_reason?.replaceAll('_',' ')||'unverified'}.
+          Unfilled protective SELLs may remain at risk; review the ledger and provider health.
+        </div>}
+        <p className="hint">Last monitor: {stamp(protection?.at)} · Status: {protection?.status||'NOT_RUN'} ·
+          Readiness: {monitorReadiness}.
           {strategy==='positional'?' Weekly Clenow rankings continue after EOD; protective stops run independently.':' Swing signals still use the original EOD rules.'}
           The legacy next-completed-close execution model remains the default.
           Quotes are not guaranteed executable, and pending exits are not completed sales.</p>
@@ -98,21 +162,42 @@ export default function OvernightDesk({data,strategy,token}:{
           Last modeled SELL fill: {stamp(protection?.last_exit_fill_at)} ·
           Monitor cycle: {protection?.cycle_duration_ms?.toFixed(1)||'—'} ms
           (observed runtime, not broker execution latency).</p>
+        {account.eod_risk_guard && account.eod_risk_guard.status !== 'EOD_STAGED_RISK_CLEARED' &&
+          <div className="notice" role="alert">
+            EOD PROTECTION NEEDS ATTENTION: {account.eod_risk_guard.status.replaceAll('_',' ')}.
+            Session {account.eod_risk_guard.source_date} ·
+            {account.eod_risk_guard.confirmed_stops.length} confirmed stop breaches ·
+            {account.eod_risk_guard.missing_evidence_tickers.length} symbols without verified daily evidence.
+            Paper SELLs are pending intents; no historical stop price or fill is fabricated.
+          </div>}
         {!!protection?.alerts?.length && <div className="notice" role="status">
           Attention: {protection.alerts.map(x=>x.ticker+': '+x.status).join('; ')}
         </div>}
+        {(protectedPositions||[]).length>0 && <p className="hint">
+          Current broker-marked prices: {protectedPositions?.filter(p=>quoteFresh(p)).length||0}
+          /{protectedPositions?.length||0} currently verified. Stale or unsupported marks
+          are not displayed as live prices and have no live unrealized P&amp;L.
+          Last EOD equity above remains a separate historical valuation.
+        </p>}
         {(protectedPositions||[]).length>0?<div className="table-scroll"><table>
           <thead><tr><th>Ticker</th><th>Shares</th><th>Initial stop</th><th>Active stop</th>
             <th>{strategy==='swing'?'Target':'Synthetic 3R reference (no auto-SELL)'}</th>
             <th>Last verified quote</th><th>Unrealized mark P&amp;L</th><th>Outstanding SELL</th></tr></thead>
-          <tbody>{(protectedPositions||[]).map(p=><tr key={p.ticker}>
-            <td>{p.ticker}</td><td>{p.quantity}</td>
-            <td>{money(p.original_stop_inr)}</td><td>{money(p.active_stop_inr)}</td>
-            <td>{money(p.target_inr)}</td>
-            <td>{money(p.market_price_inr)} · {p.market_price_provider||'—'} · {stamp(p.market_price_at)}</td>
-            <td>{money(p.unrealized_mark_pnl_inr)} <small>(before potential exit fees)</small></td>
-            <td>{p.pending_exit_quantity>0?p.pending_exit_quantity+' pending ('+(p.pending_exit_reason||'SELL')+')':'No pending exit'}</td>
-          </tr>)}</tbody></table></div>:<p className="hint">No open {strategy} positions requiring protection.</p>}
+          <tbody>{(protectedPositions||[]).map(p=>{
+            const fresh=quoteFresh(p);
+            return <tr key={p.ticker}>
+              <td>{p.ticker}</td><td>{p.quantity}</td>
+              <td>{money(p.original_stop_inr)}</td><td>{money(p.active_stop_inr)}</td>
+              <td>{money(p.target_inr)}</td>
+              <td>{fresh?money(p.market_price_inr):'—'} ·
+                {fresh?'FRESH':'STALE / NOT LIVE'} ·
+                {p.market_price_provider||'—'} · {stamp(p.market_price_at)}
+                <small> ({fresh?'validated quote':(p.market_mark_status||'UNVERIFIED').replaceAll('_',' ')})</small></td>
+              <td>{fresh?money(p.unrealized_mark_pnl_inr):'—'}
+                <small>{fresh?'(before potential exit fees)':' (no verified live mark)'}</small></td>
+              <td>{p.pending_exit_quantity>0?p.pending_exit_quantity+' pending ('+(p.pending_exit_reason||'SELL')+')':'No pending exit'}</td>
+            </tr>;
+          })}</tbody></table></div>:<p className="hint">No open {strategy} positions requiring protection.</p>}
         {!!protection?.pending_exits?.length && <p className="hint">
           Unfilled exit risk: {protection.pending_exits.map(p=>p.ticker+' '+p.remaining+' shares · '+p.status).join('; ')}
         </p>}
@@ -166,6 +251,8 @@ export default function OvernightDesk({data,strategy,token}:{
               {batch.execution_model||'NEXT_COMPLETED_SESSION_CLOSE'}</small>
             {batch.status==='STAGED' && <button className="button" disabled={busy}
               onClick={()=>void withdraw(batch.id)}>Withdraw staged batch</button>}
+            {batch.status==='STAGED' && <small>Batch withdrawal cancels its pending
+              BUY remainder; protective EOD SELL batches are not withdrawable.</small>}
           </div><span className="pill">{batch.status}</span></div>)}</div>:
           <p className="hint">No paper batches yet.</p>}
       </section>

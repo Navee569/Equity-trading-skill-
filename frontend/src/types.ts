@@ -315,10 +315,35 @@ export interface SwingProtectedPosition {
   pending_exit_reason: string | null; pending_status: string | null;
   market_price_inr: number | null; market_price_at: string | null;
   market_price_provider: string | null;
+  market_mark_status?: 'FRESH'|'STALE'|'UNVERIFIED'|'OFF_SESSION'|'EOD_ONLY'|'NO_LIVE_MARK';
+  market_mark_age_seconds?: number | null;
+  market_mark_max_age_seconds?: number;
 }
 export interface OvernightAccount {
   portfolio_id: string; valuation_status: string;
+  pending_buy_orders?: number;
+  pending_buy_remaining_shares?: number;
+  staged_buy_actions?: number;
+  entry_cancel_audit?: {at:string;reason:string;strategy:string;
+    batch_id:string|null;blocked_order_ids:string[];
+    cancelled_pending_order_ids:string[];cancelled_remaining_shares:number;
+    staged_buy_actions_observed:number;protective_sell_orders_cancelled:0;
+    paper_only:true}[];
+  live_mark_max_age_seconds?: number;
+  live_mark_fresh_positions?: number;
+  live_mark_unavailable_positions?: number;
+  live_mark_checked_at?: string;
+  eod_risk_guard?: {
+    status:string;source_date:string;at:string;staged_batch_id:string;
+    confirmed_stops:{ticker:string;reason:string;quantity:number;stop_inr:number;
+      reference_close_inr:number;provider:string;source_date:string}[];
+    missing_evidence_tickers:string[];conflicting_order_tickers:string[];
+    pending_protective_tickers:string[];protected_sell_intents:string[];
+    paper_only:true;orders_possible:false;historical_eod_fill_performed:false;
+    staged_batch_mutated:false;
+  }|null;
   swing_protection?: {at:string;status:string;
+    readiness?:string;readiness_reason?:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
     fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];
@@ -327,6 +352,7 @@ export interface OvernightAccount {
     last_exit_source_quote_at?:string|null;cycle_duration_ms?:number|null}|null;
   swing_protected_positions?: SwingProtectedPosition[];
   positional_protection?: {at:string;status:string;
+    readiness?:string;readiness_reason?:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
     fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];

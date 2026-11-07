@@ -161,6 +161,22 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
         if order is not None and order["status"] in ("FILLED", "REJECTED", "CANCELLED"):
             outcomes.append({"ticker": ticker, "status": order["status"]})
             continue
+        from .overnight_eod_guard import blocks_new_buy
+        if blocks_new_buy(state, ticker):
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, real_clock().astimezone(IST),
+                              "UNRESOLVED_EOD_RISK_BLOCKS_ENTRY")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "EOD_RISK_UNRESOLVED_ENTRY_BLOCKED"})
+            continue
+        if broker.entry_invalidated(
+                order["signal_id"] if order is not None else identifier, identifier):
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, real_clock().astimezone(IST),
+                              "TERMINAL_EXIT_BLOCKS_REENTRY")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
+            continue
         current = real_clock().astimezone(IST)
         if read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]:
             if order is not None and order["status"] in ("PENDING", "PARTIAL"):

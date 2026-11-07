@@ -96,7 +96,8 @@ services:
     # Independent of scanner, AI committee and EOD worker availability.
     command: ["python", "-m", "india_trader", "swing-protection", "run", "--interval", "15"]
     healthcheck:
-      test: ["CMD", "python", "-m", "india_trader", "swing-protection", "health"]
+      # Process liveness is visible via CLI health; Docker checks readiness.
+      test: ["CMD", "python", "-m", "india_trader", "swing-protection", "ready"]
       interval: 60s
       timeout: 15s
       retries: 3
@@ -108,7 +109,8 @@ services:
     # Market-hours position protection is independent of weekly Clenow EOD reviews.
     command: ["python", "-m", "india_trader", "positional-protection", "run", "--interval", "15"]
     healthcheck:
-      test: ["CMD", "python", "-m", "india_trader", "positional-protection", "health"]
+      # A pending protective exit or degraded quote must be unhealthy.
+      test: ["CMD", "python", "-m", "india_trader", "positional-protection", "ready"]
       interval: 60s
       timeout: 15s
       retries: 3

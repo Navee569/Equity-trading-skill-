@@ -34,6 +34,68 @@ def _status_path(root, strategy="swing"):
     return Path(root) / "trader/state" / (strategy + "-protection-status.json")
 
 
+def _latch_recorded_crossing_without_quote(path, root, state, broker,
+                                           position, checked, result, strategy):
+    """Latch a recorded crossing when the next REST/stream quote is unavailable.
+
+    This does not use a historical quote for any paper execution. The
+    protective SELL remains PENDING until the regular fill path obtains
+    fresh orderbook and completed-bar evidence in a later cycle.
+    """
+    from .overnight_trigger_journal import pending_crossings, JournalError
+    ticker = position["ticker"]
+    events = pending_crossings(root / "trader/state", strategy, position, checked)
+    t1_left = max(0, position.get("t1_plan_quantity", 0) -
+                  position.get("t1_filled_quantity", 0))
+    priorities = ("STOP_OR_TRAIL", "TARGET", "TARGET_T1")
+    eligible = [e for e in events if e.get("reason") == "STOP_OR_TRAIL" or
+                strategy == "swing" and (e.get("reason") == "TARGET" or
+                e.get("reason") == "TARGET_T1" and t1_left > 0)]
+    if not eligible:
+        return False
+    crossed = min(eligible, key=lambda e: priorities.index(e["reason"]))
+    reason = crossed["reason"]
+    pending = broker.pending(ticker, "SELL")
+    prior = pending[0] if pending else None
+    if prior and (reason == "STOP_OR_TRAIL" and
+                  prior.get("reason") in ("TARGET", "TARGET_T1") or
+                  reason == "TARGET" and prior.get("reason") == "TARGET_T1"):
+        broker.cancel(prior, checked, "HIGHER_PRIORITY_JOURNALED_CROSSING")
+        prior = None
+    if prior is not None:
+        return True  # a saved protective SELL is already awaiting evidence
+    identifier = (("SWINGM|" if strategy == "swing" else "POSITIONALM|") +
+                  position["signal_id"] + "|" + reason + "|" + position["opened_at"])
+    if any(o["id"] == identifier for o in state["orders"]):
+        result["alerts"].append({"ticker": ticker,
+                                  "status": "PREVIOUS_JOURNAL_EXIT_INTENT_REQUIRES_REVIEW"})
+        return True
+    order = broker.submit({
+        "id": identifier, "ticker": ticker, "side": "SELL",
+        "signal_id": position["signal_id"], "source_strategy": strategy,
+        "instrument_id": position["instrument_id"],
+        "quantity": t1_left if reason == "TARGET_T1" else position["quantity"],
+        "reserved_inr": 0.0, "reason": reason,
+        "risk_fingerprint": identifier,
+        "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+        "crossing_id": crossed["id"],
+        "crossing_quote_at": crossed["source_quote_at"]}, checked)
+    if reason in ("STOP_OR_TRAIL", "TARGET"):
+        broker.invalidate_overnight_entry(
+            ticker, position["signal_id"], checked, order)
+    result.setdefault("trigger_events", []).append({
+        "id": crossed["id"], "ticker": ticker,
+        "reason": reason, "source_quote_at": crossed["source_quote_at"],
+        "execution_quote_reused": False, "latched_without_current_quote": True})
+    result["last_exit_trigger_at"] = checked.isoformat()
+    result["last_exit_source_quote_at"] = crossed["source_quote_at"]
+    result["pending_exits"].append({
+        "ticker": ticker, "remaining": order["quantity"],
+        "status": "JOURNALED_TRIGGER_AWAITING_FRESH_EXECUTABLE_DATA"})
+    _save(path, state)
+    return True
+
+
 def _quote(manager, ticker, observed_at, *, real_time=False):
     manager.now = None if real_time else observed_at
     doc = manager.fetch_quote(ticker, require_fresh=True,
@@ -147,6 +209,10 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             **_broker_settings(state), "intraday_book_required": True,
             "max_quote_age_seconds": MAX_QUOTE_AGE})
         result["positions_seen"] = len(state["positions"])
+        from .stream_cache import read_snapshot
+        stream_health = read_snapshot(root / "trader/state/market-stream-quotes.json")
+        if stream_health and stream_health.get("trigger_journal_status") == "DEGRADED":
+            result["alerts"].append({"ticker": "ALL", "status": "TRIGGER_JOURNAL_DEGRADED"})
         for position in list(state["positions"]):
             ticker = position["ticker"]
             checked = _clock(real_clock())
@@ -160,6 +226,16 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     KeyError, IndexError, OSError):
                 result["alerts"].append({"ticker": ticker,
                                           "status": "DATA_UNAVAILABLE"})
+                try:
+                    # A witnessed crossing must survive a later quote outage.
+                    # This path ONLY stages a SELL intent, never a fill.
+                    _latch_recorded_crossing_without_quote(
+                        path, root, state, broker, position, checked,
+                        result, strategy)
+                except (OvernightError, ValueError, TypeError, KeyError,
+                        IndexError, OSError):
+                    result["alerts"].append({"ticker": ticker,
+                                              "status": "TRIGGER_JOURNAL_UNAVAILABLE"})
                 continue
             if stamp < _stamp(position["opened_at"]):
                 result["alerts"].append({"ticker": ticker,
@@ -201,6 +277,32 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                           dec(doc["bid"]) >= target else
                       "TARGET_T1" if strategy == "swing" and t1 is not None and
                           t1_left > 0 and dec(doc["bid"]) >= t1 else None)
+            # Historical stream crossing == trigger evidence ONLY. Never use
+            # the journal's (possibly stale) quote to justify a paper fill.
+            from .overnight_trigger_journal import pending_crossings, JournalError
+            crossed = None
+            try:
+                observed_crossings = pending_crossings(
+                    root / "trader/state", strategy, position, checked)
+                priorities = ("STOP_OR_TRAIL", "TARGET", "TARGET_T1")
+                valid = [event for event in observed_crossings
+                         if event["reason"] in priorities and
+                         (event["reason"] == "STOP_OR_TRAIL" or
+                          strategy == "swing" and
+                          (event["reason"] != "TARGET_T1" or t1_left > 0))]
+                if valid:
+                    crossed = min(valid, key=lambda e: priorities.index(e["reason"]))
+                    if reason is None or priorities.index(crossed["reason"]) < priorities.index(reason):
+                        reason = crossed["reason"]
+                    result.setdefault("trigger_events", []).append({
+                        "id": crossed["id"], "ticker": ticker,
+                        "reason": crossed["reason"],
+                        "source_quote_at": crossed["source_quote_at"],
+                        "received_at": crossed["received_at"],
+                        "execution_quote_reused": False})
+            except (JournalError, OSError, ValueError):
+                result["alerts"].append({"ticker": ticker,
+                                          "status": "TRIGGER_JOURNAL_UNAVAILABLE"})
             if (strategy == "positional" and target is not None and
                     dec(doc["bid"]) >= target and reason is None):
                 # The 3R adapter bracket is not an approved Clenow exit.
@@ -235,9 +337,22 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "source_strategy": strategy,
                     "reason": reason,
                     "risk_fingerprint": identifier,
-                    "execution_model": "MARKET_HOURS_PAPER_DEPTH"},
+                    "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+                    "crossing_id": crossed["id"] if crossed and reason == crossed["reason"] else None,
+                    "crossing_quote_at": crossed["source_quote_at"]
+                        if crossed and reason == crossed["reason"] else None},
                     checked)
-                _save(path, state)
+            # Same atomic write: terminal intent, BUY remainder cancellation,
+            # and the permanent signal-level block. Also repairs pre-upgrade
+            # portfolios where a terminal SELL was left pending.
+            if order.get("reason") in ("STOP_OR_TRAIL", "TARGET"):
+                cancelled = broker.invalidate_overnight_entry(
+                    ticker, position["signal_id"], checked, order)
+                if cancelled:
+                    result.setdefault("entry_invalidations", []).append({
+                        "ticker": ticker, "cancelled_buy_orders": cancelled,
+                        "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
+            _save(path, state)
             result["last_exit_trigger_at"] = order["submitted_at"]
             result["last_exit_source_quote_at"] = doc["time"]
             remaining = order["quantity"] - order["filled_quantity"]
@@ -287,8 +402,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                                    for e in result["entry_events"])
                             else "MONITOR_OK")
         prior_protection = state.get(strategy + "_protection") or {}
+        from .overnight_monitor_readiness import assess
+        readiness_info = assess(root, strategy, result, _clock(real_clock()))
         state[strategy + "_protection"] = {
             "at": _clock(real_clock()).isoformat(),
+            "readiness": readiness_info["readiness"],
+            "readiness_reason": readiness_info["readiness_reason"],
             "last_exit_trigger_at": (result.get("last_exit_trigger_at") or
                                      prior_protection.get("last_exit_trigger_at")),
             "last_exit_fill_at": (result.get("last_exit_fill_at") or
@@ -313,24 +432,50 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
 
 
 def health(root, *, now=None, max_age_seconds=180, strategy="swing"):
+    """Liveness + readiness metadata, with no side effects or broker calls.
+
+    Informational liveness remains available even when risk protection is
+    degraded; the separate `readiness()` must be used for Docker gating.
+    """
     current = _clock(now)
     path = _status_path(root, strategy)
-    if not path.is_file() or path.is_symlink():
-        raise OvernightError("SWING_MONITOR_HEARTBEAT_MISSING")
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    at = _stamp(doc["at"])
-    if not -30 <= (current - at).total_seconds() <= max_age_seconds:
-        raise OvernightError("SWING_MONITOR_HEARTBEAT_STALE")
-    if doc.get("orders_possible") is not False or doc.get("paper_only") is not True:
-        raise OvernightError("SWING_MONITOR_HEARTBEAT_INVALID")
-    return {"status": doc["status"], "age_seconds": round((current-at).total_seconds(), 1),
-            "orders_possible": False}
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
+        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_MISSING_OR_OVERSIZED")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        at = _stamp(doc["at"])
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_INVALID") from exc
+    age = (current - at).total_seconds()
+    if not -30 <= age <= max_age_seconds:
+        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_STALE")
+    if (not isinstance(doc, dict) or doc.get("paper_only") is not True or
+            doc.get("orders_possible") is not False or
+            doc.get("strategy") != strategy or
+            doc.get("portfolio_id") != "overnight-" + strategy):
+        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_IDENTITY_INVALID")
+    from .overnight_monitor_readiness import assess, ReadinessEvidenceError
+    try:
+        gate = assess(root, strategy, doc, current)
+    except (ReadinessEvidenceError, ValueError, TypeError, OSError) as exc:
+        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_RISK_INVALID") from exc
+    return {"status": doc["status"], "age_seconds": round(age, 1),
+            "liveness": "ALIVE", **gate}
+
+
+def readiness(root, *, now=None, max_age_seconds=180, strategy="swing"):
+    """Return only safe readiness, or raise to produce a nonzero exit code."""
+    details = health(root, now=now, max_age_seconds=max_age_seconds,
+                     strategy=strategy)
+    if details["readiness"] not in ("READY", "READY_OFF_SESSION", "IDLE_UNCONFIGURED"):
+        raise OvernightError("OVERNIGHT_MONITOR_NOT_READY")
+    return details
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m india_trader swing-protection")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("once", "run", "health"):
+    for name in ("once", "run", "health", "ready"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=".")
         p.add_argument("--strategy", choices=("swing", "positional"), default="swing")
@@ -338,8 +483,9 @@ def main(argv=None):
             p.add_argument("--interval", type=int, default=15)
     args = parser.parse_args(argv)
     try:
-        if args.cmd == "health":
-            print(json.dumps(health(args.root, strategy=args.strategy), allow_nan=False))
+        if args.cmd in ("health", "ready"):
+            probe = readiness if args.cmd == "ready" else health
+            print(json.dumps(probe(args.root, strategy=args.strategy), allow_nan=False))
             return 0
         if args.cmd == "run" and not 5 <= args.interval <= 120:
             raise OvernightError("SWING_MONITOR_INTERVAL_OUT_OF_BOUNDS")

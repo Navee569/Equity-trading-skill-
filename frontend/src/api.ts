@@ -48,14 +48,24 @@ export async function saveSettings(token: string, section: string, payload: unkn
   return result.restart_workers ? 'Saved. Restart the affected background worker to apply it.' : 'Saved.';
 }
 
-export async function setEntryHalt(token: string, halted: boolean): Promise<void> {
+export async function setEntryHalt(token: string, halted: boolean): Promise<string> {
   const response = await fetch('/api/controls/entry-halt', {
     method: 'PUT',
     headers: { ...headers(token), 'Content-Type': 'application/json' },
     body: JSON.stringify({ halted, reason: halted ? 'Dashboard emergency stop' : 'Dashboard resumed entries' }),
   });
-  const result = await response.json() as { detail?: string };
+  const result = await response.json() as {
+    detail?: string; status?: string;
+    entry_revocation?: { unresolved_ledger_errors?: string[] };
+  };
   if (!response.ok) throw new Error(result.detail || 'Could not update entry stop');
+  if (result.status === 'REVOCATION_INCOMPLETE') return (
+    'Entry HALT persisted, but some BUY cancellations could not be confirmed (' +
+    (result.entry_revocation?.unresolved_ledger_errors||[]).join(', ') +
+    '). Review ledger status; no new BUYs should be allowed while halted.');
+  return halted
+    ? 'New paper BUYs halted. Outstanding Intraday, Swing and Positional BUY remainders revoked; protective SELLs stay active.'
+    : 'New paper BUYs resumed; previously cancelled batches and orders are NOT restored.';
 }
 
 export interface CredentialState {
@@ -227,6 +237,23 @@ export async function initializeOvernight(
     throw new Error(result.detail||'Overnight paper account unavailable');
   }
 }
+export async function cancelPendingOvernightBuys(
+  token:string, strategy:'swing'|'positional',
+): Promise<{status:string;cancelled_pending_buys:number;
+  cancelled_remaining_shares:number;newly_blocked_entry_ids:number;
+  staged_buy_actions_observed:number;audit_recorded:boolean}> {
+  const response=await fetch('/api/overnight/'+strategy+'/cancel-buys',{
+    method:'POST',headers:{...headers(token),'Content-Type':'application/json'},
+    body:JSON.stringify({confirmation:'CANCEL PENDING PAPER BUYS'}),
+  });
+  const result=await response.json() as {detail?:string;status:string;
+    cancelled_pending_buys:number;cancelled_remaining_shares:number;
+    newly_blocked_entry_ids:number;staged_buy_actions_observed:number;
+    audit_recorded:boolean};
+  if(!response.ok) throw new Error(result.detail||'Paper BUY cancellation incomplete');
+  return result;
+}
+
 export async function cancelOvernightBatch(
   token:string,strategy:'swing'|'positional',batchId:string,
 ): Promise<void> {

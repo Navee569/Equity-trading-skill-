@@ -46,7 +46,11 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     <label className="check-row"><input type="checkbox" checked={config.automation_enabled}
       onChange={e=>setConfig({...config,automation_enabled:e.target.checked})} />
       <span><strong>Check for ideas after each market day</strong>
-        <small>When on, the running overnight worker scans after the market closes. Each strategy also needs its own paper account.</small></span></label>
+        <small>ON permits future EOD scans. OFF prevents NEW scans only: it does not
+          withdraw previously staged BUY/SELL batches or cancel already submitted paper orders.
+          To stop existing BUY intentions, use the per-strategy Cancel pending paper BUYs control
+          on the Swing/Positional desk or the global Stop new entries safety switch.
+          Protective SELLs remain active.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.universe_enabled}
       onChange={e=>setConfig({...config,universe_enabled:e.target.checked})} />
       <span><strong>Check every NSE stock after midnight</strong>
@@ -63,7 +67,9 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
       <h3>{mode==='swing'?'Swing':'Positional'} trading</h3>
       <label className="check-row"><input type="checkbox" checked={config[mode].enabled}
         onChange={e=>change(mode,'enabled',e.target.checked)} />
-        <span><strong>Look for {mode} ideas</strong><small>Turning this on permits this strategy to scan when automatic checks are enabled.</small></span></label>
+        <span><strong>Look for {mode} ideas</strong><small>Turning this OFF stops future scans only.
+          Existing staged batch BUYs and pending BUY orders remain eligible until you explicitly
+          cancel those BUYs or use the global emergency halt. SELL protection still runs.</small></span></label>
       <label className="field"><span>Stock names to check when full-market scanning is off</span>
         <input value={config[mode].symbols.join(', ')}
           onChange={e=>change(mode,'symbols',e.target.value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean))} />

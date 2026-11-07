@@ -140,7 +140,21 @@ class StreamQuoteCache:
             row["orders_possible"] = False
             first = quote["ticker"] not in self.doc["quotes"]
             self.doc["quotes"][quote["ticker"]] = row
+            # Store validated threshold crossings DURABLY before a later
+            # 15s monitor poll can overwrite the latest-quote snapshot.
+            from .overnight_trigger_journal import capture_crossings, JournalError
+            try:
+                capture_crossings(self.path.parent, row, self.now())
+                # A prior failed durable append cannot be silently cleared
+                # just because a later quote required no journal write.
+                if self.doc.get("trigger_journal_status") != "DEGRADED":
+                    self.doc["trigger_journal_status"] = "OK"
+            except (JournalError, OSError, ValueError):
+                self.doc["trigger_journal_status"] = "DEGRADED"
             clock = time.monotonic()
-            if first or clock - self._last_quote_write >= 0.5:
+            if (first or clock - self._last_quote_write >= 0.5 or
+                    self.doc.get("trigger_journal_status") == "DEGRADED"):
+                # Do not conceal a trigger-journal write failure behind
+                # the normal high-frequency snapshot update throttle.
                 self._write()
                 self._last_quote_write = clock

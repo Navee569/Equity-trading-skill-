@@ -150,6 +150,23 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
             outcomes.append({"ticker": ticker, "status": order["status"]})
             continue
+        if side == "BUY":
+            from .overnight_eod_guard import blocks_new_buy
+            if blocks_new_buy(state, ticker):
+                if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                    broker.cancel(order, real_clock().astimezone(IST),
+                                  "UNRESOLVED_EOD_RISK_BLOCKS_ENTRY")
+                    _save(root, state)
+                outcomes.append({"ticker": ticker, "status": "EOD_RISK_UNRESOLVED_ENTRY_BLOCKED"})
+                continue
+        if side == "BUY" and broker.entry_invalidated(
+                order["signal_id"] if order is not None else identifier, identifier):
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, real_clock().astimezone(IST),
+                              "TERMINAL_EXIT_BLOCKS_REENTRY")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
+            continue
         current = real_clock().astimezone(IST)
         if (current.date() != eligible or
                 not time(9, 15) <= current.time() < time(15, 30)):
