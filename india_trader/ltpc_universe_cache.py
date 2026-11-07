@@ -91,6 +91,7 @@ class UniverseLtpcCache:
                     "symbols": [], "quotes": {}, "updated_at": self.now().isoformat(),
                     "paper_only": True, "orders_possible": False}
         self.lock = Lock()
+        self._symbol_set = set()
         self.last_write = 0.0
         self.persist_seconds = persist_seconds
 
@@ -118,6 +119,7 @@ class UniverseLtpcCache:
         with self.lock:
             self.doc.update(status=status, provider=None,
                             symbols=unique, quotes={})
+            self._symbol_set = set(unique)
             self._write()
 
     def on_status(self, event):
@@ -144,7 +146,7 @@ class UniverseLtpcCache:
         with self.lock:
             ticker = quote.get("ticker")
             if (self.doc["status"] != "CONNECTED" or
-                    ticker not in self.doc["symbols"]):
+                    ticker not in self._symbol_set):
                 return
             received = self.now()
             try:

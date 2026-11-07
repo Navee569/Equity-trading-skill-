@@ -264,6 +264,11 @@ class SingleSocketBridgeTests(unittest.TestCase):
             self.assertEqual(len(made), 1)  # still ONE persistent socket
             self.assertEqual(made[0].changes, [(ticker(1),)])
             self.assertEqual(bridge.cache.doc["symbols"], [ticker(1)])
+            plan = json.loads(bridge.plan_path.read_text())
+            self.assertEqual(plan["covered"], 2000)
+            self.assertEqual(plan["ltpc"], 1999)
+            self.assertEqual(plan["full"], 1)
+            self.assertEqual(plan["unprotected_full_overflow"], 0)
         finally:
             bridge.stop()
 
