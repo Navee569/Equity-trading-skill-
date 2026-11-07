@@ -445,11 +445,10 @@ def main(argv=None):
         if args.command == "worker":
             if args.max_cycles is not None and args.max_cycles < 1:
                 raise DeploymentError("max-cycles must be positive")
+            # Scanner only runs research cycles. The dedicated market_stream
+            # service owns the sole 2,000-key Upstox socket to avoid duplicate
+            # connections and conflicting quote-cache writers.
             bridge = None
-            if args.role == "scanner":
-                from .market_stream_bridge import MarketStreamBridge
-                bridge = MarketStreamBridge(root / "trader/state/market-engine.json",
-                                            credentials=_secret_environment(root=root))
             try:
                 count = 0
                 while not stop_requested.is_set():

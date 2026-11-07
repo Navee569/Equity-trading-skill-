@@ -59,6 +59,21 @@ services:
       retries: 3
       start_period: 30s
 
+  market_stream:
+    <<: *paper-service
+    stop_grace_period: 30s
+    # Single read-only mixed LTPC/full socket owner. Scanner/AI never own it.
+    command: ["python", "-m", "india_trader.market_stream_bridge", "run", "--interval", "2"]
+    depends_on:
+      session_runtime:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "india_trader.market_stream_bridge", "health"]
+      interval: 45s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
   scanner:
     <<: *paper-service
     stop_grace_period: 9m

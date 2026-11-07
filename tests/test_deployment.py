@@ -37,7 +37,7 @@ class DeploymentTests(unittest.TestCase):
         path.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
         return path
 
-    def test_scanner_worker_keeps_socket_bridge_across_child_cycle(self):
+    def test_scanner_worker_does_not_open_duplicate_universe_socket(self):
         from india_trader import deployment
         calls = []
 
@@ -57,8 +57,7 @@ class DeploymentTests(unittest.TestCase):
                 patch.object(deployment, "run_cycle",
                              return_value={"consecutive_failures": 0}):
             self.assertEqual(deployment.main(["worker", "scanner", "--max-cycles", "1"]), 0)
-        self.assertEqual(calls, [("start", "market-engine.json"), ("sync",),
-                                 ("sync",), ("stop",)])
+        self.assertEqual(calls, [])  # dedicated market_stream process is owner
 
     def test_worker_records_checked_paper_snapshot_and_health(self):
         paper = _blank(load_config(self.root / "examples/paper_lifecycle_config.json"))

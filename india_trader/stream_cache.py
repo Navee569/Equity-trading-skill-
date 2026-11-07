@@ -108,6 +108,17 @@ class StreamQuoteCache:
             self.doc.update(provider=None, status=status, symbols=list(symbols), quotes={})
             self._write()
 
+    def configure_symbols(self, symbols):
+        """Atomically revoke demoted full-depth quotes without disconnecting."""
+        wanted = list(dict.fromkeys(symbols))
+        if len(wanted) > 100:
+            raise ValueError("detailed quote cache limited to 100 instruments")
+        with self.lock:
+            self.doc["symbols"] = wanted
+            self.doc["quotes"] = {k: row for k, row in self.doc["quotes"].items()
+                                  if k in wanted}
+            self._write()
+
     def on_status(self, event):
         with self.lock:
             provider = event.get("provider")

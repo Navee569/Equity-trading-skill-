@@ -227,8 +227,24 @@ class ContinuousMarketEngine:
         watched = [item["ticker"] for item in self.state.get("premarket", {}).get("watchlist", [])
                    if item.get("ticker") in self.symbols]
         ordered = list(dict.fromkeys(watched + self.symbols))
-        batch = [ordered[(start + i) % len(ordered)] for i in range(size)]
-        self.state["broad_cursor"] = (start + size) % len(self.symbols)
+        # LTPC is a cheap preliminary ordering hint, NOT a trade signal.
+        # Reserve >= half each broad cycle for fair rotating coverage so
+        # volatile tickers cannot permanently starve the rest of the NSE EQ
+        # universe. The existing completed-candle checks remain mandatory.
+        from .ltpc_universe_cache import top_movers
+        movers = top_movers(
+            self.state_path.with_name("market-ltpc-universe.json"),
+            now, self.symbols, limit=size // 2)
+        rotating = size - len(movers)
+        scan = [ordered[(start + i) % len(ordered)] for i in range(rotating)]
+        batch = list(dict.fromkeys(scan + movers))
+        cursor = rotating
+        while len(batch) < size and cursor < len(ordered):
+            sym = ordered[(start + cursor) % len(ordered)]
+            if sym not in batch:
+                batch.append(sym)
+            cursor += 1
+        self.state["broad_cursor"] = (start + max(1, rotating)) % len(self.symbols)
         seen = set(self.state.get("broad_scanned_symbols", []))
         self.state["broad_scanned_symbols"] = [ticker for ticker in self.symbols
                                                   if ticker in seen or ticker in batch]
@@ -446,9 +462,10 @@ class ContinuousMarketEngine:
         # Keep the final entry cutoff conservative, never using CAS auctions.
         start = datetime.combine(now.date(), opening, IST)
         first_broad = (start + timedelta(minutes=20)).time()
-        last_signal = min(
-            (datetime.combine(now.date(), closing, IST) -
-             timedelta(minutes=5)).time(), LAST_NEW_SIGNAL)
+        last_signal = (datetime.combine(now.date(), closing, IST) -
+                       timedelta(minutes=5)).time()
+        if opening == SESSION_OPEN:
+            last_signal = min(last_signal, LAST_NEW_SIGNAL)
         active = eligible and opening <= now.time() < closing
         if eligible and time(8, 30) <= now.time() < opening and \
                 self.state.get("premarket", {}).get("status") == "NOT_RUN":

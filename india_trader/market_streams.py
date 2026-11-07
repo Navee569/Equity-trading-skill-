@@ -29,7 +29,7 @@ def _stamp(value):
 
 
 def _quote(ticker, provider, price, when, now, bid=None, ask=None,
-           bid_quantity=None, ask_quantity=None):
+           bid_quantity=None, ask_quantity=None, prev_close=None):
     px = float(price)
     if not math.isfinite(px) or px <= 0:
         raise DataError("stream quote price is invalid")
@@ -53,7 +53,13 @@ def _quote(ticker, provider, price, when, now, bid=None, ask=None,
     ask_quantity = int(ask_quantity) if ask_quantity is not None else None
     if (bid_quantity is not None or ask_quantity is not None) and (bid is None or ask is None):
         raise DataError("stream depth quantity has no book price")
+    try:
+        cp = float(prev_close) if prev_close is not None else None
+        cp = cp if cp is None or math.isfinite(cp) and cp > 0 else None
+    except (ValueError, TypeError):
+        cp = None
     return {"ticker": ticker, "provider": provider, "price": px,
+            "prev_close": cp,
             "bid_quantity": bid_quantity, "ask_quantity": ask_quantity,
             "bid": bid, "ask": ask,
             "time": at.isoformat(), "age_seconds": round(age, 1),
@@ -91,7 +97,8 @@ def parse_upstox_message(message, key_to_ticker, now=None, ignore_invalid_quotes
             bid_q = top.get("bidQ", top.get("bid_q")) if isinstance(top, dict) else None
             ask_q = top.get("askQ", top.get("ask_q")) if isinstance(top, dict) else None
             result.append(_quote(key_to_ticker[key], "UPSTOX", ltpc["ltp"], ltpc["ltt"],
-                                 now, bid, ask, bid_q, ask_q))
+                                 now, bid, ask, bid_q, ask_q,
+                                 prev_close=ltpc.get("cp")))
         except (DataError, KeyError, TypeError, ValueError, OverflowError):
             if not ignore_invalid_quotes:
                 raise
@@ -285,6 +292,11 @@ class ReadOnlyStreamSupervisor:
                     worker.start()
                     started = clock_time.monotonic()
                     while not self.stop_event.is_set() and not self._disconnected.wait(1):
+                        # Optional mixed-mode controller runs on the one owning
+                        # stream loop; never call SDK change_mode from the scanner.
+                        mode_sync = getattr(self, "_sync_modes", None)
+                        if mode_sync is not None:
+                            mode_sync()
                         if (not worker.is_alive() and not self._connected.is_set() and
                                 clock_time.monotonic() - started > 15) or \
                                 _clock(self.now) - self._last_tick > \
