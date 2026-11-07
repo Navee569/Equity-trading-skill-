@@ -60,7 +60,20 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
             self._had_quote = True
             self.manager.health.record("UPSTOX", "OK", now)
         for row in rows:
-            self.on_quote(row)
+            try:
+                self.on_quote(row)
+            except (OSError, ValueError, TypeError, OverflowError, RuntimeError):
+                # A protective quote persistence/crossing failure must never
+                # leave a stale CONNECTED socket feeding old executable data.
+                # Disconnect first even if the status/audit disk is also bad.
+                self._disconnected.set()
+                self.manager.health.record("UPSTOX", "FAILED", now, "INVALID_DATA")
+                try:
+                    self._status("UPSTOX", "DISCONNECTED", "PROTECTIVE_PIPELINE_FAILED")
+                except (OSError, ValueError):
+                    # An audit-file failure must not prevent socket teardown.
+                    pass
+                return
 
     def _identity_snapshot(self):
         with self._rotation_lock:
@@ -165,6 +178,12 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
             for chunk in self._chunks(remove):
                 self._socket.unsubscribe(list(chunk))
             for chunk in self._chunks(add):
+                # The SDK can deliver a new Full snapshot synchronously with
+                # subscribe(). Install exact key mappings BEFORE the call so
+                # an early protected-position tick is not discarded.
+                with self._rotation_lock:
+                    self._active_identities.update(
+                        (key, allowed[key]) for key in chunk)
                 self._socket.subscribe(list(chunk), "full")
             self.on_transition("SENT", tuple(s for s in wanted if s not in old_symbols))
             with self._rotation_lock:

@@ -654,9 +654,26 @@ class AICommittee:
         if not execute:
             return {**base, "status": "INPUT_VALIDATED_NO_MODEL_CALL", "decisions": [],
                     "candidate_ids": [c["candidate_id"] for c in candidates]}
-        from .market_scanner import trading_day
+        from .market_scanner import session as cash_session
         from .market_engine import SESSION_OPEN, LAST_NEW_SIGNAL
-        if not trading_day(now.date())[0] or not SESSION_OPEN <= now.time() <= LAST_NEW_SIGNAL:
+        # Reuse the exchange-evidenced continuous-session window, including
+        # independently verified NSE special trading days. Static normal
+        # hours must never reject a genuinely opened Sunday cash session.
+        root = (self.state_path.parents[2]
+                if self.state_path.parent.name == "state" and
+                self.state_path.parent.parent.name == "trader"
+                else Path.cwd())
+        bounds = cash_session(now.date(), now=now, root=root)
+        if bounds:
+            opening, closing = bounds
+            close_limit = (datetime.combine(now.date(), closing, IST) -
+                           timedelta(minutes=5)).time()
+            if opening == SESSION_OPEN:
+                close_limit = min(close_limit, LAST_NEW_SIGNAL)
+        else:
+            opening, close_limit = None, None
+        if (opening is None or close_limit is None or
+                not opening <= now.time() < close_limit):
             result = {**base, "status": "SESSION_CLOSED_NO_SELECTION", "decisions": []}
             state["last_run"] = result
             _save(self.state_path, state)
@@ -729,8 +746,10 @@ class AICommittee:
                 candidate = by_id[row["candidate_id"]]
                 latest = _stamp(candidate["trigger_at"], "TRIGGER_TIME") + \
                          timedelta(seconds=self.config["max_evidence_age_seconds"])
-                from .market_engine import LAST_NEW_SIGNAL
-                session_cutoff = datetime.combine(decided_at.date(), LAST_NEW_SIGNAL, IST)
+                # Expire decisions before the *verified* actual session end.
+                # Special sessions may be earlier or later than 15:10 IST.
+                session_cutoff = datetime.combine(
+                    decided_at.date(), close_limit, IST)
                 expires = min(decided_at + timedelta(seconds=row["valid_for_seconds"]),
                               latest, session_cutoff)
                 if expires <= decided_at:

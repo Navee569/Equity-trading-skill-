@@ -293,6 +293,56 @@ class FakeSdkModeTests(unittest.TestCase):
         self.assertEqual(supervisor._active_identities, {})
 
 
+class StreamCallbackFailureTests(unittest.TestCase):
+    def test_protective_callback_exception_disconnects_and_rejects_old_data(self):
+        ticker = sym(1)
+        identity = "NSE_EQ|" + isin(1)
+        statuses = []
+        with tempfile.TemporaryDirectory() as tmp:
+            supervisor = FullRotationSupervisor(
+                universe(2), [], lambda _: (_ for _ in ()).throw(
+                    OSError("protective ledger disk unavailable")),
+                on_status=statuses.append, now=NOW,
+                audit_path=Path(tmp) / "events.jsonl")
+            supervisor._active_provider = "UPSTOX"
+            packet = {"feeds": {identity: {"ltpc": {
+                "ltp": 100.0, "cp": 99.0,
+                "ltt": str(int(NOW.timestamp()*1000))}}}}
+            supervisor._message("UPSTOX", packet, {identity: ticker})
+            self.assertTrue(supervisor._disconnected.is_set())
+            self.assertEqual(statuses[-1]["status"], "DISCONNECTED")
+            self.assertEqual(statuses[-1]["reason"], "PROTECTIVE_PIPELINE_FAILED")
+
+    def test_subscribe_callback_first_quote_is_routed_not_discarded(self):
+        ticker1, ticker2 = sym(1), sym(2)
+        quotes = []
+        supervisor = FullRotationSupervisor(
+            universe(3), [], quotes.append, now=NOW, dwell_seconds=5)
+        supervisor._active_provider = "UPSTOX"
+        # Force narrow, two-key synthetic pages without changing the
+        # actual official 2,000-key production capacity.
+        supervisor.plan = make_pages(universe(3), capacity=2)
+        supervisor._page = 0
+        supervisor._active_symbols = supervisor.plan.pages[0]
+        supervisor._active_identities = supervisor._identity_map(
+            supervisor._active_symbols)
+        class SynchronousSocket:
+            def unsubscribe(self, symbols):
+                pass
+            def subscribe(self, identities, mode):
+                for identity in identities:
+                    packet = {"feeds": {identity: {"ltpc": {
+                        "ltp": 101.0, "cp": 100.0,
+                        "ltt": str(int(NOW.timestamp()*1000))}}}}
+                    supervisor._message("UPSTOX", packet,
+                                        supervisor._identity_snapshot())
+        supervisor._socket = SynchronousSocket()
+        supervisor._connected.set()
+        supervisor._last_rotation -= 10
+        supervisor._sync_subscriptions()
+        self.assertIn(sym(2), [row["ticker"] for row in quotes])
+
+
 class RotationLatencyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
