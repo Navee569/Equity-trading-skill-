@@ -324,6 +324,11 @@ def stage(root, strategy, report, *, now=None):
             "settlement_session": None,
             "settled_at": clock.isoformat() if review_only else None,
         }
+        if strategy == "swing":
+            # Capture the execution model when staging. Later UI changes
+            # never silently convert already-staged legacy paper batches.
+            from .overnight_settings import load as load_overnight_settings
+            batch["execution_model"] = load_overnight_settings(root)["swing_entry_model"]
         state["overnight_batches"].append(batch)
         if review_only:
             # A valid source review with no orders is still a completed
@@ -336,7 +341,11 @@ def stage(root, strategy, report, *, now=None):
                     "batch_id": identifier, "orders_possible": False,
                     "weekly_reviews": state["weekly_reviews"]}
         return {"status": "STAGED", "strategy": strategy, "batch_id": identifier,
-                "actions": len(actions), "earliest_fill": "NEXT_COMPLETED_NSE_SESSION_CLOSE",
+                "actions": len(actions),
+                "earliest_fill": ("NEXT_ELIGIBLE_NSE_SESSION_INTRADAY"
+                    if batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"
+                    else "NEXT_COMPLETED_NSE_SESSION_CLOSE"),
+                "execution_model": batch.get("execution_model", "NEXT_COMPLETED_SESSION_CLOSE"),
                 "orders_possible": False}
 
 
@@ -524,6 +533,10 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         if len(staged) != 1:
             raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
         batch = staged[0]
+        if strategy == "swing" and batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
+            return {"status": "WAIT_INTRADAY_SWING_ENTRY", "strategy": strategy,
+                    "batch_id": batch["id"], "orders_possible": False,
+                    "paper_only": True}
         if strategy == "swing" and any(
                 o.get("id", "").startswith("SWINGM|") and o.get("side") == "SELL" and
                 o.get("status") in ("PENDING", "PARTIAL") for o in state["orders"]):
@@ -856,7 +869,7 @@ def overview(root, strategy):
             "weekly_reviews": state["weekly_reviews"],
             "batches": [{key: b.get(key) for key in
                          ("id", "status", "source_date", "settlement_session", "simulated_fills",
-                          "cancel_reason")}
+                          "cancel_reason", "execution_model")}
                         for b in state["overnight_batches"]],
         }
 

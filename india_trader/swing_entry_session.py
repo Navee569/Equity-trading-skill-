@@ -1,0 +1,223 @@
+"""Opt-in Swing next-session intraday paper entries.
+
+Existing EOD research and NEXT_COMPLETED_SESSION_CLOSE settlement are unchanged.
+This module only handles batches explicitly marked NEXT_SESSION_INTRADAY_PAPER.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_FLOOR
+
+from .auto_paper_broker import dec, money
+from .core import IST
+from .entry_control import control_path, read_control
+from .market_scanner import trading_day
+from .overnight_paper import _policy, _stamp, _date, _pct_floor, OvernightError
+from .paper_costs import fill_charges
+from .paper_lifecycle import _save
+
+MODEL = "NEXT_SESSION_INTRADAY_PAPER"
+END_OF_SESSION = "15:30"
+
+
+def first_session(source_day):
+    cursor = source_day + timedelta(days=1)
+    for _ in range(15):
+        if trading_day(cursor)[0]:
+            return cursor
+        cursor += timedelta(days=1)
+    raise OvernightError("SWING_NEXT_SESSION_CALENDAR_UNAVAILABLE")
+
+
+def _pending_batch(state):
+    batches = [b for b in state["overnight_batches"]
+               if b["status"] == "STAGED" and b.get("execution_model") == MODEL]
+    if len(batches) > 1:
+        raise OvernightError("MULTIPLE_ACTIVE_SWING_ENTRY_BATCHES")
+    return batches[0] if batches else None
+
+
+def _finish(state, broker, batch, now):
+    """Expire unfilled requests; do not undo shares already held."""
+    filled = 0
+    for item in batch["actions"]:
+        for order in state["orders"]:
+            if order.get("id") == "SWINGE|" + batch["id"] + "|" + item["ticker"]:
+                filled += order["filled_quantity"]
+                if order["status"] in ("PENDING", "PARTIAL"):
+                    broker.cancel(order, now, "NEXT_SESSION_INTRADAY_ENTRY_EXPIRED")
+    batch.update({
+        "status": "SETTLED" if filled > 0 else "EXPIRED",
+        "settlement_session": now.date().isoformat(),
+        "settled_at": now.isoformat(),
+        "simulated_fills": sum(1 for event in state["events"]
+                               if event.get("kind") == "SIMULATED_FILL" and
+                               event.get("order_id", "").startswith(
+                                   "SWINGE|" + batch["id"] + "|")),
+        "execution_model": MODEL})
+    state["last_settlement_session"] = now.date().isoformat()
+
+
+def expire_if_due(root, state, broker, now):
+    batch = _pending_batch(state)
+    if not batch:
+        return None
+    target_day = first_session(_date(batch["source_date"]))
+    if now.date() > target_day or (now.date() == target_day and
+                                   now.time().isoformat(timespec="minutes") >= END_OF_SESSION):
+        _finish(state, broker, batch, now)
+        _save(root, state)
+        return {"status": batch["status"], "batch_id": batch["id"],
+                "execution_model": MODEL}
+    return None
+
+
+def _budget(state, broker, plan, quote):
+    """Use the existing overnight capital/risk schedule and delivery charges."""
+    policy = _policy(state)
+    entry = money(plan["reference_close"])
+    stop, target = money(plan["stop"]), money(plan["target"])
+    ask = money(quote["ask"])
+    if not stop < entry < target:
+        return 0, None, "SWING_ENTRY_BRACKET_INVALID"
+    if ask < entry:
+        return 0, None, "AWAITING_SWING_BUY_STOP_TRIGGER"
+    max_gap = min(entry * (1 + dec(policy["max_gap_pct"]) / 100),
+                  entry + (entry - stop) / 2)
+    if ask > max_gap:
+        return 0, None, "SWING_ENTRY_GAP_EXCEEDED"
+    slip = dec(policy["slippage_bps_per_side"]) / 10000
+    expected = money(ask * (1 + slip))
+    if not stop < expected < target:
+        return 0, None, "SWING_ENTRY_BRACKET_INVALIDATED"
+    if state["positions"] and len(state["positions"]) >= policy["max_positions"]:
+        return 0, None, "SWING_MAX_POSITIONS"
+    cash = dec(broker.available_cash())
+    # Conservative valuation for unmarked pre-EOD holdings: never count
+    # unrealized price increases as entry capital.
+    exposure = sum(dec(p["average_cost_inr"]) * p["quantity"] for p in state["positions"])
+    equity = dec(state["cash_inr"]) + exposure
+    risk_room = equity * dec(policy["max_loss_per_buy_pct"]) / 100
+    position_room = equity * dec(policy["max_position_pct"]) / 100
+    portfolio_room = equity * dec(policy["max_portfolio_exposure_pct"]) / 100 - exposure
+    cash_room = cash - equity * dec(policy["cash_buffer_pct"]) / 100
+    qty = min(plan["quantity"],
+              _pct_floor(position_room, expected),
+              _pct_floor(portfolio_room, expected),
+              _pct_floor(cash_room, expected * Decimal("1.02")),
+              _pct_floor(risk_room - Decimal("2"), expected - stop))
+    schedule = state["overnight_cost_schedule"]
+    while qty > 0:
+        fee = dec(fill_charges(schedule, "BUY", money(expected * qty))["total_inr"])
+        reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal("0.01"))
+        reserve = money(reserve_unit * qty)
+        risk = money(qty * (expected - stop) + fee + Decimal("1"))
+        if (reserve <= cash_room and reserve <= cash and risk <= risk_room and
+                reserve > 0 and reserve_unit > expected):
+            return qty, (reserve_unit, reserve, risk, expected), "READY"
+        qty -= 1
+    return 0, None, "SWING_RISK_OR_CASH_LIMIT"
+
+
+def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loader,
+            *, real_time=False):
+    """Called under the isolated Swing ledger lock, after protective exits."""
+    batch = _pending_batch(state)
+    if batch is None:
+        return []
+    if expire_if_due(root, state, broker, now):
+        return [{"batch_id": batch["id"], "status": "EXPIRED_OR_SETTLED"}]
+    eligible = first_session(_date(batch["source_date"]))
+    if now.date() < eligible:
+        return [{"batch_id": batch["id"], "status": "WAIT_NEXT_SESSION"}]
+    if now.date() != eligible:
+        return [{"batch_id": batch["id"], "status": "NOT_ELIGIBLE_SESSION"}]
+    if _stamp(batch["source_generated_at"]) >= datetime.combine(
+            eligible, datetime.min.time(), IST).replace(hour=9, minute=15):
+        return [{"batch_id": batch["id"], "status": "SOURCE_GENERATED_TOO_LATE"}]
+    outcomes = []
+    for item in batch["actions"]:
+        ticker = item["ticker"]
+        identifier = "SWINGE|" + batch["id"] + "|" + ticker
+        order = next((o for o in state["orders"] if o.get("id") == identifier), None)
+        if item["side"] != "BUY":
+            outcomes.append({"ticker": ticker, "status": "ONLY_RESEARCH_BUYS_SUPPORTED"})
+            continue
+        if order is not None and order["status"] in ("FILLED", "REJECTED", "CANCELLED"):
+            outcomes.append({"ticker": ticker, "status": order["status"]})
+            continue
+        current = real_clock().astimezone(IST)
+        if read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]:
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, current, "GLOBAL_ENTRY_HALT")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "ENTRY_HALT"})
+            continue
+        try:
+            quote, qt = quote_loader(manager, ticker, current, real_time=real_time)
+        except (ValueError, TypeError, KeyError, OSError):
+            outcomes.append({"ticker": ticker, "status": "DATA_UNAVAILABLE"})
+            continue
+        if (broker.position(ticker) is not None and order is None) or (
+                broker.pending(ticker, "SELL")):
+            outcomes.append({"ticker": ticker, "status": "HOLDING_OR_EXIT_CONFLICT"})
+            continue
+        if order is None:
+            qty, sizing, reason = _budget(state, broker, item, quote)
+            if reason != "READY":
+                outcomes.append({"ticker": ticker, "status": reason})
+                continue
+            reserve_unit, reserve, risk, expected = sizing
+            order = broker.submit({
+                "id": identifier, "ticker": ticker, "side": "BUY",
+                "instrument_id": "NSE:" + ticker[:-3] + "-EQ",
+                "signal_id": identifier, "source_strategy": "swing",
+                "reason": "SWING_NEXT_SESSION_INTRADAY_PAPER",
+                "quantity": qty, "reserved_inr": float(reserve),
+                "reserve_per_share_inr": float(reserve_unit),
+                "max_fill_price_inr": float(expected),
+                "stop_inr": float(dec(item["stop"])),
+                "target_inr": float(dec(item["target"])),
+                **({"t1_inr": float(item["t1"])}
+                   if item.get("t1") is not None else {}),
+                "risk_cap_inr": float(risk),
+                "risk_fingerprint": identifier,
+                "execution_model": MODEL,
+                "expires_at": datetime.combine(eligible, datetime.min.time(), IST)
+                    .replace(hour=15, minute=30).isoformat()}, current)
+            _save(root, state)
+        else:
+            # A pending order is NOT a permanent authority to buy at any
+            # later quote. The source buy-stop and gap cap must still hold.
+            policy = _policy(state)
+            entry = money(item["reference_close"])
+            stop = money(item["stop"])
+            ask = money(quote["ask"])
+            gap_cap = min(entry * (1 + dec(policy["max_gap_pct"]) / 100),
+                          entry + (entry - stop) / 2)
+            if ask > gap_cap:
+                broker.cancel(order, current, "SWING_ENTRY_GAP_EXCEEDED")
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status": "SWING_ENTRY_GAP_EXCEEDED"})
+                continue
+            if ask < entry:
+                outcomes.append({"ticker": ticker, "status": "AWAITING_SWING_BUY_STOP_TRIGGER"})
+                continue
+        try:
+            volume, bar_start = bar_loader(
+                manager, ticker, real_clock().astimezone(IST), qt, real_time=real_time)
+            fill = broker.fill(order, real_clock().astimezone(IST), quote,
+                               volume, bar_start)
+            if fill is not None:
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status": "BUY_FILLED",
+                                 "quantity": fill["quantity"]})
+            elif order["status"] in ("PENDING", "PARTIAL"):
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status":
+                                 order.get("pending_reason", "ENTRY_LIQUIDITY_PENDING")})
+        except (ValueError, TypeError, KeyError, OSError):
+            order["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
+            _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "DATA_UNAVAILABLE"})
+    return outcomes

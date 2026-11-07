@@ -69,6 +69,19 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
           onChange={e=>change(mode,'symbols',e.target.value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean))} />
         <small className="field-help">Use symbols like RELIANCE.NS. This list is ignored when “Check every NSE stock” is on.</small>
       </label>
+      {mode==='swing'&&<label className="field">
+        <span>Paper entry execution model for future Swing batches</span>
+        <select value={config.swing_entry_model||'NEXT_COMPLETED_SESSION_CLOSE'}
+          onChange={e=>setConfig({...config,swing_entry_model:e.target.value as
+            'NEXT_COMPLETED_SESSION_CLOSE'|'NEXT_SESSION_INTRADAY_PAPER'})}>
+          <option value="NEXT_COMPLETED_SESSION_CLOSE">Legacy: next completed session close</option>
+          <option value="NEXT_SESSION_INTRADAY_PAPER">Opt-in: next NSE session, validated intraday paper fills</option>
+        </select>
+        <small className="field-help">Only newly staged Swing signals use this selection.
+          Existing batches do not switch. The new mode requires a running Swing monitor,
+          fresh broker quotes, executable book depth and conservative risk checks.
+          No real broker orders are sent.</small>
+      </label>}
       {mode==='positional'&&<label className="field"><span>Weekly review day</span>
         <select value={config.positional.review_weekday}
           onChange={e=>change('positional','review_weekday',Number(e.target.value))}>

@@ -115,6 +115,9 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
             if strategy=="swing" and settlement["status"]=="WAIT_INTRADAY_PROTECTIVE_EXIT":
                 details.append({"strategy":strategy,"status":"PROTECTIVE_EXIT_PENDING"})
                 continue
+            if strategy=="swing" and settlement["status"]=="WAIT_INTRADAY_SWING_ENTRY":
+                details.append({"strategy":strategy,"status":"SWING_INTRADAY_ENTRY_PENDING"})
+                continue
             if not cfg["monitor_stops"]:
                 # Never create a new holding whose protective EOD monitor is
                 # disabled. Existing holdings require visible attention, even

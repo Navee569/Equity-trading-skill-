@@ -96,10 +96,26 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     result = {"status": "MONITOR_OK", "strategy": "swing",
               "portfolio_id": "overnight-swing", "at": observed.isoformat(),
               "paper_only": True, "orders_possible": False,
-              "positions_seen": 0, "fills": [], "alerts": [], "pending_exits": []}
+              "positions_seen": 0, "fills": [], "alerts": [], "pending_exits": [],
+              "entry_events": []}
     if type(trailing_pct) not in (int, float) or not 0 <= trailing_pct <= 20:
         raise OvernightError("INVALID_TRAILING_STOP_SETTING")
-    if not trading_day(observed.date())[0] or not OPEN <= observed.time() < CLOSE:
+    session = trading_day(observed.date())[0]
+    if not session or not OPEN <= observed.time() < CLOSE:
+        # Finish the opted-in next-session entry batch without fetching
+        # data after cash close; never manufacture an end-of-day fill.
+        if session and observed.time() >= CLOSE:
+            path = _path(root, "swing")
+            if path.is_file():
+                from .swing_entry_session import expire_if_due
+                with _state_lock(path):
+                    state = _load(path, "swing")
+                    broker = LocalPaperBroker(state, {
+                        **_broker_settings(state), "intraday_book_required": True,
+                        "max_quote_age_seconds": MAX_QUOTE_AGE})
+                    expired = expire_if_due(path, state, broker, observed)
+                    if expired:
+                        result["entry_events"].append(expired)
         result["status"] = "MARKET_CLOSED"
         _persist_health(root, result)
         return result
@@ -212,14 +228,24 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["pending_exits"].append({
                     "ticker": ticker, "remaining": order["quantity"] - order["filled_quantity"],
                     "status": order.get("pending_reason", "LIQUIDITY_UNAVAILABLE")})
+        # Entry research already completed after EOD. This separate opt-in
+        # execution path never calls the Swing scanner or the AI committee.
+        from .swing_entry_session import process as process_entry_batch
+        result["entry_events"] = process_entry_batch(
+            path, state, broker, manager, observed, real_clock,
+            _quote, _bar, real_time=real_time)
         result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or result["pending_exits"]
+                            or any(e.get("status") in ("DATA_UNAVAILABLE", "ENTRY_HALT",
+                                                      "EXECUTABLE_EVIDENCE_UNAVAILABLE")
+                                   for e in result["entry_events"])
                             else "MONITOR_OK")
         state["swing_protection"] = {
             "at": _clock(real_clock()).isoformat(),
             "status": result["status"],
             "alerts": result["alerts"][-20:],
             "pending_exits": result["pending_exits"][-20:],
-            "fills": len(result["fills"])}
+            "fills": len(result["fills"]),
+            "entry_events": result["entry_events"][-20:]}
         reconcile(state)
         _save(path, state)
     result["at"] = _clock(real_clock()).isoformat()

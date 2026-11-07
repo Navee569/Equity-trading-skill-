@@ -250,12 +250,13 @@ export interface OvernightAutomationConfig {
   swing: { enabled: boolean; symbols: string[] };
   positional: { enabled: boolean; symbols: string[]; review_weekday: number };
   ai_veto_enabled: boolean; monitor_stops: boolean;
+  swing_entry_model?: 'NEXT_COMPLETED_SESSION_CLOSE' | 'NEXT_SESSION_INTRADAY_PAPER';
   max_report_candidates: number;
 }
 export interface OvernightBatch {
   id: string; status: string; source_date: string;
   settlement_session?: string | null; simulated_fills?: number;
-  cancel_reason?: string;
+  cancel_reason?: string; execution_model?: string;
 }
 export interface SwingProtectedPosition {
   ticker: string; quantity: number;
@@ -271,7 +272,7 @@ export interface OvernightAccount {
   swing_protection?: {at:string;status:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
-    fills:number}|null;
+    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[]}|null;
   swing_protected_positions?: SwingProtectedPosition[];
   eod_marked_equity_inr: number | null;
   last_settlement_session: string | null;

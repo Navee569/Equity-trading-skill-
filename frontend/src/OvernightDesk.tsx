@@ -140,7 +140,8 @@ export default function OvernightDesk({data,strategy,token}:{
       <section className="card panel"><h2>Staged entries, exits and weekly reviews</h2>
         {batches.length?<div className="stack-list">{[...batches].reverse().slice(0,15).map((batch)=>
           <div className="list-row" key={batch.id}><div><strong>{batch.source_date} · {batch.id.slice(0,10)}</strong>
-            <small>{batch.simulated_fills??0} simulated fills · settlement {batch.settlement_session||'pending'}</small>
+            <small>{batch.simulated_fills??0} simulated fills · settlement {batch.settlement_session||'pending'} ·
+              {batch.execution_model||'NEXT_COMPLETED_SESSION_CLOSE'}</small>
             {batch.status==='STAGED' && <button className="button" disabled={busy}
               onClick={()=>void withdraw(batch.id)}>Withdraw staged batch</button>}
           </div><span className="pill">{batch.status}</span></div>)}</div>:

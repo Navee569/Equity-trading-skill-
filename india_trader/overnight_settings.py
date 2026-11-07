@@ -19,14 +19,23 @@ DEFAULT={
                "review_weekday":4},
  "ai_veto_enabled":False,
  "monitor_stops":True,
+ "swing_entry_model":"NEXT_COMPLETED_SESSION_CLOSE",
  "max_report_candidates":5,
 }
 
 def validate(raw):
     from .swing_scan import _universe
-    if not isinstance(raw,dict) or set(raw) not in (set(DEFAULT), set(DEFAULT)-{"universe_enabled"}) or raw["mode"]!="PAPER_ONLY":
+    if (not isinstance(raw,dict) or
+        set(raw) not in (set(DEFAULT),
+                        set(DEFAULT)-{"universe_enabled"},
+                        set(DEFAULT)-{"swing_entry_model"},
+                        set(DEFAULT)-{"universe_enabled","swing_entry_model"}) or
+        raw["mode"]!="PAPER_ONLY"):
         raise OvernightSettingsError("INVALID_OVERNIGHT_SETTINGS_SCHEMA")
     raw={**DEFAULT, **raw}
+    if raw["swing_entry_model"] not in ("NEXT_COMPLETED_SESSION_CLOSE",
+                                        "NEXT_SESSION_INTRADAY_PAPER"):
+        raise OvernightSettingsError("INVALID_SWING_ENTRY_MODEL")
     for key in ("automation_enabled","universe_enabled","ai_veto_enabled","monitor_stops"):
         if type(raw[key]) is not bool:
             raise OvernightSettingsError("INVALID_OVERNIGHT_SWITCH")
