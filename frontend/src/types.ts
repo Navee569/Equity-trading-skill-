@@ -509,6 +509,11 @@ export interface Snapshot {
         }>;
       paper_only: true; orders_possible: false;
     } | null;
+    nse_universe_source?: {
+      status: 'CURRENT' | 'STALE' | 'FETCH_FAILED' | 'SUSPICIOUS_SHRINK' | 'NO_UNIVERSE';
+      count: number; updated_at: string; last_success_at: string | null;
+      source: string | null; paper_only: true; orders_possible: false;
+    } | null;
     full_rotation?: {
       status: string; provider: string | null; universe: number;
       page: number; pages: number; requested: number; observed: number;

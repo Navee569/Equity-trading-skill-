@@ -21,7 +21,6 @@ from threading import Thread
 import time
 
 from .core import IST, DataError
-from .market_data_manager import _valid_ticker
 from .market_engine import _read_state, EngineError
 from .market_scanner import session as nse_session
 from .provider_credentials import resolve_credentials
@@ -30,6 +29,7 @@ from .full_rotation_stream import FullRotationSupervisor
 from .full_rotation_cache import FullRotationCache, read_rotation_snapshot
 from .stream_cache import StreamQuoteCache
 from .stream_latency import StreamLatencyTelemetry, read_latency
+from .nse_universe_refresh import read_master, read_refresh_status
 
 PROTECTED_CAPACITY = 1000
 ENTRY_WATCH_CAPACITY = 64
@@ -188,23 +188,12 @@ class FullRotationBridge:
         path = self.root / "trader/universe.txt"
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
             raise DataError("NSE EQ universe master with verified ISINs unavailable")
-        stat = (path.stat().st_mtime_ns, path.stat().st_size)
+        stat = (path.stat().st_ino, path.stat().st_mtime_ns, path.stat().st_size)
         if stat == self._master_signature:
             return self._master
-        parsed = {}
-        for line in path.read_text(encoding="utf-8-sig").splitlines():
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            fields = line.split("|")
-            if len(fields) != 3:
-                raise DataError("NSE master record must contain ticker, name, ISIN")
-            ticker, isin = fields[0].strip().upper(), fields[2].strip().upper()
-            if (ticker in parsed or _valid_ticker(ticker) != "NSE" or
-                    not ticker.endswith(".NS") or
-                    not isin.startswith("IN") or len(isin) != 12 or
-                    not isin.isalnum()):
-                raise DataError("NSE master contains duplicate or malformed symbol")
-            parsed[ticker] = isin
+        # Every refresh is validated in full: never cap, slice or guess the
+        # eligible NSE universe size from an old configuration constant.
+        parsed = read_master(path)
         make_pages(parsed)  # Reject incomplete/invalid/empty master.
         self._master_signature, self._master = stat, parsed
         return parsed
@@ -329,6 +318,8 @@ def main(argv=None):
                   "page": snap.get("page") if snap else None,
                   "page_count": snap.get("pages") if snap else None,
                   "universe": snap.get("universe", 0) if snap else 0,
+                  "universe_refresh": (read_refresh_status(root, now=now)
+                                       or {"status": "NO_UNIVERSE"})["status"],
                   "current_page_requested": len(snap["active"]) if snap else 0,
                   "observed_current_page": snap.get("received_this_page", 0) if snap else 0,
                   "protected": snap.get("protected", 0) if snap else 0,

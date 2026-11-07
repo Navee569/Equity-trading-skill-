@@ -131,6 +131,7 @@ function CandidateRow({ row, decision, data }: { row: Candidate; decision?: Deci
 function StreamLatencyPanel({ data }: { data: Snapshot }) {
   const info = data.providers.stream_latency;
   const rotation = data.providers.full_rotation;
+  const nseSource = data.providers.nse_universe_source;
   const live = info?.status === 'OBSERVING' && rotation?.status === 'CONNECTED';
   const metrics = info?.metrics;
   const value = (v?: number | null) => live && v != null && Number.isFinite(v)
@@ -149,7 +150,7 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       right={`Last switch: ${when(rotation?.last_switch_at)}`} />
     <div className="metric-grid compact">
       <Metric label="NSE equity universe" value={num(rotation?.universe)}
-        note="ISIN-mapped instruments in the verified master" />
+        note="Dynamic count from the currently loaded official NSE EQ master" />
       <Metric label="Current Full slice" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
         note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
       <Metric label="FIFO protected holdings" value={num(rotation?.protected)}
@@ -175,6 +176,10 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       })}
     </div>
     <div className="health-grid">
+      <div><span>NSE universe source</span>
+        <Pill value={nseSource?.status || 'NOT_VERIFIED'} /></div>
+      <div><span>Latest official refresh</span>
+        <strong>{when(nseSource?.last_success_at)}</strong></div>
       <div><span>Rotation health</span><Pill value={rotation?.status || 'UNAVAILABLE'} /></div>
       <div><span>Measured telemetry</span><Pill value={info?.status || 'UNAVAILABLE'} /></div>
       <div><span>Rotating Full slots</span><strong>{num(rotation?.rotating_capacity)}</strong></div>
@@ -183,8 +188,11 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
     {rotation?.protected_overflow ? <div className="alert-box" role="alert">
       {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
       They are observed only during rotation. Protection coverage is degraded.</div> : null}
-    <p className="hint">All subscribed instruments use Full mode, but only the active
-      slice is observed at once. Unsubscribed securities can move unseen.
+    <p className="hint">Universe size is loaded from the official NSE EQ master;
+      listings and removals change the total and rotation page count after
+      successful automatic refresh. The Full limit of 2,000 and your FIFO
+      protection policy are independent of the universe size. All subscribed
+      instruments use Full mode, but only the active slice is observed at once. Unsubscribed securities can move unseen.
       No latency values are invented when markets are closed, timestamps are stale,
       or the stream has not produced observations.</p>
   </section>;

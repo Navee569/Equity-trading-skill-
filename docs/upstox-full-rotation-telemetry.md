@@ -5,8 +5,13 @@
 One independent `market_stream` Docker service owns **one Upstox Full-mode
 WebSocket**, with at most **2,000 concurrently requested instrument keys**.
 It uses the existing official NSE EQ universe file (`trader/universe.txt`,
-each row `TICKER.NS|Company|INXXXXXXXXXX`), and rotates through the
-**entire** universe in deterministic Full-mode pages. If the official universe
+each row `TICKER.NS|Company|INXXXXXXXXXX`). A separate
+`universe_refresh` service downloads the complete exchange EQ master
+daily, validates every ticker and ISIN, and atomically replaces the file
+on success. Both the scanner and Full stream use the same shared volume.
+The stream reloads the verified master after a file change and recalculates
+the entire rotating plan. It rotates through the **actual complete**
+universe in deterministic Full-mode pages. If the official universe
 has 5,000 names and there are zero permanent watches, pages are
 2,000 + 2,000 + 1,000. A smaller or larger verified NSE universe produces
 the matching number of pages without truncating to 5,000.
@@ -88,13 +93,19 @@ python -m india_trader scanner universe
 ```
 
 Verify `trader/universe.txt` contains ticker + name + valid ISIN rows.
+The `universe_refresh` service regularly retrieves the current NSE EQ master
+independently of trading-session status. Its state records the actual count,
+fetch source, and last successful refresh at
+`trader/state/nse-universe-refresh.json`. Failures or suspiciously truncated
+downloads preserve the last verified file, and appear as STALE/FETCH_FAILED in
+the dashboard; no static universe count is silently substituted.
 Set the existing Upstox Analytics credential via dashboard or securely
 mounted Docker secret; do not commit tokens. Full-only stream never needs
 a FYERS account.
 
 ```sh
 docker compose -f compose.yaml config -q
-docker compose up -d --build session_runtime scanner market_stream
+docker compose up -d --build universe_refresh session_runtime scanner market_stream
 docker compose logs -f market_stream
 docker compose exec market_stream python -m india_trader.full_rotation_bridge status
 ```

@@ -14,6 +14,7 @@ from .entry_control import control_path, read_control
 from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
 from .stream_latency import read_latency
 from .full_rotation_cache import read_rotation_snapshot
+from .nse_universe_refresh import read_refresh_status
 from .market_data_manager import provider_token_status
 from .web_settings import load_settings
 from .intraday_decisions import recent as recent_decisions, path_for as decision_path, TERMINAL
@@ -182,6 +183,7 @@ def snapshot(root, now=None):
     stream_age = _age(stream.get("updated_at"), now) if stream else None
     latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
     rotation = read_rotation_snapshot(root / "trader/state/market-full-rotation.json", now=now)
+    nse_universe_source = read_refresh_status(root, now=now)
     stream_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
     stream_quotes = (sum(fresh_stream_quote(root / "trader/state/market-stream-quotes.json",
@@ -379,6 +381,7 @@ def snapshot(root, now=None):
                           "stream_provider": stream.get("provider") if stream else None,
                           "stream_quotes": stream_quotes,
                           "stream_latency": latency,
+                          "nse_universe_source": nse_universe_source,
                           "full_rotation": ({
                               "status": rotation["status"],
                               "provider": rotation["provider"],
