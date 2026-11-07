@@ -233,6 +233,13 @@ class DateSpecificNseChecks(unittest.TestCase):
         with self.assertRaises(cx.CrosscheckError):
             cx.parse_nse_rss(bad, NOW)
 
+    def test_old_official_archive_http_link_is_upgraded_to_https(self):
+        feed = rss(("Special trading session on November 9, 2026",
+                    "http://archives.nseindia.com/content/circulars/CMTR90000.pdf"))
+        doc = cx.parse_nse_rss(feed, NOW)
+        self.assertTrue(doc["notices"][0]["url"].startswith(
+            "https://archives.nseindia.com/"))
+
     def test_session_display_does_not_authorize_real_or_paper_orders(self):
         result = self._schedule(NOW, by_day={
             "2026-11-08": timing("2026-11-08", "14:20", "15:30")

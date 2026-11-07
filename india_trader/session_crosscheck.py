@@ -149,8 +149,13 @@ def parse_nse_rss(raw, now):
             if not title or not link or not pub:
                 continue
             url = urlparse(link)
-            if url.scheme != "https" or url.hostname not in OFFICIAL_HOSTS:
+            if url.hostname not in OFFICIAL_HOSTS or url.scheme not in ("https", "http"):
                 continue
+            # Older official NSE archives may publish HTTP item links.
+            # Upgrade a trusted domain to HTTPS before exposing it in the UI.
+            if url.scheme == "http":
+                url = url._replace(scheme="https")
+                link = url.geturl()
             published = parsedate_to_datetime(pub).astimezone(IST) if (
                 "," in pub) else datetime.fromisoformat(pub).astimezone(IST)
             age = now - published

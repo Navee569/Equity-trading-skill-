@@ -340,7 +340,7 @@ def next_session(root, *, now=None, fetcher=None, refresh=False,
                           announcements["health"] == "FRESH" and not revised)
     warnings = []
     if selected["source_conflict"] or selected_status == "CONFLICT":
-        warnings.append("Published calendar and NSE date-specific timing disagree; review sources.")
+        warnings.append("Conflicting published calendar and NSE date-specific timing; review sources.")
     if revised:
         warnings.append("Recent date-specific exchange updates changed the expected session.")
     if announcements["state"] == "REVIEW_REQUIRED":
