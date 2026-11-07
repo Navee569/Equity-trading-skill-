@@ -70,3 +70,10 @@ th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot smal
 .next-session-execution small{color:#f8ccaa;font-size:.74rem}
 .next-session-execution.special{border-color:#d68876;border-left-color:#ff9c83;background:rgba(141,49,44,.22);color:#ffe0d5}
 @media(max-width:760px){.next-session-execution{padding:12px;font-size:.76rem}}
+
+/* Live watcher is a separate real-time status from the display-only calendar. */
+.next-session-live{display:grid;gap:7px;margin-top:15px;padding:12px 15px;border:1px solid #9d6460;border-left:4px solid #e38b83;border-radius:10px;background:rgba(107,45,49,.2);color:#ffcdc9;font-size:.79rem;line-height:1.55}
+.next-session-live strong{color:#ffe3df;letter-spacing:.025em}
+.next-session-live.verified{border-color:#347e68;border-left-color:#73dab1;background:rgba(25,96,72,.2);color:#c6f1df}
+.next-session-live.verified strong{color:#dcffec}
+.next-session-live small{font-size:.72rem;opacity:.85}

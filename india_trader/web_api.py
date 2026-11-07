@@ -131,6 +131,35 @@ def create_app(root=None, token=None, frontend_dist=None):
         from .next_market_session import next_session
         return next_session(root, refresh=refresh)
 
+    @app.get("/api/market/execution-status", dependencies=[Depends(authorize)])
+    def current_nse_execution_status():
+        """Read-only proof: a live NSE cash window is not an individual fill."""
+        from .market_session_runtime import (STATE, _read, _clock,
+                                             current_window)
+        at = _clock()
+        evidence = _read(root / STATE)
+        active = current_window(at.date(), root=root, now=at)
+        proof_today = (evidence is not None and
+                       evidence.get("date") == at.date().isoformat())
+        return {
+            "as_of": at.isoformat(),
+            "status": ("VERIFIED_CONTINUOUS_CASH_WINDOW" if active else
+                       "NO_VERIFIED_EXECUTION_WINDOW"),
+            "market_status": (evidence.get("live_exchange_status")
+                              if proof_today else None),
+            "reason": (evidence.get("reason") if proof_today
+                       else "SESSION_PROOF_NOT_AVAILABLE"),
+            "observed_at": evidence.get("at") if proof_today else None,
+            "session_kind": active.get("kind") if active else None,
+            "continuous_start_at": active.get("start_at") if active else None,
+            "continuous_end_at": active.get("end_at") if active else None,
+            "instrument_specific_eligibility_verified": False,
+            "per_ticker_fresh_quote_and_depth_required": True,
+            "paper_only": True,
+            "live_orders_enabled": False,
+            "orders_possible": False,
+        }
+
     @app.get("/healthz", include_in_schema=False)
     def healthz():
         return {"status": "ok", "paper_only": True}

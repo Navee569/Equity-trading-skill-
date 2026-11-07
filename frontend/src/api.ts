@@ -1,4 +1,13 @@
-import type { Snapshot, NseNextSession } from './types';
+import type { Snapshot, NseNextSession, NseLiveExecutionStatus } from './types';
+
+export async function currentNseExecutionStatus(token: string): Promise<NseLiveExecutionStatus> {
+  const response = await fetch('/api/market/execution-status', {
+    headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+  });
+  if (!response.ok) throw new Error('Exchange execution status is unavailable');
+  return response.json() as Promise<NseLiveExecutionStatus>;
+}
+
 
 export async function nextNseSession(token: string, refresh = false): Promise<NseNextSession> {
   const response = await fetch('/api/market/next-session' + (refresh ? '?refresh=true' : ''), {

@@ -174,6 +174,93 @@ class DynamicNseSessionProof(TestCase):
         self.assertEqual(market_scanner.session(DAY, now=eod, root=self.root)[1],
                          datetime.strptime("15:15", "%H:%M").time())
 
+    def _stage_for_next_verified_special(self, ledger_path, strategy):
+        from india_trader.paper_lifecycle import _save, _state_lock
+        with _state_lock(ledger_path):
+            state = ov._load(ledger_path, strategy)
+            batch = state["overnight_batches"][0]
+            # Pinned synthetic EOD research from Friday, November 6;
+            # an announced Sunday session is the very next paper session.
+            batch["source_date"] = "2026-11-06"
+            batch["source_generated_at"] = "2026-11-06T18:10:00+05:30"
+            batch["staged_at"] = "2026-11-06T18:12:00+05:30"
+            _save(ledger_path, state)
+
+    def test_swing_paper_buy_can_fill_on_verified_sunday_with_depth(self):
+        from tests.test_swing_intraday_entry import SwingEntryModelTests
+        fixture = SwingEntryModelTests(
+            "test_opted_in_buy_uses_broker_quote_depth_and_delivery_costs")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self._stage_for_next_verified_special(fixture.ledger, "swing")
+        live.once(fixture.root, now=OPEN, schedule=fake_schedule(OPEN),
+                  token="fixture", status_fetcher=lambda _: fake_status(OPEN))
+        out = swing_protection.once(fixture.root, now=OPEN,
+                                    manager=fixture.tape(OPEN))
+        self.assertIn("BUY_FILLED", [row["status"] for row in out["entry_events"]], out)
+        saved = fixture.state()
+        self.assertEqual(len(saved["positions"]), 1)
+        self.assertGreater(saved["orders"][0]["filled_quantity"], 0)
+        self.assertEqual(reconcile(saved)["status"], "BALANCED")
+
+    def test_positional_paper_buy_can_fill_on_verified_sunday(self):
+        from tests.test_positional_intraday_entry import PositionalEntryTests
+        fixture = PositionalEntryTests(
+            "test_next_session_buy_uses_real_book_depth_and_delivery_fees")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.stage()
+        self._stage_for_next_verified_special(fixture.path, "positional")
+        live.once(fixture.root, now=OPEN, schedule=fake_schedule(OPEN),
+                  token="fixture", status_fetcher=lambda _: fake_status(OPEN))
+        out = positional_protection.once(fixture.root, now=OPEN,
+                                         manager=fixture.tape(OPEN))
+        self.assertIn("PAPER_FILL_RECORDED",
+                      [row["status"] for row in out["entry_events"]], out)
+        saved = fixture.state()
+        self.assertEqual(len(saved["positions"]), 1)
+        self.assertEqual(reconcile(saved)["status"], "BALANCED")
+
+    def test_stale_exchange_proof_blocks_even_valid_special_buy_tape(self):
+        from tests.test_swing_intraday_entry import SwingEntryModelTests
+        fixture = SwingEntryModelTests(
+            "test_opted_in_buy_uses_broker_quote_depth_and_delivery_costs")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self._stage_for_next_verified_special(fixture.ledger, "swing")
+        live.once(fixture.root, now=OPEN, schedule=fake_schedule(OPEN),
+                  token="fixture", status_fetcher=lambda _: fake_status(OPEN))
+        later = OPEN + timedelta(seconds=live.PROOF_TTL_SECONDS + 1)
+        feed = fixture.tape(later)
+        out = swing_protection.once(fixture.root, now=later, manager=feed)
+        self.assertEqual(out["status"], "MARKET_CLOSED")
+        self.assertEqual(out["fills"], [])
+        self.assertEqual(feed.calls, [])
+        self.assertEqual(fixture.state()["positions"], [])
+        self.assertEqual(fixture.state()["orders"], [])
+
+    def test_authenticated_status_endpoint_does_not_place_orders(self):
+        from fastapi.testclient import TestClient
+        from india_trader.web_api import create_app
+        token = "test-only-verified-market-status-key"
+        live.once(self.root, now=OPEN, schedule=fake_schedule(OPEN),
+                  token="fixture", status_fetcher=lambda _: fake_status(OPEN))
+        app = create_app(root=self.root, token=token,
+                         frontend_dist=self.root / "missing")
+        with patch("india_trader.market_session_runtime._clock", return_value=OPEN):
+            with TestClient(app) as client:
+                self.assertEqual(client.get(
+                    "/api/market/execution-status").status_code, 401)
+                good = client.get("/api/market/execution-status",
+                                  headers={"Authorization": "Bearer " + token})
+                self.assertEqual(good.status_code, 200)
+                doc = good.json()
+                self.assertEqual(doc["status"],
+                                 "VERIFIED_CONTINUOUS_CASH_WINDOW")
+                self.assertFalse(doc["orders_possible"])
+                self.assertFalse(doc["live_orders_enabled"])
+                self.assertFalse(doc["instrument_specific_eligibility_verified"])
+
     def test_broker_proof_symlink_and_oversize_fail_closed(self):
         self.certify()
         target = self.root / live.STATE

@@ -245,6 +245,22 @@ export interface NotificationConfig {
 
 
 
+export interface NseLiveExecutionStatus {
+  as_of: string;
+  status: 'VERIFIED_CONTINUOUS_CASH_WINDOW' | 'NO_VERIFIED_EXECUTION_WINDOW';
+  market_status: string | null;
+  reason: string;
+  observed_at: string | null;
+  session_kind: 'NORMAL' | 'SPECIAL' | null;
+  continuous_start_at: string | null;
+  continuous_end_at: string | null;
+  instrument_specific_eligibility_verified: false;
+  per_ticker_fresh_quote_and_depth_required: true;
+  paper_only: true;
+  live_orders_enabled: false;
+  orders_possible: false;
+}
+
 export interface NseNextSession {
   status: 'VERIFIED' | 'PROVISIONAL' | 'UNAVAILABLE';
   exchange: 'NSE';

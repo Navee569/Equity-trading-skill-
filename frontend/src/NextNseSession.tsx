@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { nextNseSession } from './api';
-import type { NseNextSession } from './types';
+import { nextNseSession, currentNseExecutionStatus } from './api';
+import type { NseNextSession, NseLiveExecutionStatus } from './types';
 
 const clock = (value: string) => new Intl.DateTimeFormat('en-IN', {
   weekday: 'long', day: 'numeric', month: 'short', year: 'numeric',
@@ -22,6 +22,7 @@ function until(value: string, now: number) {
 
 export default function NextNseSession({ token }: { token: string }) {
   const [result, setResult] = useState<NseNextSession | null>(null);
+  const [runtime, setRuntime] = useState<NseLiveExecutionStatus | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -43,9 +44,26 @@ export default function NextNseSession({ token }: { token: string }) {
   useEffect(() => {
     void reload();
     const refreshTimer = window.setInterval(() => { void reload(); }, 15 * 60 * 1000);
-    const clockTimer = window.setInterval(() => setNow(Date.now()), 30 * 1000);
+    const clockTimer = window.setInterval(() => setNow(Date.now()), 5 * 1000);
     return () => { window.clearInterval(refreshTimer); window.clearInterval(clockTimer); };
   }, [reload]);
+
+  // The session watcher is independent of the much slower published-calendar
+  // refresh. Never present a stale network response as live authorization.
+  useEffect(() => {
+    let mounted = true;
+    const check = async () => {
+      try {
+        const next = await currentNseExecutionStatus(token);
+        if (mounted) setRuntime(next);
+      } catch {
+        if (mounted) setRuntime(null);
+      }
+    };
+    void check();
+    const id = window.setInterval(() => { void check(); }, 15000);
+    return () => { mounted = false; window.clearInterval(id); };
+  }, [token]);
 
   // Re-query promptly at the end of a session instead of showing a past
   // session for the next 15-minute calendar refresh cycle.
@@ -62,6 +80,12 @@ export default function NextNseSession({ token }: { token: string }) {
   const verified = result?.status === 'VERIFIED';
   const special = session?.kind === 'SPECIAL';
   const execution = result?.execution_authorization;
+  // A 15-second polling loop can stall in a background tab. The browser must
+  // independently revoke stale "LIVE" display claims, just like the backend.
+  const proofMs = runtime?.observed_at ? Date.parse(runtime.observed_at) : NaN;
+  const proofAgeMs = now - proofMs;
+  const liveVerified = runtime?.status === 'VERIFIED_CONTINUOUS_CASH_WINDOW' &&
+    Number.isFinite(proofMs) && proofAgeMs >= 0 && proofAgeMs <= 40000;
   const sourceTime = result?.calendar_retrieved_at;
 
   return <section className="card next-session-card" aria-label="Next NSE cash market session">
@@ -90,6 +114,19 @@ export default function NextNseSession({ token }: { token: string }) {
         <button className="button" type="button" disabled={loading}
           onClick={() => { void reload(true); }}>{loading ? 'Checking…' : 'Refresh calendar'}</button>
       </div>
+    </div>
+    <div className={'next-session-live ' + (
+      liveVerified ? 'verified' : 'unverified')}
+      role="status" aria-label="Live NSE exchange session verification">
+      <strong>{liveVerified
+        ? 'NSE CONTINUOUS CASH SESSION — LIVE STATUS VERIFIED'
+        : 'NSE LIVE EXECUTION WINDOW — NOT VERIFIED / CLOSED'}</strong>
+      <span>{liveVerified
+        ? 'Paper trading may be evaluated inside the verified continuous window. Individual stock eligibility, fresh broker quotes, completed candles and book depth are still required for simulated fills.'
+        : 'No paper fill is authorized by the current exchange-status proof. Missing status, closure, API failures and auction periods are blocked.'}</span>
+      {runtime?.observed_at && <small>Exchange proof checked: {clock(runtime.observed_at)}
+        {runtime.session_kind ? ' · ' + runtime.session_kind + ' session' : ''}
+      </small>}
     </div>
     <div className={'next-session-execution ' + (special ? 'special' : '')}
       role={special ? 'alert' : 'status'} aria-label="NSE execution authorization status">
