@@ -581,8 +581,10 @@ def session_bars(series, day, cutoff, *, root=".", now=None):
             et = ts_to_ist(ts)
         except (TypeError, ValueError, OverflowError, OSError):
             continue
-        if et.date() != day or et.second or et.minute % BAR_MIN:
-            continue  # another day, or the live tick off the grid
+        grid_origin = datetime.datetime.combine(day, open_t)
+        if (et.date() != day or et.second or
+                int((et - grid_origin).total_seconds()) % (BAR_MIN * 60)):
+            continue  # another day, or an off-grid completed candle
         if et.time() < open_t or et.time() >= close_t:
             continue  # pre-market, after hours, the 4:00 PM closing print
         if et + datetime.timedelta(minutes=BAR_MIN) > cutoff:
@@ -593,7 +595,7 @@ def session_bars(series, day, cutoff, *, root=".", now=None):
 
 
 def usable(bars, day, cutoff, n_range, *, root=".", now=None):
-    """Every slot from 9:15 to the cutoff is there, and at least the range."""
+    """Every slot from the verified session open to cutoff is present."""
     want = int((cutoff - slot(day, 0, root=root, now=now)).total_seconds() // (BAR_MIN * 60))
     s = session(day, root=root, now=now)
     if s:
@@ -630,18 +632,22 @@ def orb_hit(bars, n_range):
     return None
 
 
-def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
+def orb_window(now_utc, at, or_minutes, until, explicit_day=None, *, root="."):
     """-> (day, cutoff naive IST) or raise ScanError with the plain message."""
     now = to_ist(now_utc)
     day = explicit_day or now.date()
     if or_minutes < BAR_MIN or or_minutes % BAR_MIN or or_minutes > 120:
         raise ScanError("--or-minutes wants a multiple of 5 from 5 to 120 (15 is the classic)")
-    ok, why = trading_day(day)
+    local_clock = now.replace(tzinfo=IST)
+    ok, why = trading_day(day, now=local_clock, root=root)
     if not ok:
         raise ScanError("No NSE session on %s (%s): the market is closed. Run orb on a trading day "
                         "after the opening range, or replay a past day with --offline." % (day_label(day), why))
-    s = session(day)
-    range_end = slot(day, or_minutes // BAR_MIN)
+    s = session(day, now=local_clock, root=root)
+    if s is None:
+        raise ScanError("NSE continuous session is not verified")
+    range_start = slot(day, 0, now=local_clock, root=root)
+    range_end = slot(day, or_minutes // BAR_MIN, now=local_clock, root=root)
     first_close = range_end + datetime.timedelta(minutes=BAR_MIN)
     close_dt = datetime.datetime.combine(day, s[1])
     if at is not None:
@@ -657,9 +663,10 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
             raise ScanError("The market closed at %s IST on %s. Replay the session with --at 10:15."
                             % (clock_label(close_dt), day_label(day)))
     if cutoff < first_close:
-        raise ScanError("It is %s IST: the %d-minute opening range runs 9:15 to %s and the first bar after it "
+        raise ScanError("It is %s IST: the %d-minute opening range runs %s to %s and the first bar after it "
                         "closes at %s. Run orb again after %s."
-                        % (clock_label(cutoff), or_minutes, clock_label(range_end), clock_label(first_close),
+                        % (clock_label(cutoff), or_minutes, clock_label(range_start),
+                           clock_label(range_end), clock_label(first_close),
                            clock_label(first_close)))
     if until is not None and cutoff.time() > until:
         raise ScanError("It is %s IST, after %s, your last time for new entries (no_entries_after): an "
@@ -670,7 +677,7 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
 
 
 def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume=0, confirm=None,
-             max_confirm=None):
+             max_confirm=None, *, root=".", now=None):
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.
@@ -685,8 +692,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         if not s:
             continue
         counts["fetched"] += 1
-        bars = session_bars(s, day, cutoff)
-        if not usable(bars, day, cutoff, n_range):
+        bars = session_bars(s, day, cutoff, root=root, now=now)
+        if not usable(bars, day, cutoff, n_range, root=root, now=now):
             counts["unusable"] += 1
             continue
         vol = sum((b["v"] or 0) for b in bars)
@@ -714,8 +721,8 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
             except ScanError as e:
                 failed[sym] = str(e)
                 continue
-            full = session_bars(s2, day, cutoff)
-            if not usable(full, day, cutoff, n_range):
+            full = session_bars(s2, day, cutoff, root=root, now=now)
+            if not usable(full, day, cutoff, n_range, root=root, now=now):
                 failed[sym] = "the v8 chart has a missing bar"
                 continue
         if any(b["v"] is None or b["v"] <= 0 for b in full):

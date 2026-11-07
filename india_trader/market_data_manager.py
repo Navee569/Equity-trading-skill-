@@ -120,7 +120,7 @@ def _valid_ticker(ticker):
     return exchange
 
 
-def validate_candles(rows, ticker, interval=5, now=None, end_day=None):
+def validate_candles(rows, ticker, interval=5, now=None, end_day=None, *, root="."):
     """Return completed, contiguous session bars and a conservative quality verdict.
 
     Historical bars are valid research data. Entry readiness additionally needs
@@ -131,6 +131,12 @@ def validate_candles(rows, ticker, interval=5, now=None, end_day=None):
     if interval not in (1, 5) or not isinstance(rows, list) or not rows:
         raise DataError("missing or unsupported one/five-minute candles")
     clock = _clock(now)
+    # Resolve today's exchange-verified opening, including unusual NSE
+    # special-session clocks, but retain legacy hours for historical research.
+    from .market_scanner import session as nse_session
+    verified_bounds = (nse_session(clock.date(), now=clock, root=root)
+                       if exchange == "NSE" else None)
+    active_open, active_close = verified_bounds or (OPEN, CLOSE)
     last_allowed = end_day or clock.date()
     if isinstance(last_allowed, str):
         last_allowed = date.fromisoformat(last_allowed)
@@ -151,7 +157,11 @@ def validate_candles(rows, ticker, interval=5, now=None, end_day=None):
             raise DataError("future or wrong-session candle")
         # Upstox can include closing-auction bars with zero volume. Those bars
         # are outside this app's conservative cash-session window.
-        if not OPEN <= at.time() < CLOSE:
+        opened, closed = ((active_open, active_close)
+                          if exchange == "NSE" and at.date() == clock.date()
+                          else (OPEN, CLOSE))
+        if not opened <= at.time() < closed or (
+                at + timedelta(minutes=interval)).time() > closed:
             continue
         # Intraday APIs can include the current forming bar, including an
         # initial zero-volume placeholder. It is not completed evidence.
@@ -162,7 +172,9 @@ def validate_candles(rows, ticker, interval=5, now=None, end_day=None):
             v = float(raw["volume"])
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise DataError("candle lacks valid timestamp or OHLCV") from exc
-        if (at.second or at.microsecond or (at.minute - 15) % interval or
+        grid_minutes = (at.hour * 60 + at.minute -
+                        opened.hour * 60 - opened.minute)
+        if (at.second or at.microsecond or grid_minutes % interval or
                 not all(math.isfinite(x) for x in (o, h, l, c, v)) or
                 l <= 0 or l > min(o, c) or h < max(o, c) or v < 0 or
                 (interval == 5 and v == 0)):
@@ -186,18 +198,20 @@ def validate_candles(rows, ticker, interval=5, now=None, end_day=None):
     latest = datetime.fromisoformat(selected[-1]["timestamp"])
     latest_end = latest + timedelta(minutes=interval)
     age = (clock - latest_end).total_seconds()
-    live = latest.date() == clock.date() and 0 <= age <= completed_bar_age_limit(interval) and OPEN <= clock.time() < CLOSE
+    live = (latest.date() == clock.date() and
+            0 <= age <= completed_bar_age_limit(interval) and
+            active_open <= clock.time() < active_close)
     reasons = [] if live else ["NOT_RECENT_COMPLETED_BAR"]
     if live:
         from .market_scanner import trading_day
-        session_ok, _ = trading_day(clock.date())
+        session_ok, _ = trading_day(clock.date(), now=clock, root=root)
         if not session_ok:
             live = False
             reasons.append("SESSION_NOT_NORMAL")
         elif interval == 1 and selected[-1]["volume"] == 0:
             live = False
             reasons.append("LATEST_COMPLETED_BAR_ZERO_VOLUME")
-        elif by_day[clock.date()][0].time() != OPEN:
+        elif by_day[clock.date()][0].time() != active_open:
             live = False
             reasons.append("OPENING_BAR_MISSING")
     if exchange == "BSE" and live:
@@ -241,10 +255,19 @@ class ProviderHealth:
 
 
 class MarketDataManager:
-    def __init__(self, audit_path=DEFAULT_AUDIT, now=None, stream_cache_path=None):
+    def __init__(self, audit_path=DEFAULT_AUDIT, now=None,
+                 stream_cache_path=None, root=None):
         self.audit_path = None if audit_path is None else Path(audit_path)
         self.now = now
         self.stream_cache_path = None if stream_cache_path is None else Path(stream_cache_path)
+        # The independent watcher and paper workers share root/trader/state.
+        # Derive the root from the configured cache, or use an explicit root.
+        stream = self.stream_cache_path
+        if root is None and stream is not None and (
+                stream.parent.name == "state" and
+                stream.parent.parent.name == "trader"):
+            root = stream.parent.parent.parent
+        self.root = Path.cwd() if root is None else Path(root)
         self.health = ProviderHealth()
         self.quote_health = ProviderHealth()
         self.status_health = ProviderHealth()
@@ -386,7 +409,8 @@ class MarketDataManager:
                 else:
                     rows = source.yahoo_bars(ticker, range_=range_)
                     label = "Yahoo Finance unofficial five-minute candles"
-                quality = validate_candles(rows, ticker, interval, _clock(self.now), end_day)
+                quality = validate_candles(rows, ticker, interval, _clock(self.now),
+                                           end_day, root=self.root)
                 quality["last_close"] = quality["bars"][-1]["close"]
                 self._reconcile(ticker, provider, quality)
                 broker_bar_ready = quality["fresh_completed_bar"] and provider in ("UPSTOX", "FYERS")
@@ -425,10 +449,18 @@ class MarketDataManager:
         now = _clock(self.now)
         tokens = credential_status(now=now)
         cached = self.status_cache.get(exchange)
-        if cached and (now - cached["checked_at"]).total_seconds() < 15:
+        if cached and 0 <= (now - cached["checked_at"]).total_seconds() < 15:
             result = cached["result"]
+            # A cached market-open result cannot survive a session boundary
+            # or expiry of the independent exchange proof.
+            if exchange == "NSE" and result["entry_ready"]:
+                from .market_scanner import session as nse_session
+                bounds = nse_session(now.date(), now=now, root=self.root)
+                if bounds is None or not bounds[0] <= now.time() < bounds[1]:
+                    result = {**result, "entry_ready": False}
             if require_open and not result["entry_ready"]:
-                raise FeedUnavailable(result["attempts"])
+                raise FeedUnavailable(result["attempts"] + [
+                    {"source": "NSE", "status": "SESSION_PROOF_UNAVAILABLE"}])
             return result
         attempts = []
         from . import intraday_sources as source
@@ -455,12 +487,16 @@ class MarketDataManager:
                     if updated.tzinfo is None or updated.utcoffset() is None or (
                             updated.astimezone(IST).date() != now.date()) or updated > now:
                         raise DataError("broker market status is stale")
-                from .market_scanner import trading_day
-                calendar_ok = trading_day(now.date())[0] if exchange == "NSE" else False
-                if exchange == "BSE":
+                from .market_scanner import trading_day, session as nse_session
+                if exchange == "NSE":
+                    calendar_ok = trading_day(now.date(), now=now, root=self.root)[0]
+                    bounds = nse_session(now.date(), now=now, root=self.root)
+                else:
                     from .calendar_source import status as calendar_status
                     calendar_ok = calendar_status(now.date(), "BSE")["state"] == "NORMAL"
-                ready = bool(status["open"] and calendar_ok and OPEN <= now.time() < CLOSE)
+                    bounds = (OPEN, CLOSE)
+                ready = bool(status["open"] and calendar_ok and bounds and
+                             bounds[0] <= now.time() < bounds[1])
                 result = {**status, "provider": provider, "entry_ready": ready,
                           "checked_at": now.isoformat(), "attempts": attempts,
                           "orders_possible": False}
@@ -481,7 +517,7 @@ class MarketDataManager:
                 self._audit({"at": now.isoformat(), "kind": "provider_failed",
                              "capability": "market_status", "provider": provider, "reason": category})
         from .market_scanner import trading_day
-        public_ok = trading_day(now.date())[0] if exchange == "NSE" else False
+        public_ok = trading_day(now.date(), now=now, root=self.root)[0] if exchange == "NSE" else False
         result = {"exchange": exchange, "state": "CALENDAR_ONLY" if public_ok else "UNVERIFIED",
                   "open": False, "entry_ready": False, "provider": "NSE",
                   "source": "NSE public session calendar (not live exchange status)",
@@ -760,7 +796,7 @@ class MarketDataManager:
                             "entry_ready": False, "attempts": attempts, "orders_possible": False}
                 else:
                     rows = source.yahoo_bars(ticker, range_="5d")
-                    quality = validate_candles(rows, ticker, 5, now)
+                    quality = validate_candles(rows, ticker, 5, now, root=self.root)
                     valid_bars = quality["bars"]
                     last = valid_bars[-1]
                     last_day = date.fromisoformat(last["timestamp"][:10])
@@ -780,12 +816,15 @@ class MarketDataManager:
                     raise DataError("quote price or timestamp invalid")
                 validated_at = _clock(self.now)
                 age = (validated_at - stamp.astimezone(IST)).total_seconds()
-                broker_quote_fresh = (provider in ("UPSTOX", "FYERS") and 0 <= age <= max_age_seconds and
-                         stamp.astimezone(IST).date() == validated_at.date() and
-                         OPEN <= validated_at.time() < CLOSE)
-                if broker_quote_fresh:
-                    from .market_scanner import trading_day
-                    broker_quote_fresh = trading_day(validated_at.date())[0]
+                from .market_scanner import session as nse_session
+                bounds = (nse_session(validated_at.date(), now=validated_at,
+                                      root=self.root)
+                          if ticker.endswith(".NS") else (OPEN, CLOSE))
+                broker_quote_fresh = bool(
+                    provider in ("UPSTOX", "FYERS") and
+                    0 <= age <= max_age_seconds and
+                    stamp.astimezone(IST).date() == validated_at.date() and
+                    bounds and bounds[0] <= validated_at.time() < bounds[1])
                 if require_fresh and not broker_quote_fresh:
                     raise DataError("quote is stale or not eligible for fresh paper research")
                 if require_fresh:

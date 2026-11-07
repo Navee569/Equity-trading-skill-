@@ -84,8 +84,15 @@ export default function NextNseSession({ token }: { token: string }) {
   // independently revoke stale "LIVE" display claims, just like the backend.
   const proofMs = runtime?.observed_at ? Date.parse(runtime.observed_at) : NaN;
   const proofAgeMs = now - proofMs;
+  const openMs = runtime?.continuous_start_at ? Date.parse(runtime.continuous_start_at) : NaN;
+  const closeMs = runtime?.continuous_end_at ? Date.parse(runtime.continuous_end_at) : NaN;
+  // Revoke the visible LIVE label at the exchange-approved closing instant,
+  // even if the last API/SSE response has not yet expired.
   const liveVerified = runtime?.status === 'VERIFIED_CONTINUOUS_CASH_WINDOW' &&
-    Number.isFinite(proofMs) && proofAgeMs >= 0 && proofAgeMs <= 40000;
+    runtime.market_status === 'NORMAL_OPEN' &&
+    Number.isFinite(proofMs) && proofAgeMs >= 0 && proofAgeMs <= 40000 &&
+    Number.isFinite(openMs) && Number.isFinite(closeMs) &&
+    now >= openMs && now < closeMs;
   const sourceTime = result?.calendar_retrieved_at;
 
   return <section className="card next-session-card" aria-label="Next NSE cash market session">

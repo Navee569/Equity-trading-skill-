@@ -69,3 +69,26 @@ and individual instrument CAS rules may restrict executions on very short
 or unusually late special sessions. Such sessions must show no permission,
 not fabricate a trade. Calendar discovery and instrument fill eligibility
 are different claims.
+
+## Additional acceptance: broker data adapter and ORB alignment
+
+A verified market-open watcher is not enough if the real broker-data adapter
+still assumes every NSE session begins at 09:15 IST. The adapter now derives
+the watcher state root from the shared market-stream cache (or an explicit root),
+and validates live NSE broker quotes and 1-/5-minute candles against that
+session's verified start/end. The opening completed bar must match the verified
+session opening. Five-minute bar alignment is relative to the session opening,
+including unusual minute offsets, rather than assuming 09:15.
+
+The ORB scanner now anchors its first bar, gap checks and completed opening
+range to the actual verified NSE cash session. Cached broker market-open
+results cannot outlive an expired watcher proof or the approved continuous
+closing instant. The browser also expires its LIVE label at the verified
+continuous close, independent of its polling and SSE freshness.
+
+**Evidence scope:** deterministic synthetic-data acceptance is tested in
+`tests/test_live_special_session_data_integration.py`. Production readiness
+still requires authenticated live Upstox NSE market-status/timing checks, live
+per-ticker quote/candle/depth integration, special-session calendar amendments,
+and a supervised Google Cloud VM paper-only dry run. Exchange-wide proof never
+proves instrument-specific CAS eligibility or guarantees any paper fill.
