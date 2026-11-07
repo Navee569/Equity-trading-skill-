@@ -62,6 +62,7 @@ class SavedFeed:
         self.returned_quote_times.append(datetime.fromisoformat(row["time"]))
         assert self.returned_quote_times[-1] <= self.now
         return {**row, "ticker": ticker, "provider": "UPSTOX", "entry_ready": True,
+                "bid_quantity": 100000, "ask_quantity": 100000,
                 "currency": "INR"}
 
 
