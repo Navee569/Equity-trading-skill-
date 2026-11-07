@@ -142,7 +142,7 @@ class LiveMasterResizingBridgeTests(unittest.TestCase):
 
         with patch("india_trader.full_rotation_bridge.nse_session", side_effect=verified):
             try:
-                for index, count in enumerate((1511, 2673, 5031, 1978)):
+                for index, count in enumerate((1511, 2673, 5031, 3978, 2870, 2050, 1978)):
                     result = once(root, now=NOW+timedelta(days=index),
                                   fetcher=lambda n=count: (rows(n), "NSE_TEST"),
                                   force=True)
