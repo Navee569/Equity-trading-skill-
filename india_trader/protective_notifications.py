@@ -85,13 +85,19 @@ def _collect_source(root, strategy, now):
 
     guard = state.get("eod_risk_guard") or {}
     if isinstance(guard, dict) and guard.get("status") in GUARD_STATES:
+        # A malformed protective guard is not "clear": retain existing
+        # operator risks and escalate the unverifiable evidence instead.
+        fields = ("confirmed_stops", "missing_evidence_tickers",
+                  "conflicting_order_tickers", "pending_protective_tickers")
+        if any(not isinstance(guard.get(field, ()), (list, tuple))
+               for field in fields):
+            return False, {}, {}, False
         holdings = {_safe_ticker(p.get("ticker")) for p in state["positions"]}
         affected = set()
         for item in guard.get("confirmed_stops", ()):
             if isinstance(item, dict):
                 affected.add(_safe_ticker(item.get("ticker")))
-        for field in ("missing_evidence_tickers", "conflicting_order_tickers",
-                      "pending_protective_tickers"):
+        for field in fields[1:]:
             affected.update(_safe_ticker(x) for x in guard.get(field, ())
                             if isinstance(x, str))
         for ticker in sorted((affected & holdings) - {None}):
@@ -119,9 +125,11 @@ def _collect_source(root, strategy, now):
                     doc.get("portfolio_id") == "overnight-" + strategy and
                     stamp.tzinfo is not None and
                     timedelta(0) <= now - stamp.astimezone(timezone.utc) <= MONITOR_MAX_AGE)
+                if status_fresh and not isinstance(doc.get("alerts"), list):
+                    status_fresh = False
                 if status_fresh:
                     held = {_safe_ticker(p.get("ticker")) for p in state["positions"]}
-                    for alert in doc.get("alerts", []):
+                    for alert in doc["alerts"]:
                         if not isinstance(alert, dict):
                             continue
                         ticker = _safe_ticker(alert.get("ticker"))

@@ -188,6 +188,51 @@ class ProtectivePushF08Tests(TestCase):
         self.assertFalse(any("paper SELL filled" in x["title"]
                              for x in seen))
 
+    def test_partial_positional_sell_remains_alerted_not_recovered(self):
+        f = _fixture(self, "positional")
+        stop = float(ov._load(f.path, "positional")["positions"][0]["stop_inr"])
+        result = f.cycle(TapeFeed(NOW, stop - 2, qty=1))
+        self.assertTrue(result["fills"], result)
+        saved = ov._load(f.path, "positional")
+        self.assertTrue(any(o["status"] == "PARTIAL" and o["side"] == "SELL"
+                            for o in saved["orders"]))
+        seen = self._device(f.root)
+        self.assertEqual(self._push(f.root, NOW, seen)["sent"], 1)
+        self.assertIn("remain unfilled", seen[-1]["body"])
+        self.assertFalse(any("paper SELL filled" in e["title"] for e in seen))
+        self.assertEqual(reconcile(saved)["status"], "BALANCED")
+
+    def test_target_sell_missing_book_depth_is_not_called_filled(self):
+        f = _fixture(self, "swing")
+        target = float(ov._load(f.path, "swing")["positions"][0]["target_inr"])
+        result = f._cycle(TapeFeed(NOW, target + 2, qty=None))
+        self.assertEqual(result["fills"], [])
+        saved = ov._load(f.path, "swing")
+        self.assertTrue(any(o["reason"] in ("TARGET", "TARGET_T1") and
+                            o["status"] == "PENDING" for o in saved["orders"]))
+        seen = self._device(f.root)
+        self.assertEqual(self._push(f.root, NOW, seen)["sent"], 1)
+        self.assertIn("TARGET", seen[-1]["body"])
+        self.assertIn("unfilled", seen[-1]["body"])
+        self.assertNotIn("filled", seen[-1]["title"].lower())
+
+    def test_malformed_eod_guard_keeps_prior_risk_open_and_warns(self):
+        f, _ = _pending(self, "swing")
+        seen = self._device(f.root)
+        self._push(f.root, NOW, seen)
+        with _state_lock(f.path):
+            state = ov._load(f.path, "swing")
+            state["eod_risk_guard"] = {
+                "status": "EOD_RISK_EVIDENCE_UNAVAILABLE",
+                "confirmed_stops": None}
+            _save(f.path, state)
+        self.assertEqual(self._push(
+            f.root, NOW + timedelta(seconds=25), seen)["sent"], 1)
+        self.assertIn("Ledger evidence unavailable", seen[-1]["body"])
+        with closing(connect(f.root)) as db:
+            self.assertEqual(db.execute(
+                "SELECT state FROM protective_alert_state").fetchone()[0], "OPEN")
+
     def test_existing_opt_in_service_and_30s_poll_are_reused(self):
         content = Path("compose.yaml").read_text(encoding="utf-8")
         self.assertIn('"deploy", "notifications", "--event-driven"', content)
