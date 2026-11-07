@@ -67,26 +67,39 @@ class MarketStreamBridge:
                                      and isinstance(o.get("ticker"), str))
         except (OSError, ValueError, TypeError, KeyError, UnicodeError):
             protected = []
-        # Swing holdings share the read-only quote stream, never the Intraday
-        # paper account. Prioritize already-held positions over new scanner ideas.
-        try:
-            swing_path = self.state_path.parent / "overnight" / "swing" / "ledger.json"
-            if (swing_path.is_file() and not swing_path.is_symlink() and
-                    swing_path.stat().st_size < 5_000_000):
-                swing = json.loads(swing_path.read_text(encoding="utf-8"))
-                if (swing.get("portfolio_id") == "overnight-swing" and
-                        swing.get("overnight_strategy") == "swing" and
-                        swing.get("account_kind") == "OVERNIGHT_PAPER" and
-                        swing.get("mode") == "PAPER_ONLY" and
-                        swing.get("orders_possible") is False):
-                    protected.extend(p["ticker"] for p in swing.get("positions", [])
-                                     if isinstance(p, dict) and isinstance(p.get("ticker"), str))
-                    protected.extend(o["ticker"] for o in swing.get("orders", [])
-                                     if isinstance(o, dict) and o.get("side") == "SELL" and
-                                     o.get("status") in ("PENDING", "PARTIAL") and
-                                     isinstance(o.get("ticker"), str))
-        except (OSError, ValueError, TypeError, KeyError, UnicodeError):
-            pass
+        # Shared read-only stream prioritizes held portfolios; each strategy
+        # retains its own isolated paper account and order bookkeeping.
+        overnight_entries = []
+        for strategy in ("swing", "positional"):
+            try:
+                ledger = self.state_path.parent / "overnight" / strategy / "ledger.json"
+                if (ledger.is_file() and not ledger.is_symlink() and
+                        ledger.stat().st_size < 5_000_000):
+                    paper = json.loads(ledger.read_text(encoding="utf-8"))
+                    if (paper.get("portfolio_id") == "overnight-" + strategy and
+                            paper.get("overnight_strategy") == strategy and
+                            paper.get("account_kind") == "OVERNIGHT_PAPER" and
+                            paper.get("mode") == "PAPER_ONLY" and
+                            paper.get("orders_possible") is False):
+                        protected.extend(p["ticker"] for p in paper.get("positions", [])
+                                         if isinstance(p, dict) and
+                                         isinstance(p.get("ticker"), str))
+                        protected.extend(o["ticker"] for o in paper.get("orders", [])
+                                         if isinstance(o, dict) and
+                                         o.get("side") == "SELL" and
+                                         o.get("status") in ("PENDING", "PARTIAL") and
+                                         isinstance(o.get("ticker"), str))
+                        for batch in paper.get("overnight_batches", []):
+                            if (isinstance(batch, dict) and
+                                    batch.get("status") == "STAGED" and
+                                    batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"):
+                                overnight_entries.extend(
+                                    item["ticker"] for item in batch.get("actions", [])
+                                    if isinstance(item, dict) and
+                                    item.get("side") == "BUY" and
+                                    isinstance(item.get("ticker"), str))
+            except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+                pass
         candidates = []
         if now.time() < time(15, 15):
             try:
@@ -96,7 +109,7 @@ class MarketStreamBridge:
             except (EngineError, OSError, ValueError, TypeError, KeyError):
                 pass
         symbols = []
-        for ticker in protected + candidates:
+        for ticker in protected + overnight_entries + candidates:
             try:
                 if ticker.endswith(".NS") and _valid_ticker(ticker) == "NSE" and ticker not in symbols:
                     symbols.append(ticker)

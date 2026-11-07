@@ -28,8 +28,10 @@ TRAILING_PCT = 8  # Reuse existing monitor_eod() default. Not a strategy change.
 OPEN, CLOSE = time(9, 15), time(15, 30)
 
 
-def _status_path(root):
-    return Path(root) / "trader/state/swing-protection-status.json"
+def _status_path(root, strategy="swing"):
+    if strategy not in ("swing", "positional"):
+        raise OvernightError("UNKNOWN_OVERNIGHT_PROTECTION_STRATEGY")
+    return Path(root) / "trader/state" / (strategy + "-protection-status.json")
 
 
 def _quote(manager, ticker, observed_at, *, real_time=False):
@@ -72,7 +74,7 @@ def _bar(manager, ticker, observed_at, quote_at, *, real_time=False):
 
 
 def _persist_health(root, result):
-    target = _status_path(root)
+    target = _status_path(root, result["strategy"])
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     try:
@@ -84,17 +86,19 @@ def _persist_health(root, result):
 
 
 def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
-         clock_fn=None):
-    """Protect existing Swing holdings; no trading outside verified NSE hours.
+         clock_fn=None, strategy="swing"):
+    """Protect isolated overnight holdings; no trading outside NSE hours.
 
     A current quote can stage a SELL intent even if the completed 1m candle
     is unavailable. A fill requires that candle and a still-fresh executable
     quote with displayed book quantity, preserving partial fills and replays.
     """
+    if strategy not in ("swing", "positional"):
+        raise OvernightError("UNKNOWN_OVERNIGHT_PROTECTION_STRATEGY")
     root = Path(root)
     observed = _clock(now)
-    result = {"status": "MONITOR_OK", "strategy": "swing",
-              "portfolio_id": "overnight-swing", "at": observed.isoformat(),
+    result = {"status": "MONITOR_OK", "strategy": strategy,
+              "portfolio_id": "overnight-" + strategy, "at": observed.isoformat(),
               "paper_only": True, "orders_possible": False,
               "positions_seen": 0, "fills": [], "alerts": [], "pending_exits": [],
               "entry_events": []}
@@ -105,11 +109,14 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         # Finish the opted-in next-session entry batch without fetching
         # data after cash close; never manufacture an end-of-day fill.
         if session and observed.time() >= CLOSE:
-            path = _path(root, "swing")
+            path = _path(root, strategy)
             if path.is_file():
-                from .swing_entry_session import expire_if_due
+                if strategy == "swing":
+                    from .swing_entry_session import expire_if_due
+                else:
+                    from .positional_entry_session import expire_if_due
                 with _state_lock(path):
-                    state = _load(path, "swing")
+                    state = _load(path, strategy)
                     broker = LocalPaperBroker(state, {
                         **_broker_settings(state), "intraday_book_required": True,
                         "max_quote_age_seconds": MAX_QUOTE_AGE})
@@ -119,7 +126,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         result["status"] = "MARKET_CLOSED"
         _persist_health(root, result)
         return result
-    path = _path(root, "swing")
+    path = _path(root, strategy)
     if not path.is_file():
         result["status"] = "ACCOUNT_NOT_INITIALIZED"
         _persist_health(root, result)
@@ -130,7 +137,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     real_time = now is None and clock_fn is None
     real_clock = clock_fn or (lambda: datetime.now(IST) if now is None else observed)
     with _state_lock(path):
-        state = _load(path, "swing")
+        state = _load(path, strategy)
         broker = LocalPaperBroker(state, {
             **_broker_settings(state), "intraday_book_required": True,
             "max_quote_age_seconds": MAX_QUOTE_AGE})
@@ -173,9 +180,16 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             t1_left = max(0, position.get("t1_plan_quantity", 0) -
                           position.get("t1_filled_quantity", 0))
             reason = ("STOP_OR_TRAIL" if dec(doc["bid"]) <= effective else
-                      "TARGET" if target is not None and dec(doc["bid"]) >= target else
-                      "TARGET_T1" if t1 is not None and t1_left > 0 and
-                          dec(doc["bid"]) >= t1 else None)
+                      "TARGET" if strategy == "swing" and target is not None and
+                          dec(doc["bid"]) >= target else
+                      "TARGET_T1" if strategy == "swing" and t1 is not None and
+                          t1_left > 0 and dec(doc["bid"]) >= t1 else None)
+            if (strategy == "positional" and target is not None and
+                    dec(doc["bid"]) >= target and reason is None):
+                # The 3R adapter bracket is not an approved Clenow exit.
+                # It is visible to research/UI only and cannot liquidate shares.
+                result.setdefault("research_target_observations", []).append({
+                    "ticker": ticker, "status": "SYNTHETIC_3R_NOT_EXECUTABLE"})
             pending = broker.pending(ticker, "SELL")
             order = pending[0] if pending else None
             if order and (reason == "STOP_OR_TRAIL" and
@@ -187,8 +201,9 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             if order is None and reason is None:
                 continue
             if order is None:
-                identifier = ("SWINGM|" + position["signal_id"] + "|" +
-                              reason + "|" + position["opened_at"])
+                identifier = (("SWINGM|" if strategy == "swing" else "POSITIONALM|") +
+                              position["signal_id"] + "|" + reason + "|" +
+                              position["opened_at"])
                 # A previously seen ID must not be resent following recovery.
                 if any(item["id"] == identifier for item in state["orders"]):
                     result["alerts"].append({"ticker": ticker,
@@ -200,7 +215,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "signal_id": position["signal_id"], "side": "SELL",
                     "quantity": (t1_left if reason == "TARGET_T1"
                                  else position["quantity"]), "reserved_inr": 0.0,
-                    "source_strategy": "swing",
+                    "source_strategy": strategy,
                     "reason": reason,
                     "risk_fingerprint": identifier,
                     "execution_model": "MARKET_HOURS_PAPER_DEPTH"},
@@ -234,7 +249,10 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "status": order.get("pending_reason", "LIQUIDITY_UNAVAILABLE")})
         # Entry research already completed after EOD. This separate opt-in
         # execution path never calls the Swing scanner or the AI committee.
-        from .swing_entry_session import process as process_entry_batch
+        if strategy == "swing":
+            from .swing_entry_session import process as process_entry_batch
+        else:
+            from .positional_entry_session import process as process_entry_batch
         result["entry_events"] = process_entry_batch(
             path, state, broker, manager, observed, real_clock,
             _quote, _bar, real_time=real_time)
@@ -243,13 +261,14 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                                                       "EXECUTABLE_EVIDENCE_UNAVAILABLE")
                                    for e in result["entry_events"])
                             else "MONITOR_OK")
-        state["swing_protection"] = {
+        state[strategy + "_protection"] = {
             "at": _clock(real_clock()).isoformat(),
             "status": result["status"],
             "alerts": result["alerts"][-20:],
             "pending_exits": result["pending_exits"][-20:],
             "fills": len(result["fills"]),
-            "entry_events": result["entry_events"][-20:]}
+            "entry_events": result["entry_events"][-20:],
+            "research_target_observations": result.get("research_target_observations", [])[-20:]}
         reconcile(state)
         _save(path, state)
     result["at"] = _clock(real_clock()).isoformat()
@@ -257,9 +276,9 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     return result
 
 
-def health(root, *, now=None, max_age_seconds=180):
+def health(root, *, now=None, max_age_seconds=180, strategy="swing"):
     current = _clock(now)
-    path = _status_path(root)
+    path = _status_path(root, strategy)
     if not path.is_file() or path.is_symlink():
         raise OvernightError("SWING_MONITOR_HEARTBEAT_MISSING")
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -278,18 +297,19 @@ def main(argv=None):
     for name in ("once", "run", "health"):
         p = sub.add_parser(name)
         p.add_argument("--root", default=".")
+        p.add_argument("--strategy", choices=("swing", "positional"), default="swing")
         if name == "run":
             p.add_argument("--interval", type=int, default=15)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "health":
-            print(json.dumps(health(args.root), allow_nan=False))
+            print(json.dumps(health(args.root, strategy=args.strategy), allow_nan=False))
             return 0
         if args.cmd == "run" and not 5 <= args.interval <= 120:
             raise OvernightError("SWING_MONITOR_INTERVAL_OUT_OF_BOUNDS")
         while True:
             started = clock_time.monotonic()
-            result = once(args.root)
+            result = once(args.root, strategy=args.strategy)
             print(json.dumps(result, allow_nan=False), flush=True)
             if args.cmd == "once":
                 break

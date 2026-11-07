@@ -102,6 +102,18 @@ services:
       retries: 3
       start_period: 90s
 
+  positional_monitor:
+    <<: *paper-service
+    stop_grace_period: 3m
+    # Market-hours position protection is independent of weekly Clenow EOD reviews.
+    command: ["python", "-m", "india_trader", "positional-protection", "run", "--interval", "15"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "india_trader", "positional-protection", "health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 90s
+
   overnight:
     <<: *paper-service
     stop_grace_period: 22m

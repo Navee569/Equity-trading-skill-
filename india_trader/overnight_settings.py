@@ -20,22 +20,25 @@ DEFAULT={
  "ai_veto_enabled":False,
  "monitor_stops":True,
  "swing_entry_model":"NEXT_COMPLETED_SESSION_CLOSE",
+ "positional_entry_model":"NEXT_COMPLETED_SESSION_CLOSE",
  "max_report_candidates":5,
 }
 
 def validate(raw):
     from .swing_scan import _universe
-    if (not isinstance(raw,dict) or
-        set(raw) not in (set(DEFAULT),
-                        set(DEFAULT)-{"universe_enabled"},
-                        set(DEFAULT)-{"swing_entry_model"},
-                        set(DEFAULT)-{"universe_enabled","swing_entry_model"}) or
-        raw["mode"]!="PAPER_ONLY"):
+    # Existing saved settings predate one or both optional execution-model
+    # selections. Missing keys retain the historical next-close behavior.
+    optional={"universe_enabled","swing_entry_model","positional_entry_model"}
+    if (not isinstance(raw,dict) or not set(raw)<=set(DEFAULT) or
+            not set(DEFAULT)-set(raw)<=optional or
+            raw.get("mode")!="PAPER_ONLY"):
         raise OvernightSettingsError("INVALID_OVERNIGHT_SETTINGS_SCHEMA")
     raw={**DEFAULT, **raw}
-    if raw["swing_entry_model"] not in ("NEXT_COMPLETED_SESSION_CLOSE",
-                                        "NEXT_SESSION_INTRADAY_PAPER"):
+    allowed=("NEXT_COMPLETED_SESSION_CLOSE","NEXT_SESSION_INTRADAY_PAPER")
+    if raw["swing_entry_model"] not in allowed:
         raise OvernightSettingsError("INVALID_SWING_ENTRY_MODEL")
+    if raw["positional_entry_model"] not in allowed:
+        raise OvernightSettingsError("INVALID_POSITIONAL_ENTRY_MODEL")
     for key in ("automation_enabled","universe_enabled","ai_veto_enabled","monitor_stops"):
         if type(raw[key]) is not bool:
             raise OvernightSettingsError("INVALID_OVERNIGHT_SWITCH")

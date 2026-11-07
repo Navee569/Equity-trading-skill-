@@ -5,6 +5,10 @@ services:
     secrets: [fyers_app_id, fyers_access_token]
   overnight:
     secrets: [fyers_app_id, fyers_access_token]
+  swing_monitor:
+    secrets: [fyers_app_id, fyers_access_token]
+  positional_monitor:
+    secrets: [fyers_app_id, fyers_access_token]
   universe:
     secrets: [fyers_app_id, fyers_access_token]
   backend:

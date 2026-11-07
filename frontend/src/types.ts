@@ -251,6 +251,7 @@ export interface OvernightAutomationConfig {
   positional: { enabled: boolean; symbols: string[]; review_weekday: number };
   ai_veto_enabled: boolean; monitor_stops: boolean;
   swing_entry_model?: 'NEXT_COMPLETED_SESSION_CLOSE' | 'NEXT_SESSION_INTRADAY_PAPER';
+  positional_entry_model?: 'NEXT_COMPLETED_SESSION_CLOSE' | 'NEXT_SESSION_INTRADAY_PAPER';
   max_report_candidates: number;
 }
 export interface OvernightBatch {
@@ -262,6 +263,10 @@ export interface SwingProtectedPosition {
   ticker: string; quantity: number;
   original_stop_inr: number; active_stop_inr: number;
   target_inr: number | null; high_water_inr: number;
+  target_is_research_only?: boolean;
+  last_exit_trigger_at?: string | null;
+  last_exit_fill_at?: string | null;
+  unrealized_mark_pnl_inr?: number | null;
   pending_exit_quantity: number;
   pending_exit_reason: string | null; pending_status: string | null;
   market_price_inr: number | null; market_price_at: string | null;
@@ -274,6 +279,12 @@ export interface OvernightAccount {
     pending_exits:{ticker:string;remaining:number;status:string}[];
     fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[]}|null;
   swing_protected_positions?: SwingProtectedPosition[];
+  positional_protection?: {at:string;status:string;
+    alerts:{ticker:string;status:string}[];
+    pending_exits:{ticker:string;remaining:number;status:string}[];
+    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];
+    research_target_observations?:{ticker:string;status:string}[]}|null;
+  positional_protected_positions?: SwingProtectedPosition[];
   eod_marked_equity_inr: number | null;
   last_settlement_session: string | null;
   last_monitor_session?: string | null; weekly_reviews: number;

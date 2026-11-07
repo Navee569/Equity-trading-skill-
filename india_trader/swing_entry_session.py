@@ -38,12 +38,14 @@ def _pending_batch(state):
     return batches[0] if batches else None
 
 
-def _finish(state, broker, batch, now):
-    """Expire unfilled requests; do not undo shares already held."""
+def _finish(state, broker, batch, now, *, order_prefix="SWINGE|",
+            strategy="swing"):
+    """Expire only the selected strategy's paper orders, not other accounts."""
     filled = 0
     for item in batch["actions"]:
         for order in state["orders"]:
-            if order.get("id") == "SWINGE|" + batch["id"] + "|" + item["ticker"]:
+            if order.get("id", "").startswith(order_prefix + batch["id"] + "|") and (
+                    order.get("ticker") == item["ticker"]):
                 filled += order["filled_quantity"]
                 if order["status"] in ("PENDING", "PARTIAL"):
                     broker.cancel(order, now, "NEXT_SESSION_INTRADAY_ENTRY_EXPIRED")
@@ -54,19 +56,22 @@ def _finish(state, broker, batch, now):
         "simulated_fills": sum(1 for event in state["events"]
                                if event.get("kind") == "SIMULATED_FILL" and
                                event.get("order_id", "").startswith(
-                                   "SWINGE|" + batch["id"] + "|")),
+                                   order_prefix + batch["id"] + "|")),
         "execution_model": MODEL})
     state["last_settlement_session"] = now.date().isoformat()
+    if strategy == "positional":
+        state["weekly_reviews"] += 1
 
 
-def expire_if_due(root, state, broker, now):
+def expire_if_due(root, state, broker, now, *, strategy="swing",
+                  order_prefix="SWINGE|"):
     batch = _pending_batch(state)
     if not batch:
         return None
     target_day = first_session(_date(batch["source_date"]))
     if now.date() > target_day or (now.date() == target_day and
                                    now.time().isoformat(timespec="minutes") >= END_OF_SESSION):
-        _finish(state, broker, batch, now)
+        _finish(state, broker, batch, now, order_prefix=order_prefix, strategy=strategy)
         _save(root, state)
         return {"status": batch["status"], "batch_id": batch["id"],
                 "execution_model": MODEL}

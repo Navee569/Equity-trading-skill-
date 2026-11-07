@@ -170,7 +170,7 @@ class ComposeConfigurationTests(unittest.TestCase):
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
         self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper",
-                                         "swing_monitor", "overnight", "universe",
+                                         "swing_monitor", "positional_monitor", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],
                          ["127.0.0.1:${DAY_TRADER_PORT:-8787}:8080"])
@@ -192,6 +192,14 @@ class ComposeConfigurationTests(unittest.TestCase):
         self.assertTrue(services["swing_monitor"]["read_only"])
         self.assertIn("ALL", services["swing_monitor"]["cap_drop"])
         self.assertFalse(services["swing_monitor"].get("depends_on"))
+        self.assertEqual(services["positional_monitor"]["command"],
+                         ["python", "-m", "india_trader", "positional-protection",
+                          "run", "--interval", "15"])
+        for name in ("swing_monitor", "positional_monitor"):
+            self.assertNotIn("ports", services[name])
+            self.assertTrue(services[name]["read_only"])
+            self.assertIn("ALL", services[name]["cap_drop"])
+            self.assertFalse(services[name].get("depends_on"))
         self.assertTrue(all(services[name]["restart"] == "unless-stopped"
                             for name in services if name != "maintenance"))
         self.assertTrue(all("--event-driven" in services[name]["command"]
@@ -205,11 +213,16 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         for filename in ("compose.upstox.yaml", "compose.fyers.yaml"):
             config = yaml.safe_load((root / filename).read_text(encoding="utf-8"))
-            self.assertEqual(set(config["services"]), {"scanner", "paper", "overnight", "universe", "backend"})
+            self.assertEqual(set(config["services"]),
+                             {"scanner", "paper", "overnight", "universe",
+                              "swing_monitor", "positional_monitor", "backend"})
             self.assertEqual(config["services"]["overnight"]["secrets"],
                              config["services"]["scanner"]["secrets"])
             self.assertEqual(config["services"]["universe"]["secrets"],
                              config["services"]["scanner"]["secrets"])
+            for monitor in ("swing_monitor", "positional_monitor"):
+                self.assertEqual(config["services"][monitor]["secrets"],
+                                 config["services"]["scanner"]["secrets"])
             self.assertTrue(all(value["file"].startswith("./secrets/")
                                 for value in config["secrets"].values()))
 

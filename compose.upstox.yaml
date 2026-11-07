@@ -5,6 +5,10 @@ services:
     secrets: [upstox_analytics_token]
   overnight:
     secrets: [upstox_analytics_token]
+  swing_monitor:
+    secrets: [upstox_analytics_token]
+  positional_monitor:
+    secrets: [upstox_analytics_token]
   universe:
     secrets: [upstox_analytics_token]
   backend:

@@ -1,0 +1,267 @@
+"""Opt-in next-session Clenow positional paper execution adapter.
+
+Reuses shared Swing batch calendar/expiry, the established overnight ledger,
+LocalPaperBroker, fee schedule, market-data quote/candle validation and locks.
+It never computes Clenow rankings or changes weekly rebalance rules.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time
+from decimal import Decimal
+
+from .auto_paper_broker import dec, money
+from .core import IST
+from .entry_control import control_path, read_control
+from .overnight_paper import _policy, _date, _stamp, _pct_floor, OvernightError
+from .paper_costs import fill_charges
+from .paper_lifecycle import _save
+from .swing_entry_session import (_pending_batch, first_session,
+                                   expire_if_due as _shared_expire,
+                                   _entry_spread_ok)
+
+MODEL = "NEXT_SESSION_INTRADAY_PAPER"
+PREFIX = "POSITIONALE|"
+
+
+def expire_if_due(root, state, broker, now):
+    """Only the positional batch is closed; completed fills remain persisted."""
+    if state.get("portfolio_id") != "overnight-positional":
+        raise OvernightError("POSITIONAL_PORTFOLIO_ID_MISMATCH")
+    return _shared_expire(root, state, broker, now, strategy="positional",
+                          order_prefix=PREFIX)
+
+
+def _protected_delta(state, plan, held):
+    """Reject altered research except verified protective SELL reductions.
+
+    Positional exits and downward resizes never recreate positions after an
+    intraday stop. To honor source target_shares following a stop, reduce
+    only the remaining amount above that source target.
+    """
+    previous = plan["expected_held_shares"]
+    target = plan.get("target_held_shares")
+    if type(previous) is not int or type(target) is not int or (
+            previous < 0 or target < 0):
+        raise OvernightError("INVALID_POSITIONAL_STAGED_QUANTITY")
+    is_buy = plan["side"] == "BUY"
+    if previous == held:
+        return plan["quantity"], "UNCHANGED"
+    if is_buy or held > previous:
+        return 0, "HOLDINGS_CHANGED_SINCE_WEEKLY_REVIEW"
+    exits = [o for o in state["orders"]
+             if o.get("id", "").startswith("POSITIONALM|") and
+                o.get("ticker") == plan["ticker"] and
+                o.get("side") == "SELL" and
+                o.get("filled_quantity", 0) > 0]
+    if not exits:
+        return 0, "HOLDINGS_CHANGED_WITHOUT_PROTECTION_PROOF"
+    return max(0, held - target), "PROTECTIVE_EXIT_RECONCILED"
+
+
+def _new_buy_budget(state, broker, plan, quote, currently):
+    policy = _policy(state)
+    bid, ask = dec(quote["bid"]), dec(quote["ask"])
+    source = dec(plan["reference_close"])
+    stop, target = dec(plan["stop"]), dec(plan["target"])
+    if not _entry_spread_ok(quote):
+        return 0, None, "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+    if abs(ask / source - 1) * 100 > dec(policy["max_gap_pct"]):
+        return 0, None, "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE"
+    expected = money(ask * (1 + dec(policy["slippage_bps_per_side"]) / 10000))
+    if not stop < expected < target:
+        return 0, None, "POSITIONAL_BRACKET_INVALIDATED"
+    if currently is None and len(state["positions"]) >= policy["max_positions"]:
+        return 0, None, "POSITIONAL_MAX_POSITIONS"
+    cash = dec(broker.available_cash())
+    invested = sum(dec(p["average_cost_inr"]) * p["quantity"]
+                   for p in state["positions"])
+    equity = dec(state["cash_inr"]) + invested
+    own = dec(currently["average_cost_inr"]) * currently["quantity"] if currently else Decimal(0)
+    position_room = equity * dec(policy["max_position_pct"]) / 100 - own
+    exposure_room = equity * dec(policy["max_portfolio_exposure_pct"]) / 100 - invested
+    cash_room = cash - equity * dec(policy["cash_buffer_pct"]) / 100
+    risk_room = equity * dec(policy["max_loss_per_buy_pct"]) / 100
+    if expected <= stop:
+        return 0, None, "POSITIONAL_ENTRY_RISK_INVALID"
+    qty = min(
+        plan["quantity"],
+        _pct_floor(position_room, expected),
+        _pct_floor(exposure_room, expected),
+        _pct_floor(cash_room, expected * Decimal("1.02")),
+        _pct_floor(risk_room - Decimal("2"), expected - stop))
+    while qty > 0:
+        fee = dec(fill_charges(state["overnight_cost_schedule"],
+                               "BUY", money(expected * qty))["total_inr"])
+        reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal("0.01"))
+        reserve = money(reserve_unit * qty)
+        risk = money(qty * (expected - stop) + fee + Decimal("1"))
+        if reserve <= cash and reserve <= cash_room and risk <= risk_room:
+            return qty, (reserve_unit, reserve, risk, expected), "READY"
+        qty -= 1
+    return 0, None, "POSITIONAL_RISK_OR_CASH_LIMIT"
+
+
+def _pending_entry_valid(plan, quote, state):
+    policy = _policy(state)
+    source = dec(plan["reference_close"])
+    ask = dec(quote["ask"])
+    if not _entry_spread_ok(quote):
+        return "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+    if abs(ask / source - 1) * 100 > dec(policy["max_gap_pct"]):
+        return "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE"
+    return None
+
+
+def process(root, state, broker, manager, now, real_clock, quote_loader,
+            bar_loader, *, real_time=False):
+    """Apply staged weekly Clenow deltas on the next *eligible* NSE session.
+
+    SELL and downward-resize actions are considered before any BUY; stop
+    orders have priority outside this adapter. No AI calls or broker orders.
+    """
+    if state.get("portfolio_id") != "overnight-positional" or (
+            state.get("overnight_strategy") != "positional") or (
+            state.get("mode") != "PAPER_ONLY") or (
+            state.get("orders_possible") is not False):
+        raise OvernightError("POSITIONAL_ACCOUNT_ISOLATION_VIOLATION")
+    batch = _pending_batch(state)
+    if batch is None:
+        return []
+    closed = expire_if_due(root, state, broker, now)
+    if closed:
+        return [closed]
+    eligible = first_session(_date(batch["source_date"]))
+    if now.date() < eligible:
+        return [{"status": "WAIT_NEXT_ELIGIBLE_SESSION", "batch_id": batch["id"]}]
+    if now.date() != eligible:
+        return [{"status": "NOT_ELIGIBLE_NEXT_SESSION", "batch_id": batch["id"]}]
+    if _stamp(batch["source_generated_at"]) >= datetime.combine(
+            eligible, time(9, 15), IST):
+        return [{"status": "POSITIONAL_SOURCE_CREATED_TOO_LATE",
+                 "batch_id": batch["id"]}]
+
+    outcomes = []
+    # The original staged order is SELL-before-BUY; never recalculate
+    # the weekly momentum ranking or resize proposal during this session.
+    for plan in batch["actions"]:
+        ticker, side = plan["ticker"], plan["side"]
+        identifier = PREFIX + batch["id"] + "|" + side + "|" + ticker
+        order = next((o for o in state["orders"] if o.get("id") == identifier), None)
+        if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
+            outcomes.append({"ticker": ticker, "status": order["status"]})
+            continue
+        current = real_clock().astimezone(IST)
+        if (current.date() != eligible or
+                not time(9, 15) <= current.time() < time(15, 30)):
+            outcomes.append({"ticker": ticker, "status": "ENTRY_SESSION_CLOSED"})
+            continue
+        halted = read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]
+        if side == "BUY" and halted:
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, current, "GLOBAL_ENTRY_HALT")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "ENTRY_HALT"})
+            continue
+        position = broker.position(ticker)
+        held = position["quantity"] if position else 0
+        if side == "BUY" and broker.pending(ticker, "SELL"):
+            outcomes.append({"ticker": ticker, "status": "PROTECTIVE_SELL_PRIORITY"})
+            continue
+        if side == "SELL":
+            # A pending protective exit must finish first. A pending *rebalance*
+            # exit is handled below without creating an incompatible duplicate.
+            other_sells = [o for o in broker.pending(ticker, "SELL")
+                           if o is not order]
+            if other_sells:
+                outcomes.append({"ticker": ticker,
+                                 "status": "PROTECTIVE_SELL_PRIORITY"})
+                continue
+        if order is None:
+            qty, guard = _protected_delta(state, plan, held)
+            if guard not in ("UNCHANGED", "PROTECTIVE_EXIT_RECONCILED"):
+                outcomes.append({"ticker": ticker, "status": guard})
+                continue
+            if qty == 0:
+                outcomes.append({"ticker": ticker, "status": "NO_REBALANCE_REMAINDER"})
+                continue
+        else:
+            qty = order["quantity"] - order["filled_quantity"]
+            if side == "SELL" and qty > held:
+                # Staged reductions cannot consume shares already sold.
+                broker.cancel(order, current, "HOLDING_CHANGED_DURING_WEEKLY_REBALANCE")
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status": "REBALANCE_REMAINDER_INVALID"})
+                continue
+
+        try:
+            quote, qt = quote_loader(manager, ticker, current, real_time=real_time)
+        except (OvernightError, ValueError, TypeError, KeyError, IndexError, OSError):
+            outcomes.append({"ticker": ticker, "status": "DATA_UNAVAILABLE"})
+            continue
+        if side == "BUY":
+            reason = _pending_entry_valid(plan, quote, state)
+            if reason:
+                if order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
+                    broker.cancel(order, current, reason)
+                    _save(root, state)
+                outcomes.append({"ticker": ticker, "status": reason})
+                continue
+            if order is None:
+                size, sizing, reason = _new_buy_budget(
+                    state, broker, plan, quote, position)
+                if reason != "READY":
+                    outcomes.append({"ticker": ticker, "status": reason})
+                    continue
+                reserve_unit, reserve, risk, expected = sizing
+                if plan.get("target") is None or plan.get("stop") is None:
+                    outcomes.append({"ticker": ticker,
+                                     "status": "POSITIONAL_BRACKET_MISSING"})
+                    continue
+                order = broker.submit({
+                    "id": identifier, "ticker": ticker, "side": "BUY",
+                    "instrument_id": "NSE:" + ticker[:-3] + "-EQ",
+                    "signal_id": position["signal_id"] if position else identifier,
+                    "source_strategy": "positional",
+                    "quantity": size, "reserved_inr": float(reserve),
+                    "reserve_per_share_inr": float(reserve_unit),
+                    "max_fill_price_inr": float(expected + Decimal("0.01")),
+                    "stop_inr": float(dec(plan["stop"])),
+                    "target_inr": float(dec(plan["target"])),
+                    "risk_cap_inr": float(risk),
+                    "risk_fingerprint": batch["id"],
+                    "reason": "POSITIONAL_WEEKLY_" + plan["source_action"],
+                    "execution_model": MODEL,
+                    "expires_at": datetime.combine(eligible, time(15, 30), IST).isoformat(),
+                    "target_is_research_only": True}, current)
+                _save(root, state)
+        elif order is None:
+            order = broker.submit({
+                "id": identifier, "ticker": ticker, "side": "SELL",
+                "signal_id": position["signal_id"] if position else identifier,
+                "instrument_id": position["instrument_id"] if position else None,
+                "source_strategy": "positional",
+                "quantity": qty, "reserved_inr": 0.0,
+                "risk_fingerprint": batch["id"],
+                "reason": "POSITIONAL_WEEKLY_" + plan["source_action"],
+                "execution_model": MODEL}, current)
+            _save(root, state)
+        try:
+            volume, bar_start = bar_loader(
+                manager, ticker, real_clock().astimezone(IST), qt,
+                real_time=real_time)
+            filled = broker.fill(order, real_clock().astimezone(IST),
+                                 quote, volume, bar_start)
+            if filled is not None:
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status": "PAPER_FILL_RECORDED",
+                                 "side": side, "quantity": filled["quantity"]})
+            elif order["status"] in ("PENDING", "PARTIAL"):
+                _save(root, state)
+                outcomes.append({"ticker": ticker, "status": order.get(
+                    "pending_reason", "LIQUIDITY_PENDING")})
+        except (OvernightError, ValueError, TypeError, KeyError,
+                IndexError, OSError):
+            order["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
+            _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "DATA_UNAVAILABLE"})
+    return outcomes

@@ -48,6 +48,9 @@ export default function OvernightDesk({data,strategy,token}:{
   const automated=Boolean(config?.automation_enabled && config[strategy].enabled);
   const cycleState=data.overnight_automation?.strategies.find(x=>x.strategy===strategy)?.status;
   const label=strategy==='swing'?'Swing trading':'Positional trading';
+  const protection = strategy==='swing'?account?.swing_protection:account?.positional_protection;
+  const protectedPositions = strategy==='swing'?
+    account?.swing_protected_positions:account?.positional_protected_positions;
   async function withdraw(id:string) {
     setBusy(true);setNotice('');
     try {
@@ -66,7 +69,8 @@ export default function OvernightDesk({data,strategy,token}:{
       <h2>{label}</h2>
       <p className="hint">Automation: {automated?'ENABLED':'DISABLED'} ·
         EOD quote marks are not live prices. Simulation places no broker orders.
-        {strategy==='swing'?' Market-hours paper protection can trigger exits, but an actual fill requires fresh book depth and completed-bar evidence.':' No guaranteed intraday stops.'}</p>
+         Market-hours paper stops can create protective SELL intents. A fill requires
+        validated broker book depth and completed-bar evidence; no stop price is guaranteed.</p>
       {notice && <div className="notice" role="status">{notice}</div>}
     </section>
     {view?.status!=='ACTIVE' || !account ? <section className="card panel">
@@ -83,26 +87,36 @@ export default function OvernightDesk({data,strategy,token}:{
         <div className="metric"><span>Last EOD equity</span><strong>{money(account.eod_marked_equity_inr)}</strong>
           <small>{account.valuation_status.replaceAll('_',' ')}</small></div>
       </div>
-      {strategy==='swing' && <section className="card panel" aria-label="Swing protective monitoring">
+      {<section className="card panel" aria-label={strategy+' protective monitoring'}>
         <h2>Market-hours paper protection</h2>
-        <p className="hint">Last monitor: {stamp(account.swing_protection?.at)} · Status: {account.swing_protection?.status||'NOT_RUN'}.
-          Entries still use the legacy next-completed-session-close model unless explicitly changed.
+        <p className="hint">Last monitor: {stamp(protection?.at)} · Status: {protection?.status||'NOT_RUN'}.
+          {strategy==='positional'?' Weekly Clenow rankings continue after EOD; protective stops run independently.':' Swing signals still use the original EOD rules.'}
+          The legacy next-completed-close execution model remains the default.
           Quotes are not guaranteed executable, and pending exits are not completed sales.</p>
-        {!!account.swing_protection?.alerts?.length && <div className="notice" role="status">
-          Attention: {account.swing_protection.alerts.map(x=>x.ticker+': '+x.status).join('; ')}
+        {!!protection?.alerts?.length && <div className="notice" role="status">
+          Attention: {protection.alerts.map(x=>x.ticker+': '+x.status).join('; ')}
         </div>}
-        {(account.swing_protected_positions||[]).length>0?<div className="table-scroll"><table>
+        {(protectedPositions||[]).length>0?<div className="table-scroll"><table>
           <thead><tr><th>Ticker</th><th>Shares</th><th>Initial stop</th><th>Active stop</th>
-            <th>Target</th><th>Last verified quote</th><th>Outstanding SELL</th></tr></thead>
-          <tbody>{(account.swing_protected_positions||[]).map(p=><tr key={p.ticker}>
+            <th>{strategy==='swing'?'Target':'Synthetic 3R reference (no auto-SELL)'}</th>
+            <th>Last verified quote</th><th>Unrealized mark P&amp;L</th><th>Outstanding SELL</th></tr></thead>
+          <tbody>{(protectedPositions||[]).map(p=><tr key={p.ticker}>
             <td>{p.ticker}</td><td>{p.quantity}</td>
             <td>{money(p.original_stop_inr)}</td><td>{money(p.active_stop_inr)}</td>
             <td>{money(p.target_inr)}</td>
             <td>{money(p.market_price_inr)} · {p.market_price_provider||'—'} · {stamp(p.market_price_at)}</td>
+            <td>{money(p.unrealized_mark_pnl_inr)} <small>(before potential exit fees)</small></td>
             <td>{p.pending_exit_quantity>0?p.pending_exit_quantity+' pending ('+(p.pending_exit_reason||'SELL')+')':'No pending exit'}</td>
-          </tr>)}</tbody></table></div>:<p className="hint">No open Swing positions requiring protection.</p>}
-        {!!account.swing_protection?.pending_exits?.length && <p className="hint">
-          Unfilled exit risk: {account.swing_protection.pending_exits.map(p=>p.ticker+' '+p.remaining+' shares · '+p.status).join('; ')}
+          </tr>)}</tbody></table></div>:<p className="hint">No open {strategy} positions requiring protection.</p>}
+        {!!protection?.pending_exits?.length && <p className="hint">
+          Unfilled exit risk: {protection.pending_exits.map(p=>p.ticker+' '+p.remaining+' shares · '+p.status).join('; ')}
+        </p>}
+        {strategy==='positional'&&!!protection?.research_target_observations?.length&&
+          <p className="hint">The Clenow adapter's 3R levels were observed, but are
+          research-only; no automatic profit-taking SELL was submitted.</p>}
+        {!!protection?.entry_events?.length && <p className="hint">
+          Latest next-session paper execution: {protection.entry_events.slice(-5).map(
+            e=>(e.ticker||'batch')+': '+e.status).join('; ')}
         </p>}
       </section>}
       <div className="two-col">

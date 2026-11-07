@@ -286,6 +286,10 @@ def _report_actions(report, strategy, state, clock):
         }
         if strategy == "swing" and t1 is not None:
             planned["t1"] = float(t1)
+        if strategy == "positional":
+            # Absolute Clenow target quantity, not a new trading signal.
+            # Used to reconcile a protective sale before weekly resizing.
+            planned["target_held_shares"] = target_qty
         actions.append(planned)
     # Stable source order, sells before buys at settlement; no action implies
     # no batch and absolutely no portfolio mutation.
@@ -324,11 +328,11 @@ def stage(root, strategy, report, *, now=None):
             "settlement_session": None,
             "settled_at": clock.isoformat() if review_only else None,
         }
-        if strategy == "swing":
-            # Capture the execution model when staging. Later UI changes
-            # never silently convert already-staged legacy paper batches.
+        if strategy in ("swing", "positional"):
+            # Capture the strategy-specific execution mode at staging.
+            # No existing batch is converted when settings change.
             from .overnight_settings import load as load_overnight_settings
-            batch["execution_model"] = load_overnight_settings(root)["swing_entry_model"]
+            batch["execution_model"] = load_overnight_settings(root)[strategy + "_entry_model"]
         state["overnight_batches"].append(batch)
         if review_only:
             # A valid source review with no orders is still a completed
@@ -402,18 +406,39 @@ def _model_one(working, broker, plan, quote, when, session, result):
         any(o.get("id", "").startswith("SWINGM|") and
             o.get("ticker") == name and o.get("side") == "SELL" and
             o.get("filled_quantity", 0) > 0 for o in working["orders"]))
-    if held != plan["expected_held_shares"] and not live_swing_exited:
+    # A weekly positional SELL/reduction can be stale after an actual
+    # market-hours protective fill. Require proof from a fill event AFTER
+    # the research batch was staged, then honor the source target_shares.
+    live_positional_exited = (result["strategy"] == "positional" and side == "SELL" and
+        held < plan["expected_held_shares"] and
+        any(event.get("kind") == "SIMULATED_FILL" and
+            event.get("order_id", "").startswith("POSITIONALM|") and
+            event.get("ticker") == name and
+            event.get("at", "") >= result["batch_staged_at"]
+            for event in working["events"]))
+    if held != plan["expected_held_shares"] and not (
+            live_swing_exited or live_positional_exited):
         raise OvernightError("HOLDINGS_CHANGED_AFTER_RESEARCH_STAGING")
     source = quote["close"]
     if side == "SELL":
-        qty = min(plan["quantity"], held) if live_swing_exited else plan["quantity"]
-        if live_swing_exited and qty < plan["quantity"]:
+        if live_positional_exited:
+            target_held = plan.get("target_held_shares",
+                                  max(0, plan["expected_held_shares"] - plan["quantity"]))
+            if type(target_held) is not int or target_held < 0:
+                raise OvernightError("INVALID_STAGED_POSITIONAL_TARGET")
+            qty = max(0, held - target_held)
+        else:
+            qty = min(plan["quantity"], held) if live_swing_exited else plan["quantity"]
+        if (live_swing_exited or live_positional_exited) and qty != plan["quantity"]:
             result["sizing_reductions"].append({
                 "ticker": name, "requested_shares": plan["quantity"],
-                "approved_shares": qty, "reason": "SWING_MARKET_HOURS_EXIT_RECONCILED"})
-        if qty == 0 and live_swing_exited:
+                "approved_shares": qty,
+                "reason": ("POSITIONAL_MARKET_HOURS_EXIT_RECONCILED"
+                          if live_positional_exited else
+                          "SWING_MARKET_HOURS_EXIT_RECONCILED")})
+        if qty == 0 and (live_swing_exited or live_positional_exited):
             result["skipped"].append({
-                "ticker": name, "reason": "ALREADY_EXITED_SWING_MARKET_HOURS"})
+                "ticker": name, "reason": "ALREADY_PROTECTED_OR_AT_TARGET_HOLDINGS"})
             return
         if qty > held:
             raise OvernightError("OVERNIGHT_SELL_WOULD_SHORT")
@@ -533,13 +558,16 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         if len(staged) != 1:
             raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
         batch = staged[0]
-        if strategy == "swing" and batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
-            return {"status": "WAIT_INTRADAY_SWING_ENTRY", "strategy": strategy,
-                    "batch_id": batch["id"], "orders_possible": False,
-                    "paper_only": True}
-        if strategy == "swing" and any(
-                o.get("id", "").startswith("SWINGM|") and o.get("side") == "SELL" and
-                o.get("status") in ("PENDING", "PARTIAL") for o in state["orders"]):
+        if batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
+            return {"status": ("WAIT_INTRADAY_SWING_ENTRY" if strategy == "swing"
+                               else "WAIT_INTRADAY_POSITIONAL_REBALANCE"),
+                    "strategy": strategy, "batch_id": batch["id"],
+                    "orders_possible": False, "paper_only": True}
+        exit_prefix = "SWINGM|" if strategy == "swing" else "POSITIONALM|"
+        if any(o.get("id", "").startswith(exit_prefix) and
+               o.get("side") == "SELL" and
+               o.get("status") in ("PENDING", "PARTIAL")
+               for o in state["orders"]):
             return {"status": "WAIT_INTRADAY_PROTECTIVE_EXIT",
                     "strategy": strategy, "batch_id": batch["id"],
                     "orders_possible": False, "paper_only": True}
@@ -593,7 +621,8 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
                   "sizing_reductions": [], "_protective_remainders": [],
                   "fill_model": "NEXT_COMPLETED_SESSION_CLOSE",
                   "execution_is_real": False, "orders_possible": False,
-                  "paper_only": True, "_quotes": quotes}
+                  "paper_only": True, "_quotes": quotes,
+                  "batch_staged_at": batch["staged_at"]}
         try:
             for action in batch["actions"]:
                 _model_one(working, broker, action, quotes[action["ticker"]],
@@ -637,6 +666,7 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
             return {"status": "BLOCKED", "strategy": strategy, "reason": type(exc).__name__,
                     "batch_id": batch["id"], "orders_possible": False, "paper_only": True}
         result.pop("_quotes")
+        result.pop("batch_staged_at")
         result["protective_remainder_shares"]=sum(
             item["quantity"] for item in result.pop("_protective_remainders"))
         result["balance"] = reconcile(working)
@@ -670,9 +700,11 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         if not state["positions"]:
             return {"status":"NO_OPEN_OVERNIGHT_POSITIONS","strategy":strategy,
                     "orders_possible":False,"paper_only":True}
-        if strategy == "swing" and any(
-                o.get("id", "").startswith("SWINGM|") and o.get("side") == "SELL" and
-                o.get("status") in ("PENDING", "PARTIAL") for o in state["orders"]):
+        exit_prefix = "SWINGM|" if strategy == "swing" else "POSITIONALM|"
+        if any(o.get("id", "").startswith(exit_prefix) and
+               o.get("side") == "SELL" and
+               o.get("status") in ("PENDING", "PARTIAL")
+               for o in state["orders"]):
             return {"status": "INTRADAY_PROTECTION_PENDING", "strategy": strategy,
                     "orders_possible": False, "paper_only": True}
         staged=next((b for b in state["overnight_batches"]
@@ -721,9 +753,11 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             elif last<=stop:
                 reason="EOD_STOP_MONITOR"
                 stop_count+=1
-            elif target is not None and last>=target:
+            elif strategy == "swing" and target is not None and last>=target:
                 reason="EOD_TARGET_MONITOR"
                 target_count+=1
+            # The Positional 3R value is a synthetic paper-broker bracket,
+            # not a mandated Clenow strategy exit. Never stage a SELL from it.
             if reason:
                 triggers.append({
                     "ticker":pos["ticker"],"side":"SELL",
@@ -829,19 +863,36 @@ def overview(root, strategy):
             valuation = float(money(dec(state["cash_inr"]) + sum(
                 dec(p["quantity"]) * dec(state["last_marks"][p["ticker"]]["price_inr"])
                 for p in state["positions"])))
-        protect = state.get("swing_protection") if strategy == "swing" else None
+        protect = state.get(strategy + "_protection")
         protected_rows = []
-        if strategy == "swing":
+        if strategy in ("swing", "positional") :
             for p in state["positions"]:
                 pending = next((o for o in state["orders"]
                                 if o["ticker"] == p["ticker"] and o["side"] == "SELL" and
                                 o["status"] in ("PENDING", "PARTIAL")), None)
                 mark = state["last_marks"].get(p["ticker"], {})
+                exit_orders = [o for o in state["orders"]
+                               if o.get("ticker") == p["ticker"] and
+                               o.get("side") == "SELL"]
+                last_exit = max((o.get("submitted_at", "") for o in exit_orders),
+                                default=None)
+                exit_ids = {o["id"] for o in exit_orders}
+                last_fill = max((e.get("at", "") for e in state["events"]
+                                 if e.get("kind") == "SIMULATED_FILL" and
+                                 e.get("order_id") in exit_ids), default=None)
+                live_mark = mark.get("mark_kind") == "LIVE_INTRADAY_BROKER"
+                raw_unrealized = (float(money(
+                    (dec(mark["price_inr"]) - dec(p["average_cost_inr"])) * p["quantity"]))
+                    if live_mark else None)
                 protected_rows.append({
                     "ticker": p["ticker"], "quantity": p["quantity"],
+                    "last_exit_trigger_at": last_exit,
+                    "last_exit_fill_at": last_fill,
+                    "unrealized_mark_pnl_inr": raw_unrealized,
                     "original_stop_inr": p["stop_inr"],
                     "active_stop_inr": p.get("trailing_stop_inr", p["stop_inr"]),
                     "target_inr": p.get("target_inr"),
+                    "target_is_research_only": strategy == "positional",
                     "high_water_inr": p.get("high_water_inr"),
                     "pending_exit_quantity": (pending["quantity"] - pending["filled_quantity"]
                                               if pending else 0),
@@ -856,7 +907,11 @@ def overview(root, strategy):
                 })
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
-            "swing_protection": protect, "swing_protected_positions": protected_rows,
+            "swing_protection": protect if strategy == "swing" else None,
+            "swing_protected_positions": protected_rows if strategy == "swing" else [],
+            "positional_protection": protect if strategy == "positional" else None,
+            "positional_protected_positions": (protected_rows if
+                                               strategy == "positional" else []),
             "orders_possible": False, "paper_only": True,
             "portfolio_id": state["portfolio_id"], "accounting": summary,
             "eod_marked_equity_inr": valuation,
