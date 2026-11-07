@@ -314,7 +314,10 @@ def deliver_once(root, now=None, send=None):
                 return "SENT"
             except WebPushException as exc:
                 return "EXPIRED" if exc.status_code in (404, 410) else "FAILED"
-    events = collect_events(root, now)
+    # F-08: actively evaluate durable Swing/Positional protective paper risk.
+    # Unfilled STOP/TARGET sells are prioritized before informational AI/scans.
+    from .protective_notifications import collect_protective_events
+    events = collect_protective_events(root, now) + collect_events(root, now)
     attempted = sent = failed = 0
     limit = 10
     with closing(_db(root)) as db:
@@ -360,10 +363,19 @@ def deliver_once(root, now=None, send=None):
                                "attempted_at=excluded.attempted_at, failures=failures+1",
                                (event["id"], identifier, now.astimezone(timezone.utc).isoformat()))
                     db.commit()
-        db.execute("DELETE FROM push_delivery WHERE sent_at < ?",
-                   ((now - timedelta(days=2)).astimezone(timezone.utc).isoformat(),))
-        db.execute("DELETE FROM push_attempts WHERE attempted_at < ?",
-                   ((now - timedelta(days=2)).astimezone(timezone.utc).isoformat(),))
+        # Normal informational events expire after 2 days. Preserve critical
+        # protective deduplication/attempt evidence for up to 30 days, including
+        # service restarts; distinct escalation IDs are sent by age.
+        old = (now - timedelta(days=2)).astimezone(timezone.utc).isoformat()
+        critical_old = (now - timedelta(days=30)).astimezone(timezone.utc).isoformat()
+        db.execute("DELETE FROM push_delivery WHERE sent_at < ? "
+                   "AND event_id NOT LIKE 'protective-%'", (old,))
+        db.execute("DELETE FROM push_attempts WHERE attempted_at < ? "
+                   "AND event_id NOT LIKE 'protective-%'", (old,))
+        db.execute("DELETE FROM push_delivery WHERE sent_at < ? "
+                   "AND event_id LIKE 'protective-%'", (critical_old,))
+        db.execute("DELETE FROM push_attempts WHERE attempted_at < ? "
+                   "AND event_id LIKE 'protective-%'", (critical_old,))
         db.commit()
     return {"status": "DELIVERY_FAILED" if failed else "OK",
             "attempted": attempted, "sent": sent, "failed": failed}

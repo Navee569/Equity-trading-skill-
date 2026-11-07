@@ -86,6 +86,18 @@ SCHEMA = """
             id INTEGER PRIMARY KEY CHECK(id=1), at TEXT NOT NULL,
             status TEXT NOT NULL
         );
+        -- F-08: durable evidence-backed protective-risk notification episodes.
+        -- State is separate from all order, fill, accounting and broker tables.
+        CREATE TABLE IF NOT EXISTS protective_alert_state (
+            identity TEXT PRIMARY KEY,
+            strategy TEXT NOT NULL, ticker TEXT NOT NULL,
+            category TEXT NOT NULL, reason TEXT NOT NULL,
+            order_id TEXT NOT NULL, first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL, state TEXT NOT NULL,
+            resolved_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS protective_alert_open
+            ON protective_alert_state(state, strategy);
         CREATE TABLE IF NOT EXISTS orchestration_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
             event_key TEXT NOT NULL, at TEXT NOT NULL, routed_at TEXT,
