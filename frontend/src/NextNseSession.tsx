@@ -99,10 +99,12 @@ export default function NextNseSession({ token }: { token: string }) {
       <span>{execution?.message ||
         'Session lookup is unavailable. This calendar does not authorize paper or live orders.'}</span>
       {special && <small>
-        Exchange timing is not security-specific approval. NSE 2026 Muhurat non-CAS
-        continuous trading ends at 3:30 PM IST, while CAS securities end at
-        3:15 PM IST. Special-session paper execution remains subject to separate
-        exchange and instrument checks.
+        Exchange timing is not security-specific approval.
+        {session?.security_timing_scope === 'NON_CAS_REFERENCE'
+          ? ' NSE 2026 Muhurat non-CAS continuous trading ends at 3:30 PM IST, while CAS securities end at 3:15 PM IST.'
+          : ' Individual securities and trading phases may have different hours.'}
+        {' '}Special-session paper execution remains subject to separate exchange
+        and instrument checks.
       </small>}
     </div>
     <div className="next-session-source">

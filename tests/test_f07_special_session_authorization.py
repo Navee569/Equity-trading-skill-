@@ -178,6 +178,7 @@ class F07SessionAuthorizationTests(TestCase):
         self.assertIn("next-session-execution", source)
         self.assertIn("role={special ? 'alert' : 'status'}", source)
         self.assertIn("Schedule cross-checked (display only)", source)
+        self.assertIn("security_timing_scope === 'NON_CAS_REFERENCE'", source)
 
 
 if __name__ == "__main__":
