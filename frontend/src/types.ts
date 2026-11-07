@@ -277,7 +277,8 @@ export interface OvernightAccount {
   swing_protection?: {at:string;status:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
-    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[]}|null;
+    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];
+    research_target_observations?:{ticker:string;status:string}[]}|null;
   swing_protected_positions?: SwingProtectedPosition[];
   positional_protection?: {at:string;status:string;
     alerts:{ticker:string;status:string}[];
