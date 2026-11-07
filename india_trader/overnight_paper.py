@@ -730,6 +730,15 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             root, strategy, manager=manager, now=clock, trailing_pct=trailing_pct)
         if risk["status"] in (
                 "EOD_PROTECTIVE_RISK_DETECTED", "EOD_RISK_EVIDENCE_UNAVAILABLE"):
+            # A previously submitted protective sell is already pending.
+            # Keep the established external status when there was no further
+            # confirmed breach or evidence failure; the durable guard remains
+            # risk-detected so readiness and BUY gates still fail closed.
+            if (risk["status"] == "EOD_PROTECTIVE_RISK_DETECTED" and
+                    not risk["confirmed_stops"] and
+                    risk["pending_protective_tickers"]):
+                return {**risk, "status": "INTRADAY_PROTECTION_PENDING",
+                        "risk_guard_status": risk["status"]}
             return risk
     with _state_lock(path):
         state=_load(path,strategy)

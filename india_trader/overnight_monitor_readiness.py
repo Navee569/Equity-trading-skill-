@@ -39,7 +39,9 @@ def assess(root, strategy, doc, clock):
         raise ReadinessEvidenceError("INVALID_RISK_EVIDENCE")
 
     account = (Path(root) / "trader/state/overnight" / strategy / "ledger.json")
-    account_present = account.is_file() and not account.is_symlink()
+    if account.is_symlink():
+        raise ReadinessEvidenceError("OVERNIGHT_LEDGER_SYMLINK")
+    account_present = account.is_file()
     active = trading_day(clock.date())[0] and OPEN <= clock.time() < CLOSE
     # F-04: an off-session heartbeat is not proof that an EOD stop breach
     # was resolved. Inspect the isolated durable paper ledger read-only;
@@ -53,6 +55,7 @@ def assess(root, strategy, doc, clock):
             saved = json.loads(account.read_text(encoding="utf-8"))
             if (not isinstance(saved, dict) or
                     saved.get("portfolio_id") != "overnight-" + strategy or
+                    saved.get("overnight_strategy") != strategy or
                     saved.get("account_kind") != "OVERNIGHT_PAPER" or
                     saved.get("mode") != "PAPER_ONLY" or
                     saved.get("orders_possible") is not False):
@@ -67,7 +70,8 @@ def assess(root, strategy, doc, clock):
             holdings = {p["ticker"] for p in saved.get("positions", ())}
             watched = ({x.get("ticker") for x in risk.get("confirmed_stops", ())} |
                        set(risk.get("missing_evidence_tickers", ())) |
-                       set(risk.get("conflicting_order_tickers", ())))
+                       set(risk.get("conflicting_order_tickers", ())) |
+                       set(risk.get("pending_protective_tickers", ())))
             risk_unverified = bool(
                 risk.get("status") in (
                     "EOD_PROTECTIVE_RISK_DETECTED", "EOD_RISK_EVIDENCE_UNAVAILABLE") and

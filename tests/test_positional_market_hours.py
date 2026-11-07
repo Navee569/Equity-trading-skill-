@@ -201,11 +201,28 @@ class PositionalProtectionTests(TestCase):
                           manager=NextDayFeed({NAME: self.reference}, day=SECOND_DAY),
                           now=SECOND_TIME)
         self.assertEqual(event["status"], "WAIT_INTRADAY_PROTECTIVE_EXIT")
-        self.assertEqual(ov.monitor_eod(
+        pending_before = [o["id"] for o in self.state()["orders"]
+                          if o["side"] == "SELL" and o["status"] in ("PENDING", "PARTIAL")]
+        fills_before = sum(e["kind"] == "SIMULATED_FILL" for e in self.state()["events"])
+        batch_before = copy.deepcopy(self.state()["overnight_batches"][-1])
+        inspection = ov.monitor_eod(
             self.root, "positional",
             manager=NextDayFeed({NAME: self.reference}, day=SECOND_DAY),
-            now=SECOND_TIME)["status"], "INTRADAY_PROTECTION_PENDING")
-        self.assertTrue(self.state()["positions"])
+            now=SECOND_TIME)
+        self.assertEqual(inspection["status"], "INTRADAY_PROTECTION_PENDING")
+        self.assertEqual(inspection["risk_guard_status"], "EOD_PROTECTIVE_RISK_DETECTED")
+        self.assertFalse(inspection["confirmed_stops"])
+        self.assertEqual(inspection["pending_protective_tickers"], [NAME])
+        saved = self.state()
+        self.assertTrue(saved["positions"])
+        self.assertEqual(saved["overnight_batches"][-1], batch_before)
+        self.assertEqual([o["id"] for o in saved["orders"]
+                          if o["side"] == "SELL" and o["status"] in ("PENDING", "PARTIAL")],
+                         pending_before)
+        self.assertEqual(sum(e["kind"] == "SIMULATED_FILL" for e in saved["events"]),
+                         fills_before)
+        self.assertEqual(saved["eod_risk_guard"]["status"], "EOD_PROTECTIVE_RISK_DETECTED")
+        self.assertEqual(reconcile(saved)["status"], "BALANCED")
 
     def test_pending_stop_escalates_eod_automation_attention(self):
         from india_trader import overnight_automation
@@ -263,15 +280,36 @@ class PositionalProtectionTests(TestCase):
         self.assertEqual(feed.calls, [])
 
     def test_live_mark_not_claimed_verified_completed_eod(self):
+        # Verify against the simulated quote time, not the wall clock.
         self.cycle(TapeFeed(NOW, self.reference))
-        view = ov.overview(self.root, "positional")
+        ledger_before = self.path.read_bytes()
+        view = ov.overview(self.root, "positional", now=NOW)
         self.assertEqual(view["valuation_status"], "NO_VERIFIED_EOD_MARK")
         self.assertTrue(view["positional_protected_positions"])
         row = view["positional_protected_positions"][0]
         self.assertTrue(row["target_is_research_only"])
+        self.assertEqual(row["market_mark_status"], "FRESH")
         self.assertIsNotNone(row["market_price_inr"])
         self.assertIsNotNone(row["unrealized_mark_pnl_inr"])
+        self.assertEqual(view["live_mark_fresh_positions"], 1)
         self.assertIsNotNone(view["positional_protection"])
+
+        boundary = ov.overview(self.root, "positional",
+                               now=NOW + timedelta(seconds=30))
+        self.assertEqual(boundary["positional_protected_positions"][0]
+                         ["market_mark_status"], "FRESH")
+        expired = ov.overview(self.root, "positional",
+                              now=NOW + timedelta(seconds=31))
+        stale = expired["positional_protected_positions"][0]
+        self.assertEqual(stale["market_mark_status"], "STALE")
+        self.assertIsNone(stale["market_price_inr"])
+        self.assertIsNone(stale["unrealized_mark_pnl_inr"])
+        self.assertIsNotNone(stale["market_price_at"])
+        self.assertEqual(expired["valuation_status"], "NO_VERIFIED_EOD_MARK")
+        self.assertEqual(expired["live_mark_fresh_positions"], 0)
+        self.assertEqual(expired["live_mark_unavailable_positions"], 1)
+        self.assertEqual(self.path.read_bytes(), ledger_before)
+        self.assertEqual(reconcile(self.state())["status"], "BALANCED")
 
     def test_account_health_isolated_from_swing_monitor(self):
         self.cycle(TapeFeed(NOW, self.reference))

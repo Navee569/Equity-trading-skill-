@@ -457,8 +457,18 @@ def health(root, *, now=None, max_age_seconds=180, strategy="swing"):
     from .overnight_monitor_readiness import assess, ReadinessEvidenceError
     try:
         gate = assess(root, strategy, doc, current)
-    except (ReadinessEvidenceError, ValueError, TypeError, OSError) as exc:
-        raise OvernightError("OVERNIGHT_MONITOR_HEARTBEAT_RISK_INVALID") from exc
+    except (ReadinessEvidenceError, ValueError, TypeError, OSError):
+        # The heartbeat can be fresh while protection evidence is unusable.
+        # Informational liveness must not imply readiness; Docker uses ready.
+        gate = {
+            "readiness": "DEGRADED",
+            "readiness_reason": "UNVERIFIABLE_OVERNIGHT_RISK_EVIDENCE",
+            "alerts_count": None,
+            "pending_exits_count": None,
+            "session_active": False,
+            "paper_only": True,
+            "orders_possible": False,
+        }
     return {"status": doc["status"], "age_seconds": round(age, 1),
             "liveness": "ALIVE", **gate}
 
