@@ -174,7 +174,7 @@ def _candidate(day, calendar, health):
     }
 
 
-def _combine_candidate(day, annual, timed, revisions):
+def _combine_candidate(day, annual, timed, revisions, calendar_item=None):
     """Use exact-date NSE evidence without treating RSS text as an order gate."""
     key = day.isoformat()
     if not timed or timed.get("health") not in ("FRESH", "STALE") or (
@@ -193,8 +193,12 @@ def _combine_candidate(day, annual, timed, revisions):
         return annual, "NOT_CHECKED"
     start, end = evidence["start"], evidence["end"]
     if annual:
+        if day.year == 2026 and key in NSE_HOLIDAYS and key not in OFFICIAL_SPECIAL_SESSIONS:
+            annual["source_conflict"] = True
+            revisions.append({"date": key,
+                              "reason": "PUBLISHED_NSE_HOLIDAY_BUT_PROVIDER_REPORTS_OPEN"})
         if annual["start"] == start and annual["end"] == end:
-            return annual, "MATCH"
+            return annual, "CONFLICT" if annual["source_conflict"] else "MATCH"
         annual["source_conflict"] = True
         revisions.append({"date": key, "reason": "NSE_DAILY_TIMING_DISAGREES_WITH_ANNUAL_OR_CIRCULAR"})
         if key in OFFICIAL_SPECIAL_SESSIONS:
@@ -210,11 +214,22 @@ def _combine_candidate(day, annual, timed, revisions):
         annual["notice"] = "Annual market-calendar timing differs; review the exchange circular."
         annual["confidence"] = "RECENT_PROVIDER_CALENDAR"
         return annual, "CONFLICT"
-    special = day.weekday() >= 5 or (start, end) != ("09:15", "15:30")
+    # An annual NSE holiday explicitly saying CLOSED must not be silently
+    # converted into a confirmed open session from a single provider endpoint.
+    holiday_conflict = bool(
+        isinstance(calendar_item, dict) and
+        "NSE" in calendar_item.get("closed", ()) or
+        day.year == 2026 and key in NSE_HOLIDAYS)
+    if holiday_conflict:
+        revisions.append({"date": key,
+                          "reason": "PUBLISHED_NSE_CLOSURE_BUT_DAILY_PROVIDER_REPORTS_OPEN"})
+    special = (holiday_conflict or day.weekday() >= 5 or
+               (start, end) != ("09:15", "15:30"))
     return {
         "date": key,
         "kind": "SPECIAL" if special else "NORMAL",
-        "description": "Date-specific NSE cash timing",
+        "description": ("NSE holiday/date-specific timing conflict"
+                        if holiday_conflict else "Date-specific NSE cash timing"),
         "start": start, "end": end,
         "source": "Upstox date-specific market timings",
         "source_url": evidence["source_url"],
@@ -222,8 +237,8 @@ def _combine_candidate(day, annual, timed, revisions):
                    if special else "Confirmed from Upstox's date-specific NSE timing feed."),
         "confidence": "RECENT_PROVIDER_CALENDAR" if timed["health"] == "FRESH"
                       else "CACHED_PROVIDER_CALENDAR",
-        "source_conflict": False,
-    }, "DATE_API_DISCOVERY"
+        "source_conflict": holiday_conflict,
+    }, "CONFLICT" if holiday_conflict else "DATE_API_DISCOVERY"
 
 
 def next_session(root, *, now=None, fetcher=None, refresh=False,
@@ -268,10 +283,14 @@ def next_session(root, *, now=None, fetcher=None, refresh=False,
     selected, selected_status = None, "NOT_CHECKED"
     for i in range(MAX_SEARCH_DAYS):
         day = now.date() + timedelta(days=i)
-        original = _candidate(day, calendar if calendar and calendar.get("year") == day.year
-                              else None, health)
+        year_calendar = (calendar if calendar and calendar.get("year") == day.year
+                         else None)
+        original = _candidate(day, year_calendar, health)
+        calendar_item = ((year_calendar.get("events") or {}).get(day.isoformat())
+                         if year_calendar else None)
         timed = checks["days"].get(day.isoformat()) if checks else None
-        candidate, state = _combine_candidate(day, original, timed, revised)
+        candidate, state = _combine_candidate(day, original, timed, revised,
+                                               calendar_item)
         if candidate is None:
             continue
         try:

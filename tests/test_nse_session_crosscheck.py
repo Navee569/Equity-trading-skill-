@@ -112,6 +112,45 @@ class DateSpecificNseChecks(unittest.TestCase):
         self.assertEqual(result["crosscheck"]["date_timings"]["state"], "MATCH")
         self.assertTrue(result["crosscheck"]["date_timings"]["revisions"])
 
+    def test_annual_nse_holiday_vs_daily_open_is_provisional_not_silent(self):
+        now = datetime(2026, 11, 9, 16, tzinfo=IST)
+        result = self._schedule(now, by_day={
+            "2026-11-10": timing("2026-11-10", "09:15", "15:30")
+        })
+        self.assertEqual(result["session"]["date"], "2026-11-10")
+        self.assertEqual(result["session"]["kind"], "SPECIAL")
+        self.assertEqual(result["status"], "PROVISIONAL")
+        self.assertTrue(result["session"]["source_conflict"])
+        self.assertEqual(result["crosscheck"]["date_timings"]["state"], "CONFLICT")
+        self.assertIn("Conflicting", result["warning"])
+
+    def test_two_provider_feeds_cannot_override_published_nse_holiday(self):
+        now = datetime(2026, 11, 9, 16, tzinfo=IST)
+        annual_open = raw_events(event(
+            "2026-11-10", "SPECIAL_TIMING",
+            opened=(("NSE", "09:15", "15:30"),),
+            description="Unexpected special opening"))
+        result = self._schedule(now, annual=annual_open, by_day={
+            "2026-11-10": timing("2026-11-10", "09:15", "15:30")
+        })
+        self.assertEqual(result["session"]["date"], "2026-11-10")
+        self.assertTrue(result["session"]["source_conflict"])
+        self.assertEqual(result["status"], "PROVISIONAL")
+        self.assertEqual(result["crosscheck"]["date_timings"]["state"], "CONFLICT")
+
+    def test_published_2026_closure_conflict_when_annual_feed_offline(self):
+        now = datetime(2026, 11, 9, 16, tzinfo=IST)
+        def down(_):
+            raise OSError("annual source down")
+        result = main.next_session(self.root, now=now, fetcher=down,
+                                   timing_fetcher=lambda day, _: (
+                                       timing(day) if day == "2026-11-10"
+                                       else timing(day, closed=True)),
+                                   rss_fetcher=rss)
+        self.assertEqual(result["session"]["date"], "2026-11-10")
+        self.assertEqual(result["status"], "PROVISIONAL")
+        self.assertTrue(result["session"]["source_conflict"])
+
     def test_date_specific_disagreement_with_annual_is_flagged(self):
         when = datetime(2026, 11, 9, 8, tzinfo=IST)
         result = self._schedule(when, by_day={
