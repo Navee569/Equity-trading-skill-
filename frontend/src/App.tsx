@@ -154,7 +154,8 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       <Metric label="Current Full slice" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
         note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
       <Metric label="FIFO protected holdings" value={num(rotation?.protected)}
-        note="Remain subscribed while open or pending protective exit" accent="teal" />
+        note={rotation ? `${num(rotation.protected_live_depth)} with fresh Full depth; subscribed is not the same as receiving` : 'Awaiting live broker'}
+        accent="teal" />
       <Metric label="Protected overflow" value={num(rotation?.protected_overflow)}
         note="Additional holdings rotate; not continuously protected"
         accent={rotation?.protected_overflow ? 'rose' : undefined} />
@@ -195,6 +196,12 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       <div><span>Rotating Full slots</span><strong>{num(rotation?.rotating_capacity)}</strong></div>
       <div><span>Awaiting initial Full quotes</span><strong>{live ? num(info?.pending_full) : '—'}</strong></div>
     </div>
+    {rotation && rotation.protected > rotation.protected_live_depth &&
+      data.market.status === 'OPEN' ? <div className="alert-box" role="alert">
+      Only {num(rotation.protected_live_depth)} of {num(rotation.protected)} protected
+      stocks currently have fresh verified executable depth. Streaming may be
+      connected while individual securities are temporarily not receiving trades.
+    </div> : null}
     {rotation?.protected_overflow ? <div className="alert-box" role="alert">
       {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
       They are observed only during rotation. Protection coverage is degraded.</div> : null}

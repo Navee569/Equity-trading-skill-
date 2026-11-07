@@ -27,7 +27,9 @@ from .provider_credentials import resolve_credentials
 from .full_rotation_plan import FULL_CAPACITY, make_pages
 from .full_rotation_stream import FullRotationSupervisor
 from .full_rotation_cache import FullRotationCache, read_rotation_snapshot
-from .stream_cache import StreamQuoteCache
+from .stream_cache import (
+    StreamQuoteCache, read_snapshot as read_depth_snapshot,
+    fresh_quote as fresh_depth_quote)
 from .stream_latency import StreamLatencyTelemetry, read_latency
 from .nse_universe_refresh import read_master, read_refresh_status
 
@@ -315,10 +317,24 @@ def main(argv=None):
         latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
         bounds = nse_session(now.date(), root=root, now=now)
         live = bool(bounds and bounds[0] <= now.time() < bounds[1])
+        # Socket health is operational liveness. A portfolio beyond the
+        # protected FIFO capacity is a separate *protection* warning and
+        # must never cause the still-running 1,000 pinned stocks to drop.
         ready = (not live or bool(snap and snap["status"] == "CONNECTED" and
                                  snap["provider"] == "UPSTOX" and
-                                 snap["received_this_page"] > 0 and
-                                 not snap.get("protection_degraded", True)))
+                                 snap["received_this_page"] > 0))
+        depth_path = root / "trader/state/market-stream-quotes.json"
+        depth = read_depth_snapshot(depth_path) if live else None
+        pinned_protected = (snap["pinned"][:snap["protected"]]
+                            if snap else [])
+        protected_fresh = sum(
+            fresh_depth_quote(depth_path, ticker, now, snapshot=depth) is not None
+            for ticker in pinned_protected) if depth and live else 0
+        protection_status = (
+            "OFF_SESSION" if not live else
+            "DEGRADED_FIFO_OVERFLOW" if snap and snap["protected_overflow"] else
+            "DEGRADED_MISSING_FRESH_DEPTH" if
+            protected_fresh < len(pinned_protected) else "OK")
         status = {"status": "HEALTHY" if ready else "DEGRADED",
                   "market_session": "ACTIVE" if live else "CLOSED",
                   "page": snap.get("page") if snap else None,
@@ -329,6 +345,8 @@ def main(argv=None):
                   "current_page_requested": len(snap["active"]) if snap else 0,
                   "observed_current_page": snap.get("received_this_page", 0) if snap else 0,
                   "protected": snap.get("protected", 0) if snap else 0,
+                  "protected_fresh_depth": protected_fresh,
+                  "protection_status": protection_status,
                   "protected_overflow": snap.get("protected_overflow", 0) if snap else 0,
                   "latency_status": latency.get("status") if latency else "UNAVAILABLE",
                   "whole_universe_simultaneous": False,

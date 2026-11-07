@@ -44,8 +44,23 @@ def read_rotation_snapshot(path, *, now=None, max_age_seconds=90):
                 len(doc["quotes"]) > MAX_UNIVERSE or
                 not isinstance(doc.get("active"), list) or
                 len(doc["active"]) > 2000 or
-                not isinstance(doc.get("universe"), int) or
-                not 0 <= doc["universe"] <= MAX_UNIVERSE):
+                type(doc.get("universe")) is not int or
+                not 0 <= doc["universe"] <= MAX_UNIVERSE or
+                not isinstance(doc.get("pinned"), list) or
+                len(doc["pinned"]) > 1100 or
+                any(not isinstance(s, str) or len(s) > 64
+                    for s in doc["pinned"]) or
+                type(doc.get("protected")) is not int or
+                not 0 <= doc["protected"] <= 1000 or
+                type(doc.get("protected_overflow")) is not int or
+                not 0 <= doc["protected_overflow"] <= MAX_UNIVERSE or
+                type(doc.get("entry_watches")) is not int or
+                not 0 <= doc["entry_watches"] <= 64 or
+                type(doc.get("rotating_capacity")) is not int or
+                not 0 <= doc["rotating_capacity"] <= 2000 or
+                len(doc["pinned"]) < doc["protected"] or
+                doc.get("last_switch_at") is not None and
+                not isinstance(doc["last_switch_at"], str)):
             return None
         checked = _at(doc["updated_at"])
         if now is not None and not 0 <= (

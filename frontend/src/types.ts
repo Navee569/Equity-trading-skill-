@@ -517,7 +517,8 @@ export interface Snapshot {
     full_rotation?: {
       status: string; provider: string | null; universe: number;
       page: number; pages: number; requested: number; observed: number;
-      protected: number; protected_overflow: number; entry_watches: number;
+      protected: number; protected_live_depth: number;
+      protected_overflow: number; entry_watches: number;
       rotating_capacity: number; last_switch_at: string | null;
       screen?: { day: string; events_checked: number;
         unique_tickers_checked: number; preliminary_price_hints: number;

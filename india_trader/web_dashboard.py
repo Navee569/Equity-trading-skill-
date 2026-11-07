@@ -186,10 +186,16 @@ def snapshot(root, now=None):
     nse_universe_source = read_refresh_status(root, now=now)
     stream_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
-    stream_quotes = (sum(fresh_stream_quote(root / "trader/state/market-stream-quotes.json",
-                                             ticker, now, snapshot=stream) is not None
-                         for ticker in stream["quotes"])
+    stream_path = root / "trader/state/market-stream-quotes.json"
+    stream_quotes = (sum(fresh_stream_quote(stream_path, ticker, now, snapshot=stream)
+                         is not None for ticker in stream["quotes"])
                      if stream_status == "CONNECTED" else 0)
+    protected_pinned = (rotation["pinned"][:rotation["protected"]]
+                        if rotation is not None else [])
+    protected_live_depth = (sum(
+        fresh_stream_quote(stream_path, ticker, now, snapshot=stream) is not None
+        for ticker in protected_pinned)
+        if stream_status == "CONNECTED" else 0)
     credentials = provider_token_status(root, now=now, compose_dir="/run/secrets")
     from .ai_credentials import status as ai_key_status
     from .paper_portfolios import list_portfolios
@@ -390,6 +396,7 @@ def snapshot(root, now=None):
                               "requested": len(rotation["active"]),
                               "observed": rotation["received_this_page"],
                               "protected": rotation["protected"],
+                              "protected_live_depth": protected_live_depth,
                               "protected_overflow": rotation["protected_overflow"],
                               "entry_watches": rotation["entry_watches"],
                               "rotating_capacity": rotation["rotating_capacity"],

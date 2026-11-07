@@ -413,6 +413,52 @@ class ProtectiveQuoteIsolationTests(unittest.TestCase):
         self.assertEqual(seen, [("protect", sym(4)), ("latency", sym(4))])
 
 
+class HealthAndSnapshotIntegrityTests(unittest.TestCase):
+    def test_malformed_full_cache_cannot_break_dashboard_reader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "full.json"
+            bad = {"version": 1, "status": "CONNECTED",
+                   "provider": "UPSTOX", "paper_only": True,
+                   "orders_possible": False, "quotes": {},
+                   "active": [], "universe": 2,
+                   "updated_at": NOW.isoformat()}
+            path.write_text(json.dumps(bad))
+            self.assertIsNone(read_rotation_snapshot(path))
+            cache = FullRotationCache(path, now=lambda: NOW)
+            cache.set_status("CONNECTING", universe=2)
+            self.assertIsNotNone(read_rotation_snapshot(path, now=NOW))
+
+    def test_fifo_overflow_does_not_mark_socket_liveness_unhealthy(self):
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from india_trader.full_rotation_bridge import main
+        from datetime import time
+        snap = {
+            "status": "CONNECTED", "provider": "UPSTOX", "page": 1,
+            "pages": 3, "universe": 3000, "active": [sym(0)],
+            "received_this_page": 1, "pinned": [sym(0)],
+            "protected": 1, "protected_overflow": 1,
+            "paper_only": True, "orders_possible": False}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            redirect_stdout(StringIO()) as output,
+            patch("india_trader.full_rotation_bridge.datetime") as clock,
+            patch("india_trader.full_rotation_bridge.nse_session",
+                  return_value=(time(9, 15), time(15, 15))),
+            patch("india_trader.full_rotation_bridge.read_rotation_snapshot",
+                  return_value=snap),
+            patch("india_trader.full_rotation_bridge.read_latency",
+                  return_value=None),
+        ):
+            clock.now.return_value = NOW
+            code = main(["health", "--root", tmp])
+        self.assertEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["status"], "HEALTHY")
+        self.assertEqual(payload["protection_status"], "DEGRADED_FIFO_OVERFLOW")
+
+
 class RotationBridgeTests(unittest.TestCase):
     def test_verified_special_session_and_in_place_fifo_reallocation(self):
         tmp = tempfile.TemporaryDirectory()
