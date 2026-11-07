@@ -77,3 +77,13 @@ th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot smal
 .next-session-live.verified{border-color:#347e68;border-left-color:#73dab1;background:rgba(25,96,72,.2);color:#c6f1df}
 .next-session-live.verified strong{color:#dcffec}
 .next-session-live small{font-size:.72rem;opacity:.85}
+
+/* Read-only Full-stream latency dashboard: responsive and legible in dark mode. */
+.latency-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0}
+.latency-card{border:1px solid #31515b;border-radius:13px;background:rgba(9,31,39,.35);padding:16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.latency-title{font-size:.76rem;color:#b8d7d2;font-weight:700}
+.latency-card>strong{font-size:1.4rem;color:#97e3ce;font-family:Outfit,'DM Sans',sans-serif}
+.latency-card>small{font-size:.7rem;line-height:1.45;color:#a8c4c5}
+.latency-percentiles{display:flex;gap:12px;flex-wrap:wrap;font-size:.7rem;color:#9ec0bb}
+.latency-percentiles b{color:#e1f5ed}
+@media(max-width:1050px){.latency-grid{grid-template-columns:1fr}}

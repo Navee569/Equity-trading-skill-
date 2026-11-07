@@ -37,7 +37,7 @@ class DeploymentTests(unittest.TestCase):
         path.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
         return path
 
-    def test_scanner_worker_keeps_socket_bridge_across_child_cycle(self):
+    def test_scanner_worker_does_not_start_duplicate_socket(self):
         from india_trader import deployment
         calls = []
 
@@ -57,8 +57,7 @@ class DeploymentTests(unittest.TestCase):
                 patch.object(deployment, "run_cycle",
                              return_value={"consecutive_failures": 0}):
             self.assertEqual(deployment.main(["worker", "scanner", "--max-cycles", "1"]), 0)
-        self.assertEqual(calls, [("start", "market-engine.json"), ("sync",),
-                                 ("sync",), ("stop",)])
+        self.assertEqual(calls, [])
 
     def test_worker_records_checked_paper_snapshot_and_health(self):
         paper = _blank(load_config(self.root / "examples/paper_lifecycle_config.json"))
@@ -169,7 +168,7 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
-        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "session_runtime",
+        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "market_stream", "committee", "paper", "session_runtime",
                                          "swing_monitor", "positional_monitor", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],

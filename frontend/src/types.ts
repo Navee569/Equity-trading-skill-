@@ -498,6 +498,24 @@ export interface Snapshot {
     stream_status: string;
     stream_provider: string | null;
     stream_quotes: number;
+    stream_latency?: {
+      status: string; provider: string | null; updated_at: string;
+      last_quote_at: string | null; last_switch_at: string | null;
+      pending_full: number;
+      metrics: Record<'trade_to_callback_ms' | 'mode_command_ms' |
+        'switch_to_first_full_quote_ms', {
+          last_ms: number | null; p50_ms: number | null; p95_ms: number | null;
+          p99_ms: number | null; samples: number;
+        }>;
+      paper_only: true; orders_possible: false;
+    } | null;
+    full_rotation?: {
+      status: string; provider: string | null; universe: number;
+      page: number; pages: number; requested: number; observed: number;
+      protected: number; protected_overflow: number; entry_watches: number;
+      rotating_capacity: number; last_switch_at: string | null;
+      updated_at: string; paper_only: true; orders_possible: false;
+    } | null;
     upstox_configured: boolean;
     upstox_source: string;
     upstox_status: string;

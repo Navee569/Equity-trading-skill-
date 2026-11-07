@@ -1,0 +1,355 @@
+"""Single Upstox Full-only NSE equity rotation service (PAPER DATA ONLY).
+
+The rotating pool covers the *entire* verified NSE EQ ISIN master in pages of
+up to 2,000 simultaneously subscribed Full-mode instruments. Up to 1,000
+distinct held tickers / pending protective exits stay pinned, ordered by the
+earliest original paper BUY fill (first bought -> first protected). Approved
+entry watches are pinned opportunistically with the remaining slots.
+
+Swing and positional selection remain historical. All three strategies share
+one Full-depth quote transport, but never share paper portfolios or orders.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+from threading import Thread
+import time
+
+from .core import IST, DataError
+from .market_data_manager import _valid_ticker
+from .market_engine import _read_state, EngineError
+from .market_scanner import session as nse_session
+from .provider_credentials import resolve_credentials
+from .full_rotation_plan import FULL_CAPACITY, make_pages
+from .full_rotation_stream import FullRotationSupervisor
+from .full_rotation_cache import FullRotationCache, read_rotation_snapshot
+from .stream_cache import StreamQuoteCache
+from .stream_latency import StreamLatencyTelemetry, read_latency
+
+PROTECTED_CAPACITY = 1000
+ENTRY_WATCH_CAPACITY = 64
+STATE_LIMIT = 5_000_000
+
+
+def _timestamp(value):
+    if not isinstance(value, str):
+        raise DataError("paper position missing reliable FIFO timestamp")
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise DataError("paper FIFO timestamp invalid") from exc
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise DataError("paper FIFO timestamp must have timezone")
+    return dt.astimezone(timezone.utc)
+
+
+def _ledger(path, *, strategy=None):
+    if not path.exists():
+        return {}
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > STATE_LIMIT:
+        raise DataError("invalid protected paper ledger path")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise DataError("protected paper ledger cannot be read") from exc
+    if (not isinstance(doc, dict) or doc.get("mode") != "PAPER_ONLY" or
+            doc.get("orders_possible") is not False or
+            not isinstance(doc.get("positions"), list) or
+            not isinstance(doc.get("orders"), list)):
+        raise DataError("protected paper ledger identity invalid")
+    if strategy and (doc.get("portfolio_id") != "overnight-" + strategy or
+                     doc.get("overnight_strategy") != strategy or
+                     doc.get("account_kind") != "OVERNIGHT_PAPER"):
+        raise DataError("strategy account identity mismatch")
+    return doc
+
+
+def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAPACITY):
+    """Recompute FIRST-BOUGHT/FIRST-PROTECTED FIFO across all three ledgers.
+
+    Each ticker consumes one Full slot regardless of how many isolated paper
+    strategies hold it. Expired positions disappear when fully sold. A pending
+    partial SELL stays pinned until the order is terminal; no owner is inferred
+    from stale research or account-independent watchlists.
+    """
+    root = Path(root)
+    directory = root / "trader/state"
+    ledgers = [_ledger(directory / "paper-lifecycle.json")]
+    for strategy in ("swing", "positional"):
+        ledgers.append(_ledger(directory / "overnight" / strategy / "ledger.json",
+                               strategy=strategy))
+    earliest = {}
+    pending_buy = []
+    for ledger in ledgers:
+        for position in ledger.get("positions", []):
+            if not isinstance(position, dict):
+                raise DataError("invalid protected paper position")
+            ticker = position.get("ticker")
+            if (not isinstance(ticker, str) or ticker not in master or
+                    type(position.get("quantity")) is not int or
+                    position["quantity"] <= 0):
+                raise DataError("invalid held position or unmapped NSE ticker")
+            stamp = _timestamp(position.get("opened_at"))
+            earliest[ticker] = min(earliest.get(ticker, stamp), stamp)
+        for order in ledger.get("orders", []):
+            if not isinstance(order, dict):
+                raise DataError("invalid paper order in protection ledger")
+            if order.get("status") not in ("PENDING", "PARTIAL"):
+                continue
+            ticker = order.get("ticker")
+            if not isinstance(ticker, str) or ticker not in master:
+                raise DataError("pending paper order missing from NSE master")
+            if order.get("side") == "SELL":
+                # A partially filled exit remains protected even if its
+                # original position has just been reconciled to zero.
+                stamp = _timestamp(order.get("submitted_at"))
+                earliest[ticker] = min(earliest.get(ticker, stamp), stamp)
+            elif order.get("side") == "BUY" and ticker not in pending_buy:
+                pending_buy.append(ticker)
+        for batch in ledger.get("overnight_batches", []):
+            if not isinstance(batch, dict):
+                raise DataError("invalid overnight staged batch")
+            if (batch.get("status") == "STAGED" and
+                    batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"):
+                for action in batch.get("actions", []):
+                    if isinstance(action, dict) and action.get("side") == "BUY":
+                        ticker = action.get("ticker")
+                        if not isinstance(ticker, str) or ticker not in master:
+                            raise DataError("staged BUY symbol missing NSE key")
+                        if ticker not in pending_buy:
+                            pending_buy.append(ticker)
+    first_bought = tuple(sorted(earliest, key=lambda x: (earliest[x], x)))
+    protected = first_bought[:protected_limit]
+    overflow = first_bought[protected_limit:]
+    # Pending entry and qualified scanner candidates must have continuously
+    # available depth while awaiting BUY, but do not steal FIFO held slots.
+    candidates = []
+    try:
+        state = _read_state(directory / "market-engine.json")
+        if state.get("day") == now.date().isoformat():
+            candidates = sorted(s for s in state.get("candidates", ())
+                                if isinstance(s, str) and s in master)
+    except (EngineError, OSError, ValueError, TypeError, KeyError):
+        pass
+    watches = []
+    for ticker in pending_buy + candidates:
+        if ticker not in protected and ticker not in overflow and ticker not in watches:
+            watches.append(ticker)
+        if len(watches) >= ENTRY_WATCH_CAPACITY:
+            break
+    pins = tuple(protected) + tuple(watches)
+    # Overflow is explicitly NOT protected, but receives early rotation order.
+    # This never allows a new candidate to evict an older held position.
+    ordered_master = {s: master[s] for s in
+                      tuple(overflow) + tuple(master)}
+    return {"pins": pins, "protected": tuple(protected),
+            "overflow": tuple(overflow), "entry_watches": tuple(watches),
+            "held_tickers": len(first_bought),
+            "ordered_master": ordered_master,
+            "protected_capacity": protected_limit,
+            "protection_degraded": bool(overflow),
+            "orders_possible": False, "paper_only": True}
+
+
+class FullRotationBridge:
+    """Reconciliation worker; never starts more than one Upstox connection."""
+
+    def __init__(self, root=".", *, now=None, credentials=None, dwell_seconds=30.0,
+                 supervisor_factory=FullRotationSupervisor):
+        if not 5 <= dwell_seconds <= 300:
+            raise ValueError("Full rotation dwell must be 5..300 seconds")
+        self.root = Path(root)
+        self.folder = self.root / "trader/state"
+        self.now = now or (lambda: datetime.now(IST))
+        self.dynamic_credentials = credentials is None
+        self.credentials = dict(credentials or {})
+        self.dwell_seconds = dwell_seconds
+        self.full_cache = FullRotationCache(self.folder / "market-full-rotation.json",
+                                            now=self.now)
+        self.depth_cache = StreamQuoteCache(self.folder / "market-stream-quotes.json",
+                                            now=self.now)
+        self.latency = StreamLatencyTelemetry(self.folder / "market-stream-latency.json",
+                                              now=self.now)
+        self.supervisor_factory = supervisor_factory
+        self.supervisor = None
+        self.thread = None
+        self._master_signature = None
+        self._master = {}
+        self._active_signature = None
+        self._pinned = ()
+        self._last_idle = None
+
+    def _master_map(self):
+        path = self.root / "trader/universe.txt"
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            raise DataError("NSE EQ universe master with verified ISINs unavailable")
+        stat = (path.stat().st_mtime_ns, path.stat().st_size)
+        if stat == self._master_signature:
+            return self._master
+        parsed = {}
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fields = line.split("|")
+            if len(fields) != 3:
+                raise DataError("NSE master record must contain ticker, name, ISIN")
+            ticker, isin = fields[0].strip().upper(), fields[2].strip().upper()
+            if (ticker in parsed or _valid_ticker(ticker) != "NSE" or
+                    not ticker.endswith(".NS") or
+                    not isin.startswith("IN") or len(isin) != 12 or
+                    not isin.isalnum()):
+                raise DataError("NSE master contains duplicate or malformed symbol")
+            parsed[ticker] = isin
+        make_pages(parsed)  # Reject incomplete/invalid/empty master.
+        self._master_signature, self._master = stat, parsed
+        return parsed
+
+    def _quote(self, quote):
+        # The broad cache is advisory; only protected/qualified symbols flow
+        # into the separate executable-depth cache and durable exit journal.
+        self.full_cache.on_quote(quote)
+        self.latency.on_quote(quote)
+        if quote.get("bid") is not None and quote.get("ask") is not None:
+            self.depth_cache.on_quote(quote)
+
+    def _status(self, event):
+        self.full_cache.on_stream_status(event)
+        self.depth_cache.on_status(event)
+        self.latency.on_status(event)
+
+    def _transition(self, phase, symbols):
+        self.latency.mode_event(phase, symbols)
+
+    def _rotation(self, event):
+        self.full_cache.on_rotation(event)
+
+    def _stop(self):
+        if self.supervisor:
+            self.supervisor.stop()
+        if self.thread:
+            self.thread.join(timeout=5)
+            if self.thread.is_alive():
+                return False
+        self.supervisor = self.thread = None
+        self._active_signature = None
+        self._pinned = ()
+        return True
+
+    def _idle(self, reason):
+        if not self._stop():
+            reason = "UNAVAILABLE"
+        if reason != self._last_idle:
+            self.full_cache.set_status(reason)
+            self.depth_cache.reset(status=reason)
+            self.latency.on_status({"provider": "ALL", "status": "DISCONNECTED"})
+            self._last_idle = reason
+
+    def sync(self):
+        now = self.now().astimezone(IST)
+        window = nse_session(now.date(), root=self.root, now=now)
+        session_live = bool(window and window[0] <= now.time() < window[1])
+        if not session_live:
+            self._idle("MARKET_CLOSED")
+            return
+        self._last_idle = None
+        if self.dynamic_credentials:
+            self.credentials = resolve_credentials(
+                root=self.root, compose_dir="/run/secrets", now=now)
+        if not self.credentials.get("UPSTOX_ANALYTICS_TOKEN"):
+            self._idle("UNAVAILABLE")
+            return
+        try:
+            master = self._master_map()
+            selection = priority_from_portfolios(self.root, master, now)
+            pins = selection["pins"]
+            plan = make_pages(selection["ordered_master"], pins)
+        except (OSError, DataError, ValueError, TypeError, KeyError):
+            self._idle("UNAVAILABLE")
+            return
+        current = (self._master_signature, hashlib.sha256(
+            self.credentials["UPSTOX_ANALYTICS_TOKEN"].encode("utf-8")).hexdigest())
+        if (self.supervisor is not None and self.thread is not None and
+                self.thread.is_alive() and current == self._active_signature):
+            if pins != self._pinned:
+                self.depth_cache.configure_symbols(pins)
+                self.supervisor.set_pinned(pins)
+                self._pinned = pins
+            # Refresh FIFO/overflow details without rotating protected keys.
+            self.full_cache.set_protection(selection)
+            return
+        if not self._stop():
+            self._idle("UNAVAILABLE")
+            return
+        self.full_cache.set_status("CONNECTING", universe=len(master))
+        self.full_cache.set_protection(selection)
+        self.depth_cache.reset(pins, status="CONNECTING")
+        self.supervisor = self.supervisor_factory(
+            selection["ordered_master"], pins, self._quote, self._status,
+            on_rotation=self._rotation, on_transition=self._transition,
+            dwell_seconds=self.dwell_seconds, credentials=self.credentials)
+        self._pinned = pins
+        self._active_signature = current
+        self.thread = Thread(target=self.supervisor.run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        if self._stop():
+            self._idle("UNAVAILABLE")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Read-only Upstox Full 2,000-key rotation across NSE EQ")
+    parser.add_argument("command", choices=("run", "once", "status", "health"))
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--interval", type=float, default=2)
+    parser.add_argument("--dwell", type=float, default=30)
+    args = parser.parse_args(argv)
+    if not 0.5 <= args.interval <= 30 or not 5 <= args.dwell <= 300:
+        parser.error("interval must be 0.5..30; dwell must be 5..300")
+    root = Path(args.root)
+    now = datetime.now(IST)
+    if args.command in ("status", "health"):
+        snap = read_rotation_snapshot(
+            root / "trader/state/market-full-rotation.json", now=now)
+        latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
+        bounds = nse_session(now.date(), root=root, now=now)
+        live = bool(bounds and bounds[0] <= now.time() < bounds[1])
+        ready = (not live or bool(snap and snap["status"] == "CONNECTED" and
+                                 snap["provider"] == "UPSTOX" and
+                                 snap["received_this_page"] > 0 and
+                                 not snap.get("protection_degraded", True)))
+        status = {"status": "HEALTHY" if ready else "DEGRADED",
+                  "market_session": "ACTIVE" if live else "CLOSED",
+                  "page": snap.get("page") if snap else None,
+                  "page_count": snap.get("pages") if snap else None,
+                  "universe": snap.get("universe", 0) if snap else 0,
+                  "current_page_requested": len(snap["active"]) if snap else 0,
+                  "observed_current_page": snap.get("received_this_page", 0) if snap else 0,
+                  "protected": snap.get("protected", 0) if snap else 0,
+                  "protected_overflow": snap.get("protected_overflow", 0) if snap else 0,
+                  "latency_status": latency.get("status") if latency else "UNAVAILABLE",
+                  "whole_universe_simultaneous": False,
+                  "paper_only": True, "orders_possible": False}
+        print(json.dumps(status, separators=(",", ":")))
+        return 0 if args.command == "status" or ready else 2
+    bridge = FullRotationBridge(root, dwell_seconds=args.dwell)
+    try:
+        while True:
+            bridge.sync()
+            if args.command == "once":
+                return 0
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        bridge.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -59,6 +59,21 @@ services:
       retries: 3
       start_period: 30s
 
+  market_stream:
+    <<: *paper-service
+    stop_grace_period: 35s
+    # Upstox Full only: one 2,000-key rotating socket, 1,000 FIFO positions.
+    command: ["python", "-m", "india_trader.full_rotation_bridge", "run", "--dwell", "30"]
+    depends_on:
+      session_runtime:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "india_trader.full_rotation_bridge", "health"]
+      interval: 45s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
   scanner:
     <<: *paper-service
     stop_grace_period: 9m

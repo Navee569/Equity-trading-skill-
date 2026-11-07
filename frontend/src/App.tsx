@@ -128,6 +128,68 @@ function CandidateRow({ row, decision, data }: { row: Candidate; decision?: Deci
   </article>;
 }
 
+function StreamLatencyPanel({ data }: { data: Snapshot }) {
+  const info = data.providers.stream_latency;
+  const rotation = data.providers.full_rotation;
+  const live = info?.status === 'OBSERVING' && rotation?.status === 'CONNECTED';
+  const metrics = info?.metrics;
+  const value = (v?: number | null) => live && v != null && Number.isFinite(v)
+    ? `${v.toFixed(1)} ms` : '—';
+  const fields: { title: string; key: 'trade_to_callback_ms' | 'mode_command_ms' |
+    'switch_to_first_full_quote_ms'; description: string }[] = [
+      { title: 'Trade timestamp → feed callback', key: 'trade_to_callback_ms',
+        description: 'Includes broker/network/clock skew; not pure RTT' },
+      { title: 'Unsubscribe + subscribe commands', key: 'mode_command_ms',
+        description: 'SDK send duration only; not subscription acceptance' },
+      { title: 'Subscribe → first usable depth quote', key: 'switch_to_first_full_quote_ms',
+        description: 'Per-stock first quote only; not all stocks acknowledged' }
+    ];
+  return <section className="card panel" aria-label="Upstox Full-mode rotation and latency">
+    <SectionTitle eyebrow="UPSTOX FULL STREAM • MEASURED" title="Rotation and latency"
+      right={`Last switch: ${when(rotation?.last_switch_at)}`} />
+    <div className="metric-grid compact">
+      <Metric label="NSE equity universe" value={num(rotation?.universe)}
+        note="ISIN-mapped instruments in the verified master" />
+      <Metric label="Current Full slice" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
+        note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
+      <Metric label="FIFO protected holdings" value={num(rotation?.protected)}
+        note="Remain subscribed while open or pending protective exit" accent="teal" />
+      <Metric label="Protected overflow" value={num(rotation?.protected_overflow)}
+        note="Additional holdings rotate; not continuously protected"
+        accent={rotation?.protected_overflow ? 'rose' : undefined} />
+    </div>
+    <div className="latency-grid">
+      {fields.map((field) => {
+        const reading = metrics?.[field.key];
+        return <div className="latency-card" key={field.key}>
+          <span className="latency-title">{field.title}</span>
+          <strong>{value(reading?.last_ms)}</strong>
+          <div className="latency-percentiles">
+            <span>P50 <b>{value(reading?.p50_ms)}</b></span>
+            <span>P95 <b>{value(reading?.p95_ms)}</b></span>
+            <span>P99 <b>{value(reading?.p99_ms)}</b></span>
+          </div>
+          <small>{field.description}</small>
+          <small>{live ? reading?.samples ?? 0 : 0} recent measured samples</small>
+        </div>;
+      })}
+    </div>
+    <div className="health-grid">
+      <div><span>Rotation health</span><Pill value={rotation?.status || 'UNAVAILABLE'} /></div>
+      <div><span>Measured telemetry</span><Pill value={info?.status || 'UNAVAILABLE'} /></div>
+      <div><span>Rotating Full slots</span><strong>{num(rotation?.rotating_capacity)}</strong></div>
+      <div><span>Awaiting initial Full quotes</span><strong>{live ? num(info?.pending_full) : '—'}</strong></div>
+    </div>
+    {rotation?.protected_overflow ? <div className="alert-box" role="alert">
+      {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
+      They are observed only during rotation. Protection coverage is degraded.</div> : null}
+    <p className="hint">All subscribed instruments use Full mode, but only the active
+      slice is observed at once. Unsubscribed securities can move unseen.
+      No latency values are invented when markets are closed, timestamps are stale,
+      or the stream has not produced observations.</p>
+  </section>;
+}
+
 function Dashboard({ data }: { data: Snapshot }) {
   const recent = data.trading.daily.slice(-7);
   const maxAbs = Math.max(1, ...recent.map((day) => Math.abs(day.realized_net_pnl_inr)));
@@ -171,6 +233,7 @@ function Dashboard({ data }: { data: Snapshot }) {
             <small>{day.date.slice(5)}</small></div>)}</div> : <Empty title="No paper history yet" text="Daily results appear after the simulator records activity." />}
       </section>
     </div>
+    <StreamLatencyPanel data={data} />
     <section className="card panel"><SectionTitle eyebrow="MARKET WATCH" title="Latest candidates" right={`${data.scanner.coverage.candidate_pool ?? data.scanner.candidates.length} in pool`} />
       {data.scanner.candidates.length ? data.scanner.candidates.slice(0, 4).map((row) =>
         <CandidateRow key={row.ticker} row={row} data={data} decision={data.settings.paper?.ai_debate_enabled === false ? undefined : latestDecisions.get(row.ticker)} />) :
@@ -190,6 +253,7 @@ function Scanner({ data }: { data: Snapshot }) {
       <Metric label="Reliable live data" value={num(coverage.securities_reliable_live as number)} note="Fresh broker data now" />
       <Metric label="Not covered" value={num(coverage.securities_not_covered as number)} note="Not yet attempted today" accent="rose" />
     </div>
+    <StreamLatencyPanel data={data} />
     <section className="card panel"><SectionTitle eyebrow="PRE-MARKET RESEARCH" title="Daily setup watchlist"
       right={`${data.scanner.premarket.watchlist.length} from ${data.scanner.premarket.latest_report || 'no report'}`} />
       {data.scanner.premarket.watchlist.length ? <div className="table-scroll"><table><thead><tr><th>Stock</th><th>Daily setups</th><th>Report</th></tr></thead><tbody>

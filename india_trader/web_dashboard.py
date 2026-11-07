@@ -12,6 +12,8 @@ from .paper_accounting import report as paper_report
 from .paper_lifecycle import _state as read_paper_state, load_config as load_paper_config
 from .entry_control import control_path, read_control
 from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
+from .stream_latency import read_latency
+from .full_rotation_cache import read_rotation_snapshot
 from .market_data_manager import provider_token_status
 from .web_settings import load_settings
 from .intraday_decisions import recent as recent_decisions, path_for as decision_path, TERMINAL
@@ -178,10 +180,12 @@ def snapshot(root, now=None):
         return "RUNNING" if market_open else "IDLE_MARKET_CLOSED"
     stream = read_stream_snapshot(root / "trader/state/market-stream-quotes.json")
     stream_age = _age(stream.get("updated_at"), now) if stream else None
+    latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
+    rotation = read_rotation_snapshot(root / "trader/state/market-full-rotation.json", now=now)
     stream_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
     stream_quotes = (sum(fresh_stream_quote(root / "trader/state/market-stream-quotes.json",
-                                             ticker, now) is not None
+                                             ticker, now, snapshot=stream) is not None
                          for ticker in stream["quotes"])
                      if stream_status == "CONNECTED" else 0)
     credentials = provider_token_status(root, now=now, compose_dir="/run/secrets")
@@ -374,6 +378,22 @@ def snapshot(root, now=None):
                           "stream_status": stream_status,
                           "stream_provider": stream.get("provider") if stream else None,
                           "stream_quotes": stream_quotes,
+                          "stream_latency": latency,
+                          "full_rotation": ({
+                              "status": rotation["status"],
+                              "provider": rotation["provider"],
+                              "universe": rotation["universe"],
+                              "page": rotation["page"], "pages": rotation["pages"],
+                              "requested": len(rotation["active"]),
+                              "observed": rotation["received_this_page"],
+                              "protected": rotation["protected"],
+                              "protected_overflow": rotation["protected_overflow"],
+                              "entry_watches": rotation["entry_watches"],
+                              "rotating_capacity": rotation["rotating_capacity"],
+                              "last_switch_at": rotation["last_switch_at"],
+                              "updated_at": rotation["updated_at"],
+                              "paper_only": True, "orders_possible": False
+                          } if rotation else None),
                           "upstox_configured": credentials["upstox"]["configured"],
                           "upstox_source": credentials["upstox"]["source"],
                           "upstox_status": credentials["upstox"]["status"],

@@ -17,7 +17,7 @@ from .core import IST
 
 
 DEFAULT_STREAM_CACHE = Path("trader/state/market-stream-quotes.json")
-MAX_BYTES = 100_000
+MAX_BYTES = 2_000_000
 
 
 def _time(value):
@@ -38,8 +38,8 @@ def read_snapshot(path):
                 doc.get("provider") not in ("UPSTOX", "FYERS", None) or
                 doc.get("status") not in ("CONNECTED", "CONNECTING", "DISCONNECTED",
                                           "UNAVAILABLE", "NO_CANDIDATES", "MARKET_CLOSED") or
-                not isinstance(doc.get("symbols"), list) or len(doc["symbols"]) > 100 or
-                not isinstance(doc.get("quotes"), dict) or len(doc["quotes"]) > 100 or
+                not isinstance(doc.get("symbols"), list) or len(doc["symbols"]) > 1200 or
+                not isinstance(doc.get("quotes"), dict) or len(doc["quotes"]) > 1200 or
                 not isinstance(doc.get("updated_at"), str)):
             return None
         _time(doc["updated_at"])
@@ -48,8 +48,8 @@ def read_snapshot(path):
         return None
 
 
-def fresh_quote(path, ticker, now, max_age_seconds=30):
-    doc = read_snapshot(path)
+def fresh_quote(path, ticker, now, max_age_seconds=30, *, snapshot=None):
+    doc = snapshot if snapshot is not None else read_snapshot(path)
     if not doc or doc["status"] != "CONNECTED" or ticker not in doc["symbols"]:
         return None
     row = doc["quotes"].get(ticker)
@@ -106,6 +106,17 @@ class StreamQuoteCache:
     def reset(self, symbols=(), status="NO_CANDIDATES"):
         with self.lock:
             self.doc.update(provider=None, status=status, symbols=list(symbols), quotes={})
+            self._write()
+
+    def configure_symbols(self, symbols):
+        """Retain currently pinned or approved entry-watch quotes only."""
+        wanted = list(dict.fromkeys(symbols))
+        if len(wanted) > 1200:
+            raise ValueError("depth-cache protected/entry watch limit exceeded")
+        with self.lock:
+            self.doc["symbols"] = wanted
+            self.doc["quotes"] = {k: v for k, v in self.doc["quotes"].items()
+                                  if k in wanted}
             self._write()
 
     def on_status(self, event):

@@ -1,0 +1,212 @@
+"""Bounded read-only observations from rotating 2,000-key Upstox Full pages.
+
+This is NOT a live 5,000-key feed. Unsubscribed marks remain historical;
+the executable quote cache is a distinct, separately validated structure.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+from threading import Lock
+import time
+
+from .core import IST
+
+MAX_FILE_BYTES = 6_000_000
+MAX_UNIVERSE = 20000
+
+
+def _at(value):
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("offset-aware stream time required")
+    return parsed.astimezone(IST)
+
+
+def read_rotation_snapshot(path, *, now=None, max_age_seconds=90):
+    path = Path(path)
+    try:
+        if (path.is_symlink() or not path.is_file() or
+                path.stat().st_size > MAX_FILE_BYTES):
+            return None
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(doc, dict) or doc.get("version") != 1 or
+                doc.get("orders_possible") is not False or
+                doc.get("paper_only") is not True or
+                doc.get("provider") not in (None, "UPSTOX") or
+                doc.get("status") not in (
+                    "CONNECTED", "CONNECTING", "DISCONNECTED", "MARKET_CLOSED",
+                    "NO_UNIVERSE", "UNAVAILABLE", "DEGRADED") or
+                not isinstance(doc.get("quotes"), dict) or
+                len(doc["quotes"]) > MAX_UNIVERSE or
+                not isinstance(doc.get("active"), list) or
+                len(doc["active"]) > 2000 or
+                not isinstance(doc.get("universe"), int) or
+                not 0 <= doc["universe"] <= MAX_UNIVERSE):
+            return None
+        checked = _at(doc["updated_at"])
+        if now is not None and not 0 <= (
+                now.astimezone(IST) - checked).total_seconds() <= max_age_seconds:
+            return None
+        return doc
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, OverflowError):
+        return None
+
+
+def recent_movers(path, now, eligible, *, limit=20, max_quote_age=180):
+    """Advisory order for historical candle screening, never a BUY signal."""
+    doc = read_rotation_snapshot(path, now=now)
+    if not doc or doc["provider"] != "UPSTOX" or doc["status"] != "CONNECTED":
+        return []
+    universe = set(eligible)
+    # Prior observations from the previous slice are useful as a research
+    # queue, not as live execution quotes. Validate every source timestamp.
+    hits = []
+    for ticker, row in doc["quotes"].items():
+        if ticker not in universe or not isinstance(row, dict):
+            continue
+        try:
+            price = float(row["price"])
+            close = float(row["previous_close"])
+            stamp = _at(row["time"])
+            received = _at(row["received_at"])
+            age = (now - stamp).total_seconds()
+            if (stamp.date() != now.date() or
+                    not 0 <= age <= max_quote_age or
+                    not 0 <= (now - received).total_seconds() <= max_quote_age or
+                    not all(math.isfinite(x) and x > 0 for x in (price, close))):
+                continue
+            move = abs(price / close - 1)
+            if 0.001 <= move <= 0.40:
+                hits.append((move, ticker))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+    return [ticker for _, ticker in sorted(hits, key=lambda x: (-x[0], x[1]))[:limit]]
+
+
+class FullRotationCache:
+    def __init__(self, path, *, now=None, write_interval=1):
+        self.path = Path(path)
+        self.now = now or (lambda: datetime.now(IST))
+        self.write_interval = write_interval
+        self.lock = Lock()
+        self._active = set()
+        self._first_observed = set()
+        self._written_at = time.monotonic()
+        self.doc = {"version": 1, "paper_only": True, "orders_possible": False,
+                    "status": "NO_UNIVERSE", "provider": None, "universe": 0,
+                    "pages": 0, "page": 0, "active": [], "pinned": [],
+                    "protected": 0, "protected_overflow": 0,
+                    "protection_degraded": False, "entry_watches": 0,
+                    "rotating_capacity": 0, "received_this_page": 0,
+                    "last_switch_at": None, "quotes": {},
+                    "updated_at": self.now().isoformat()}
+
+    def _write(self):
+        if self.path.is_symlink():
+            raise OSError("rotating stream snapshot cannot be a symlink")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.doc["updated_at"] = self.now().isoformat()
+        encoded = (json.dumps(self.doc, sort_keys=True,
+                              separators=(",", ":"), allow_nan=False) + "\n").encode()
+        if len(encoded) > MAX_FILE_BYTES:
+            raise ValueError("rotating stream snapshot exceeds file limit")
+        target = self.path.with_name(self.path.name + ".tmp")
+        try:
+            with target.open("wb") as fh:
+                fh.write(encoded)
+            os.replace(target, self.path)
+        finally:
+            target.unlink(missing_ok=True)
+
+    def set_protection(self, selection):
+        """Publish FIFO allocation without disclosing account balances."""
+        with self.lock:
+            info = (len(selection["protected"]), len(selection["overflow"]),
+                    len(selection["entry_watches"]),
+                    2000 - len(selection["pins"]))
+            if info == (self.doc["protected"], self.doc["protected_overflow"],
+                        self.doc["entry_watches"], self.doc["rotating_capacity"]):
+                return
+            self.doc["protected"], self.doc["protected_overflow"], \
+                self.doc["entry_watches"], self.doc["rotating_capacity"] = info
+            self.doc["protection_degraded"] = info[1] > 0
+            self._write()
+
+    def set_status(self, status, *, universe=None, provider=None):
+        with self.lock:
+            if universe is not None:
+                self.doc["universe"] = universe
+            self.doc["status"] = status
+            self.doc["provider"] = provider
+            self.doc["active"] = []
+            self.doc["received_this_page"] = 0
+            self._active.clear()
+            self._first_observed.clear()
+            self._write()
+
+    def on_stream_status(self, event):
+        provider, status = event.get("provider"), event.get("status")
+        if provider == "UPSTOX" and status == "CONNECTED":
+            with self.lock:
+                self.doc["status"] = "CONNECTED"
+                self.doc["provider"] = "UPSTOX"
+                self._write()
+        elif (provider in ("UPSTOX", "ALL") and
+              status in ("CONNECTING", "UNAVAILABLE", "DISCONNECTED",
+                         "INVALID_DATA", "NO_LIVE_STREAM")):
+            self.set_status("UNAVAILABLE", provider=None)
+
+    def on_rotation(self, info):
+        with self.lock:
+            self._active = set(info.get("active", ()))
+            self._first_observed.clear()
+            self.doc["active"] = sorted(self._active)
+            self.doc["page"] = info.get("page", 0)
+            self.doc["pages"] = info.get("pages", 0)
+            self.doc["universe"] = info.get("universe", 0)
+            self.doc["pinned"] = list(info.get("pinned", ()))
+            self.doc["received_this_page"] = 0
+            self.doc["last_switch_at"] = self.now().isoformat()
+            self.doc["status"] = ("CONNECTED" if
+                                  info.get("status") == "SUBSCRIPTION_REQUESTED"
+                                  else "DEGRADED")
+            self.doc["provider"] = ("UPSTOX" if
+                                    self.doc["status"] == "CONNECTED" else None)
+            self._write()
+
+    def on_quote(self, row):
+        if row.get("provider") != "UPSTOX":
+            return
+        with self.lock:
+            ticker = row.get("ticker")
+            if (ticker not in self._active or
+                    self.doc["status"] != "CONNECTED"):
+                return
+            try:
+                now = self.now()
+                at = _at(row["time"])
+                price = float(row["price"])
+                prev = (float(row["prev_close"])
+                        if row.get("prev_close") is not None else None)
+                if (at.date() != now.date() or
+                    not 0 <= (now - at).total_seconds() <= 30 or
+                    not math.isfinite(price) or price <= 0 or
+                    prev is not None and (
+                        not math.isfinite(prev) or prev <= 0)):
+                    return
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return
+            if ticker not in self._first_observed:
+                self._first_observed.add(ticker)
+                self.doc["received_this_page"] = len(self._first_observed)
+            self.doc["quotes"][ticker] = {
+                "price": price, "previous_close": prev,
+                "time": at.isoformat(), "received_at": now.isoformat()}
+            clock = time.monotonic()
+            if clock - self._written_at >= self.write_interval:
+                self._write()
+                self._written_at = clock
