@@ -95,6 +95,9 @@ class FullRotationCache:
         self.lock = Lock()
         self._active = set()
         self._first_observed = set()
+        self._screen_day = self.now().date()
+        self._screen_seen = set()
+        self._screen_hits = set()
         self._written_at = time.monotonic()
         self.doc = {"version": 1, "paper_only": True, "orders_possible": False,
                     "status": "NO_UNIVERSE", "provider": None, "universe": 0,
@@ -103,6 +106,10 @@ class FullRotationCache:
                     "protection_degraded": False, "entry_watches": 0,
                     "rotating_capacity": 0, "received_this_page": 0,
                     "last_switch_at": None, "quotes": {},
+                    "screen": {"day": self._screen_day.isoformat(),
+                               "events_checked": 0, "unique_tickers_checked": 0,
+                               "preliminary_price_hints": 0,
+                               "paper_only": True, "strategy_confirmed": False},
                     "updated_at": self.now().isoformat()}
 
     def _write(self):
@@ -136,6 +143,15 @@ class FullRotationCache:
             self.doc["protection_degraded"] = info[1] > 0
             self._write()
 
+    def _new_screen_day(self, day):
+        self._screen_day = day
+        self._screen_seen.clear()
+        self._screen_hits.clear()
+        self.doc["screen"] = {
+            "day": day.isoformat(), "events_checked": 0,
+            "unique_tickers_checked": 0, "preliminary_price_hints": 0,
+            "paper_only": True, "strategy_confirmed": False}
+
     def set_status(self, status, *, universe=None, provider=None):
         with self.lock:
             if universe is not None:
@@ -146,6 +162,8 @@ class FullRotationCache:
             self.doc["received_this_page"] = 0
             self._active.clear()
             self._first_observed.clear()
+            if self._screen_day != self.now().date():
+                self._new_screen_day(self.now().date())
             self._write()
 
     def on_stream_status(self, event):
@@ -200,6 +218,33 @@ class FullRotationCache:
                     return
             except (KeyError, TypeError, ValueError, OverflowError):
                 return
+            if self._screen_day != now.date():
+                self._new_screen_day(now.date())
+                # Never let yesterday's last price appear as a same-session
+                # preliminary opportunity during a new NSE cash session.
+                self.doc["quotes"] = {}
+            self.doc["screen"]["events_checked"] += 1
+            self._screen_seen.add(ticker)
+            self.doc["screen"]["unique_tickers_checked"] = len(self._screen_seen)
+            if prev is not None:
+                # Cheap per-tick Intraday prefilter for every observed equity.
+                # This NEVER substitutes for completed ORB candles, quantity,
+                # risk, AI selection or executable paper depth validation.
+                relative = abs(price / prev - 1.0)
+                bid, ask = row.get("bid"), row.get("ask")
+                spread_ok = True
+                if bid is not None and ask is not None:
+                    try:
+                        bid, ask = float(bid), float(ask)
+                        mid = (bid + ask) / 2
+                        spread_ok = (all(math.isfinite(x) and x > 0
+                                         for x in (bid, ask, mid)) and
+                                     0 <= (ask-bid)/mid <= .01)
+                    except (TypeError, ValueError, OverflowError):
+                        spread_ok = False
+                if math.isfinite(relative) and .001 <= relative <= .40 and spread_ok:
+                    self._screen_hits.add(ticker)
+            self.doc["screen"]["preliminary_price_hints"] = len(self._screen_hits)
             if ticker not in self._first_observed:
                 self._first_observed.add(ticker)
                 self.doc["received_this_page"] = len(self._first_observed)

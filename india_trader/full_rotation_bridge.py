@@ -199,12 +199,18 @@ class FullRotationBridge:
         return parsed
 
     def _quote(self, quote):
-        # The broad cache is advisory; only protected/qualified symbols flow
-        # into the separate executable-depth cache and durable exit journal.
-        self.full_cache.on_quote(quote)
-        self.latency.on_quote(quote)
+        # CRITICAL SAFETY: persist protective position book/depth triggers
+        # BEFORE any optional research or UI telemetry cache. Full-universe
+        # snapshot I/O failure must never suppress a valid protective quote.
         if quote.get("bid") is not None and quote.get("ask") is not None:
             self.depth_cache.on_quote(quote)
+        for advisory in (self.full_cache.on_quote, self.latency.on_quote):
+            try:
+                advisory(quote)
+            except (OSError, ValueError, TypeError, OverflowError):
+                # Research and telemetry are non-executable. Fail the
+                # individual observation without losing protective routing.
+                continue
 
     def _status(self, event):
         self.full_cache.on_stream_status(event)

@@ -174,6 +174,48 @@ class FifoProtectionTests(unittest.TestCase):
         self.assertEqual(result["entry_watches"], (sym(3), sym(4)))
 
 
+class FullUniverseTickScreenTests(unittest.TestCase):
+    def test_5000_distinct_full_quote_events_are_pre_screened_not_filled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "full-rotation.json"
+            cache = FullRotationCache(path, now=lambda: NOW, write_interval=float("inf"))
+            cache.set_status("CONNECTING", universe=5000)
+            for page in range(3):
+                first = page * 2000
+                symbols = [sym(i) for i in range(first, min(first+2000, 5000))]
+                cache.on_rotation({
+                    "status": "SUBSCRIPTION_REQUESTED", "page": page + 1,
+                    "pages": 3, "universe": 5000, "active": symbols, "pinned": ()})
+                for ticker in symbols:
+                    cache.on_quote({"ticker": ticker, "provider": "UPSTOX",
+                                    "price": 102.0, "prev_close": 100.0,
+                                    "bid": 101.9, "ask": 102.1,
+                                    "time": NOW.isoformat()})
+            screen = cache.doc["screen"]
+            self.assertEqual(screen["events_checked"], 5000)
+            self.assertEqual(screen["unique_tickers_checked"], 5000)
+            self.assertEqual(screen["preliminary_price_hints"], 5000)
+            self.assertFalse(screen["strategy_confirmed"])
+            self.assertFalse(cache.doc["orders_possible"])
+            self.assertEqual(len(cache.doc["quotes"]), 5000)
+
+    def test_missing_close_or_crossed_book_never_claims_confirmed_strategy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = FullRotationCache(Path(tmp) / "full.json", now=lambda: NOW,
+                                      write_interval=float("inf"))
+            cache.on_rotation({"status": "SUBSCRIPTION_REQUESTED", "page": 1,
+                               "pages": 1, "universe": 2,
+                               "active": [sym(1), sym(2)], "pinned": ()})
+            cache.on_quote({"ticker": sym(1), "provider": "UPSTOX",
+                            "price": 110.0, "prev_close": None, "time": NOW.isoformat()})
+            cache.on_quote({"ticker": sym(2), "provider": "UPSTOX",
+                            "price": 110.0, "prev_close": 100.0,
+                            "bid": 110.5, "ask": 109.0, "time": NOW.isoformat()})
+            self.assertEqual(cache.doc["screen"]["events_checked"], 2)
+            self.assertEqual(cache.doc["screen"]["preliminary_price_hints"], 0)
+            self.assertFalse(cache.doc["screen"]["strategy_confirmed"])
+
+
 class FakeSdkModeTests(unittest.TestCase):
     def test_reuses_one_socket_and_never_exceeds_2000_full_keys(self):
         m = universe(5000)
@@ -281,6 +323,22 @@ class RotationLatencyTests(unittest.TestCase):
         self.assertEqual(old["status"], "STALE")
         self.assertIsNone(old["metrics"]["mode_command_ms"]["last_ms"])
 
+    def test_fast_pages_do_not_accumulate_ghost_pending_depth(self):
+        self.telemetry.on_status({"provider": "UPSTOX", "status": "CONNECTING"})
+        previous = ()
+        for page in range(6):
+            fresh = tuple(sym(page * 1200 + i) for i in range(1200))
+            if previous:
+                self.telemetry.mode_event("REVOKE", previous)
+            self.telemetry.mode_event("BEGIN", fresh)
+            self.telemetry.mode_event("SENT", fresh)
+            self.assertEqual(read_latency(self.path)["pending_full"], 1200)
+            previous = fresh
+        self.telemetry.on_status({"provider": "UPSTOX", "status": "CONNECTING"})
+        reset = read_latency(self.path)
+        self.assertEqual(reset["pending_full"], 0)
+        self.assertEqual(reset["metrics"]["mode_command_ms"]["samples"], 0)
+
     def test_disconnected_or_future_tick_reports_no_fabricated_latency(self):
         self.telemetry.on_status({"provider": "UPSTOX", "status": "DISCONNECTED"})
         self.telemetry.on_quote({"provider": "UPSTOX", "ticker": sym(1),
@@ -288,6 +346,21 @@ class RotationLatencyTests(unittest.TestCase):
         doc = read_latency(self.path)
         self.assertIsNone(doc["metrics"]["trade_to_callback_ms"]["last_ms"])
         self.assertEqual(doc["pending_full"], 0)
+
+
+class ProtectiveQuoteIsolationTests(unittest.TestCase):
+    def test_advisory_cache_disk_failure_cannot_swallow_protective_depth(self):
+        instance = object.__new__(FullRotationBridge)
+        seen = []
+        instance.depth_cache = type("Depth", (), {
+            "on_quote": lambda self, quote: seen.append(("protect", quote["ticker"]))})()
+        instance.full_cache = type("Broad", (), {
+            "on_quote": lambda self, quote: (_ for _ in ()).throw(
+                OSError("simulated disk-full research cache"))})()
+        instance.latency = type("Latency", (), {
+            "on_quote": lambda self, quote: seen.append(("latency", quote["ticker"]))})()
+        instance._quote({"ticker": sym(4), "bid": 101.0, "ask": 101.1})
+        self.assertEqual(seen, [("protect", sym(4)), ("latency", sym(4))])
 
 
 class RotationBridgeTests(unittest.TestCase):

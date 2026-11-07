@@ -394,6 +394,7 @@ def snapshot(root, now=None):
                               "entry_watches": rotation["entry_watches"],
                               "rotating_capacity": rotation["rotating_capacity"],
                               "last_switch_at": rotation["last_switch_at"],
+                              "screen": rotation.get("screen"),
                               "updated_at": rotation["updated_at"],
                               "paper_only": True, "orders_possible": False
                           } if rotation else None),

@@ -157,8 +157,10 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
                 key: ticker for key, ticker in self._active_identities.items()
                 if ticker in wanted}
         try:
-            # Each operation is serialized on one SDK socket, and unsubscribe
-            # is sent BEFORE subscribe. SDK send returns are not broker ACKs.
+            # Old page first-quote timers must be revoked whenever those
+            # instruments leave Full mode. Acknowledge only SDK command sends,
+            # never falsely claim a provider subscription acknowledgement.
+            self.on_transition("REVOKE", tuple(s for s in old_symbols if s not in wanted))
             self.on_transition("BEGIN", tuple(s for s in wanted if s not in old_symbols))
             for chunk in self._chunks(remove):
                 self._socket.unsubscribe(list(chunk))

@@ -159,6 +159,16 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
         note="Additional holdings rotate; not continuously protected"
         accent={rotation?.protected_overflow ? 'rose' : undefined} />
     </div>
+    <div className="health-grid">
+      <div><span>Intraday ticks pre-screened</span>
+        <strong>{num(rotation?.screen?.events_checked)}</strong></div>
+      <div><span>Distinct NSE stocks pre-screened today</span>
+        <strong>{num(rotation?.screen?.unique_tickers_checked)}</strong></div>
+      <div><span>Preliminary price-movement hints</span>
+        <strong>{num(rotation?.screen?.preliminary_price_hints)}</strong></div>
+      <div><span>Signal verification</span>
+        <strong>Completed-candle scanner required</strong></div>
+    </div>
     <div className="latency-grid">
       {fields.map((field) => {
         const reading = metrics?.[field.key];

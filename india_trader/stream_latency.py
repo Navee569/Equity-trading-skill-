@@ -148,6 +148,12 @@ class StreamLatencyTelemetry:
                 if status == "CONNECTING":
                     self._pending.clear()
                     self._command_started.clear()
+                    # A new connection is a fresh measurement epoch. Never
+                    # blend yesterday's or the previous socket's P95/P99.
+                    for samples in self._samples.values():
+                        samples.clear()
+                    self.doc["last_quote_at"] = None
+                    self.doc["last_switch_at"] = None
             elif status in ("DISCONNECTED", "INVALID_DATA", "UNAVAILABLE", "NO_LIVE_STREAM"):
                 self.doc["status"] = "DISCONNECTED"
                 self._pending.clear()
@@ -171,6 +177,12 @@ class StreamLatencyTelemetry:
                     self._samples["mode_command_ms"].append(
                         max(0.0, (tick - started) * 1000))
                 self.doc["last_switch_at"] = self.now().isoformat()
+            elif phase == "REVOKE":
+                # Removing an old page also invalidates any awaited first
+                # quotes. Otherwise a fast 5,000-stock rotation leaves more
+                # than 2,000 bogus pending Full measurements.
+                for ticker in keys:
+                    self._pending.pop(ticker, None)
             elif phase == "FAILED":
                 self._command_started.pop(keys, None)
                 for ticker in keys:

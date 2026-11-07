@@ -519,6 +519,9 @@ export interface Snapshot {
       page: number; pages: number; requested: number; observed: number;
       protected: number; protected_overflow: number; entry_watches: number;
       rotating_capacity: number; last_switch_at: string | null;
+      screen?: { day: string; events_checked: number;
+        unique_tickers_checked: number; preliminary_price_hints: number;
+        paper_only: true; strategy_confirmed: false } | null;
       updated_at: string; paper_only: true; orders_possible: false;
     } | null;
     upstox_configured: boolean;
