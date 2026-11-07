@@ -45,8 +45,13 @@ def subscription_plan(universe, priority, *, max_total=MAX_MIXED,
         raise DataError("priority symbol missing verified NSE instrument mapping")
     if len(promoted) > max_full:
         raise DataError("full-mode capacity exceeded for protected and qualified symbols")
+    # Choose protected keys first when the master exceeds 2,000, then
+    # preserve canonical master order for the resulting subscription set.
+    # Changing only the full-mode shortlist must not change subscription
+    # ordering or force the expensive WebSocket to reconnect.
     ordered = list(promoted) + [s for s in master if s not in promoted]
-    covered = ordered[:max_total]
+    selected = set(ordered[:max_total])
+    covered = [s for s in master if s in selected]
     full = promoted
     ltpc = [s for s in covered if s not in full]
     keys = {s: "NSE_EQ|" + master[s] for s in covered}

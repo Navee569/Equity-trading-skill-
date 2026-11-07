@@ -272,7 +272,9 @@ def main(argv=None):
     path = root / "trader/state/market-ltpc-universe.json"
     if args.command in ("health", "status"):
         doc = read_ltpc_snapshot(path)
-        active = nse_session(datetime.now(IST).date(), root=root)
+        clock = datetime.now(IST)
+        bounds = nse_session(clock.date(), now=clock, root=root)
+        active = bool(bounds and bounds[0] <= clock.time() < bounds[1])
         if args.command == "status":
             print(json.dumps({"status": doc.get("status") if doc else "UNAVAILABLE",
                               "provider": doc.get("provider") if doc else None,

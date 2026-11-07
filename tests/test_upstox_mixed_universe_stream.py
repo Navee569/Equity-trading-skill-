@@ -49,7 +49,7 @@ class MixedModePlanTests(unittest.TestCase):
         self.assertEqual(len(plan["full"]), 100)
         self.assertEqual(len(set(plan["instrument_keys"].values())), 2000)
         self.assertEqual(tuple(protected), plan["full"])
-        self.assertEqual(plan["symbols"][:100], plan["full"])
+        self.assertTrue(set(plan["full"]).issubset(set(plan["symbols"])))
         self.assertFalse(set(plan["full"]) & set(plan["ltpc"]))
         self.assertFalse(plan["orders_possible"])
 
@@ -170,7 +170,8 @@ class UniverseLtpcDataTests(unittest.TestCase):
             self.cache.on_quote({
                 "ticker": ticker(i), "provider": "UPSTOX", "price": 102+i/1000,
                 "prev_close": 100, "time": NOW.isoformat()})
-        self.cache._write()  # explicit test flush avoids 2,000 full-file rewrites\n        snapshot = read_ltpc_snapshot(self.path, now=NOW)
+        self.cache._write()  # explicit flush avoids 2,000 full-file rewrites
+        snapshot = read_ltpc_snapshot(self.path, now=NOW)
         self.assertIsNotNone(snapshot)
         self.assertEqual(len(snapshot["symbols"]), 2000)
         self.assertEqual(len(snapshot["quotes"]), 2000)

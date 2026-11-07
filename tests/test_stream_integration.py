@@ -135,7 +135,7 @@ class StreamIntegrationTests(unittest.TestCase):
                 self.done.set()
 
         with patch("india_trader.market_stream_bridge.resolve_credentials",
-                   side_effect=lambda: dict(current)):
+                   side_effect=lambda **_kwargs: dict(current)):
             bridge = MarketStreamBridge(state, now=lambda: NOW,
                                         supervisor_factory=FakeSupervisor)
             try:
