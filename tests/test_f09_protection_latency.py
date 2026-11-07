@@ -213,6 +213,8 @@ class LatencyF09Tests(TestCase):
         # a configured 15s loop is NOT a 15s worst-case reaction bound.
         self.assertGreaterEqual(
             failover["metrics_ms"]["cycle_total_ms"]["p95"], 40000)
+        self.assertGreaterEqual(
+            failover["metrics_ms"]["position_queue_wait_ms"]["p95"], 19000)
         self.assertEqual(failover["with_modeled_fill"], 0)
 
     def test_positional_paper_fill_timing_and_strategy_isolation(self):
@@ -236,6 +238,7 @@ class LatencyF09Tests(TestCase):
         self.assertEqual(g["metrics_ms"]["candle_fetch_ms"]["p99"], 3000.0)
         self.assertGreaterEqual(g["metrics_ms"]["trigger_to_fill_ms"]["p99"],
                                 3000.0)
+        self.assertEqual(g["metrics_ms"]["source_event_to_fill_ms"]["n"], 0)
         self.assertEqual(reconcile(_state(f, "positional"))["status"], "BALANCED")
 
     def test_telemetry_write_failure_cannot_block_protective_sell(self):
@@ -285,6 +288,14 @@ class LatencyF09Tests(TestCase):
         self.assertEqual(result["synthetic_replay_measurements"], 1)
         self.assertFalse(result["orders_possible"] if "orders_possible" in result
                          else False)
+        # Verify the documented combined top-level command as well.
+        from india_trader.__main__ import main as top_level_main
+        combined = io.StringIO()
+        with redirect_stdout(combined):
+            code = top_level_main([
+                "protection-latency", "--root", str(f.root), "--days", "3"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(combined.getvalue())["samples"], 1)
 
     def test_failover_classification_requires_attempt_evidence(self):
         self.assertEqual(provider_failover("FYERS", [

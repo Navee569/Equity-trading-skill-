@@ -238,6 +238,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 "failover": "NOT_REPORTED", "outcome": "NO_TRIGGER",
                 "trigger_source": "NONE",
             }
+            metric["position_queue_wait_ms"] = _elapsed(cycle_started)
             latency_rows.append(metric)
             checked = _clock(real_clock())
             checked_window = nse_session(checked.date(), now=checked, root=root)
@@ -260,6 +261,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 try:
                     # A witnessed crossing must survive a later quote outage.
                     # This path ONLY stages a SELL intent, never a fill.
+                    journal_started = tick()
+                    before_events = len(result.get("trigger_events", ()))
                     latched = _latch_recorded_crossing_without_quote(
                         path, root, state, broker, position, checked,
                         result, strategy)
@@ -267,6 +270,11 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                         metric["outcome"] = "JOURNAL_TRIGGER_PENDING"
                         metric["trigger_source"] = "JOURNAL"
                         metric["trigger_detected_at"] = _clock(real_clock()).isoformat()
+                        new_events = result.get("trigger_events", [])[before_events:]
+                        if new_events:
+                            metric["trigger_source_at"] = new_events[-1].get("source_quote_at")
+                            metric["intent_created_at"] = result.get("last_exit_trigger_at")
+                            metric["trigger_to_intent_ms"] = _elapsed(journal_started)
                 except (OvernightError, ValueError, TypeError, KeyError,
                         IndexError, OSError):
                     result["alerts"].append({"ticker": ticker,
@@ -360,6 +368,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 metric["receipt_to_trigger_ms"] = _elapsed(quote_received_tick)
                 metric["trigger_source"] = ("JOURNAL" if crossed is not None and
                                             crossed["reason"] == reason else "QUOTE")
+                metric["trigger_source_at"] = (crossed["source_quote_at"] if
+                    metric["trigger_source"] == "JOURNAL" else stamp.isoformat())
                 metric["outcome"] = "TRIGGER_DETECTED"
             else:
                 trigger_tick = None
@@ -452,6 +462,14 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                         _elapsed(trigger_tick) if trigger_tick is not None else None)
                     metric["intent_to_fill_ms"] = (
                         _elapsed(intent_tick) if intent_tick is not None else None)
+                    # Wall-clock source-event latency is meaningful only with
+                    # a real observation clock; virtual replay samples must
+                    # never be presented as live market reaction time.
+                    if real_time and metric.get("trigger_source_at"):
+                        elapsed_ms = (fill_at - _stamp(
+                            metric["trigger_source_at"])).total_seconds() * 1000
+                        metric["source_event_to_fill_ms"] = (
+                            elapsed_ms if 0 <= elapsed_ms <= 86_400_000 else None)
                     result["last_exit_fill_at"] = fill_at.isoformat()
                     result["fills"].append({
                         **fill, "trigger_at": order["submitted_at"],

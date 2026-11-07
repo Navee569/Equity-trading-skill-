@@ -64,6 +64,9 @@ def main(argv=None):
     if argv and argv[0] == "session-runtime":
         from . import market_session_runtime
         return market_session_runtime.main(argv[1:])
+    if argv and argv[0] == "protection-latency":
+        from . import protection_latency
+        return protection_latency.main(argv[1:])
     if argv and argv[0] == "overnight-backtest-archive":
         from . import backtest_archive
         return backtest_archive.main(argv[1:])

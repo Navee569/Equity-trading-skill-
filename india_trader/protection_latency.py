@@ -18,10 +18,10 @@ import sys
 STRATEGIES = ("swing", "positional")
 SCHEMA = 1
 METRICS = (
-    "cycle_total_ms", "position_elapsed_ms", "quote_fetch_ms",
-    "quote_source_age_ms", "receipt_to_trigger_ms",
+    "cycle_total_ms", "position_elapsed_ms", "position_queue_wait_ms",
+    "quote_fetch_ms", "quote_source_age_ms", "receipt_to_trigger_ms",
     "trigger_to_intent_ms", "intent_to_fill_ms",
-    "trigger_to_fill_ms", "candle_fetch_ms",
+    "trigger_to_fill_ms", "source_event_to_fill_ms", "candle_fetch_ms",
 )
 MAX_LOG_BYTES = 5_000_000
 MAX_RECORD_BYTES = 4096
@@ -80,6 +80,7 @@ def _safe(row):
         "intent_created_at": row.get("intent_created_at"),
         "modeled_fill_at": row.get("modeled_fill_at"),
         "quote_at": row.get("quote_at"),
+        "trigger_source_at": row.get("trigger_source_at"),
         "trigger_source": row.get("trigger_source", "NONE"),
         "paper_only": True, "orders_possible": False,
     }
@@ -88,7 +89,8 @@ def _safe(row):
                 None, "UPSTOX", "FYERS"):
         raise ValueError("invalid latency telemetry state")
     for key in ("observation_at", "quote_received_at", "trigger_detected_at",
-                "intent_created_at", "modeled_fill_at", "quote_at"):
+                "intent_created_at", "modeled_fill_at", "quote_at",
+                "trigger_source_at"):
         value = output[key]
         if value is None:
             continue
@@ -246,8 +248,9 @@ def report(root, *, strategy=None, days=30, now=None):
         "groups": summarize(collected),
         "caveat": ("Source quote timestamps, local receive/detection times and "
                    "monotonic processing durations are different clocks. "
-                   "These are PAPER modeled fills, not broker fills; replay "
-                   "latency samples do not establish live VM performance."),
+                   "Source-event-to-fill wall-clock elapsed is reported only for "
+                   "LIVE_CLOCK rows; synthetic replay durations are not live. "
+                   "These are PAPER modeled fills, not broker fills."),
     }
 
 
