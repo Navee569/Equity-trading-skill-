@@ -22,6 +22,12 @@ x-paper-service: &paper-service
       max-file: "5"
 
 services:
+  # Independent NSE session watcher runs during regular AND special sessions.
+  # Market data proofs contain no credentials and never authorize live orders.
+  session_runtime:
+    <<: *paper-service
+    command: ["python", "-m", "india_trader", "session-runtime", "run", "--interval", "15"]
+
   database:
     <<: *paper-service
     command: ["python", "-m", "india_trader", "deploy", "database"]

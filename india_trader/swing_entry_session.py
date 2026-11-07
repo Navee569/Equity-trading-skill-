@@ -11,7 +11,7 @@ from decimal import Decimal, ROUND_FLOOR
 from .auto_paper_broker import dec, money
 from .core import IST
 from .entry_control import control_path, read_control
-from .market_scanner import trading_day
+from .market_scanner import trading_day, session as nse_session
 from .overnight_paper import _policy, _stamp, _date, _pct_floor, OvernightError
 from .paper_costs import fill_charges
 from .paper_lifecycle import _save
@@ -21,10 +21,15 @@ END_OF_SESSION = "15:30"
 MAX_ENTRY_SPREAD_PCT = Decimal("0.5")  # Execution-quality gate; not a Swing signal rule.
 
 
-def first_session(source_day):
+def _application_root(ledger_path):
+    """Return the root of the isolated overnight paper ledger."""
+    return ledger_path.parents[4]
+
+
+def first_session(source_day, *, now=None, root="."):
     cursor = source_day + timedelta(days=1)
     for _ in range(15):
-        if trading_day(cursor)[0]:
+        if trading_day(cursor, now=now, root=root)[0]:
             return cursor
         cursor += timedelta(days=1)
     raise OvernightError("SWING_NEXT_SESSION_CALENDAR_UNAVAILABLE")
@@ -68,9 +73,13 @@ def expire_if_due(root, state, broker, now, *, strategy="swing",
     batch = _pending_batch(state)
     if not batch:
         return None
-    target_day = first_session(_date(batch["source_date"]))
+    account_root = _application_root(root)
+    target_day = first_session(_date(batch["source_date"]),
+                               now=now, root=account_root)
+    bounds = nse_session(target_day, now=now, root=account_root)
+    closing = bounds[1] if bounds else datetime.strptime(END_OF_SESSION, "%H:%M").time()
     if now.date() > target_day or (now.date() == target_day and
-                                   now.time().isoformat(timespec="minutes") >= END_OF_SESSION):
+                                   now.time() >= closing):
         _finish(state, broker, batch, now, order_prefix=order_prefix, strategy=strategy)
         _save(root, state)
         return {"status": batch["status"], "batch_id": batch["id"],
@@ -142,7 +151,10 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
         return []
     if expire_if_due(root, state, broker, now):
         return [{"batch_id": batch["id"], "status": "EXPIRED_OR_SETTLED"}]
-    eligible = first_session(_date(batch["source_date"]))
+    account_root = _application_root(root)
+    eligible = first_session(_date(batch["source_date"]),
+                             now=now, root=account_root)
+    bounds = nse_session(eligible, now=now, root=account_root)
     if now.date() < eligible:
         return [{"batch_id": batch["id"], "status": "WAIT_NEXT_SESSION"}]
     if now.date() != eligible:
@@ -214,8 +226,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                 "risk_cap_inr": float(risk),
                 "risk_fingerprint": identifier,
                 "execution_model": MODEL,
-                "expires_at": datetime.combine(eligible, datetime.min.time(), IST)
-                    .replace(hour=15, minute=30).isoformat()}, current)
+                "expires_at": datetime.combine(
+                    eligible, bounds[1] if bounds else
+                    datetime.strptime(END_OF_SESSION, "%H:%M").time(), IST).isoformat()}, current)
             _save(root, state)
         else:
             if not _entry_spread_ok(quote):

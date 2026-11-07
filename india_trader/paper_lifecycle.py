@@ -25,7 +25,7 @@ from .paper_execution import PaperExecution
 from .paper_accounting import AccountingError, reconcile, report as ledger_report
 from .core import IST, completed_bar_age_limit
 from .market_data_manager import FeedUnavailable, MarketDataManager
-from .market_scanner import trading_day
+from .market_scanner import trading_day, session as nse_session
 from .paper_broker import flatten_ticket
 from .paper_orders import _fingerprint
 from .risk_manager import limits, review as risk_review, RiskError
@@ -310,10 +310,15 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False,
 
 
 
-def _opening(five, now):
+def _opening(five, now, root="."):
+    bounds = nse_session(now.date(), now=now, root=root)
+    if not bounds:
+        raise LifecycleError("NSE continuous session is not verified")
+    opened = datetime.combine(now.date(), bounds[0], IST)
+    expected = [(opened + timedelta(minutes=i * 5)).time()
+                for i in range(3)]
     today = [b for b in five["bars"] if _stamp(b["timestamp"]).date() == now.date()]
-    if len(today) < 4 or [_stamp(b["timestamp"]).time() for b in today[:3]] != [
-            time(9, 15), time(9, 20), time(9, 25)]:
+    if len(today) < 4 or [_stamp(b["timestamp"]).time() for b in today[:3]] != expected:
         raise LifecycleError("opening range not complete")
     return max(b["high"] for b in today[:3]), min(b["low"] for b in today[:3])
 
@@ -393,8 +398,21 @@ class PaperLifecycle:
             equity += cost * position["quantity"]
         return equity
 
+    def _session_bounds(self, now):
+        return nse_session(now.date(), now=now,
+                           root=self.state_path.parents[2])
+
+    def _flat_by(self, now):
+        configured = time.fromisoformat(self.cfg["flat_by_ist"])
+        bounds = self._session_bounds(now)
+        if not bounds:
+            return configured
+        end = datetime.combine(now.date(), bounds[1], IST)
+        return min(configured, (end - timedelta(minutes=5)).time())
+
     def _broker(self, state) -> PaperExecution:
-        return self.broker_factory(state, self.cfg)
+        return self.broker_factory(
+            state, {**self.cfg, "session_root": str(self.state_path.parents[2])})
 
     def _gate(self, order, quote, now, state):
         broker = self._broker(state)
@@ -402,7 +420,8 @@ class PaperLifecycle:
                      "positions": state["positions"]}
         result = risk_review([order], self.cfg["_risk"], now,
                              portfolio=portfolio, prices=_prices(quote),
-                             state=_risk_state(state, now))
+                             state={**_risk_state(state, now),
+                                    "session_root": str(self.state_path.parents[2])})
         return result["verdicts"][0]
 
     def _direct_decision(self, clean, state, now):
@@ -420,7 +439,7 @@ class PaperLifecycle:
         plan = calculate_exit_plan(
             info, "or-mid", f'{self.cfg["reward_risk"]}R',
             self.cfg["tick_size_assumed_inr"],
-            time.fromisoformat(self.cfg["flat_by_ist"]),
+            self._flat_by(now),
             dec(self.cfg["_risk"]["min_reward_risk"]))
         key = json.dumps([plan["ticker"], plan["date"], plan["entry_time_ist"],
                           plan["entry_reference"], plan["stop"], plan["target"],
@@ -488,7 +507,9 @@ class PaperLifecycle:
                         qt.date() != observed_at.date() or
                         not 0 <= (observed_at - qt).total_seconds() <=
                             self.cfg["max_quote_age_seconds"] or
-                        not time(9, 15) <= observed_at.time() < time(15, 30) or
+                        not (self._session_bounds(observed_at) and
+                             self._session_bounds(observed_at)[0] <= observed_at.time() <
+                             self._session_bounds(observed_at)[1]) or
                         any(type(v) not in (int, float) or not math.isfinite(v)
                             for v in (bid, ask, last)) or
                         bid <= 0 or ask < bid or last <= 0 or
@@ -508,7 +529,7 @@ class PaperLifecycle:
                 reason = ("STOP_OR_TRAIL" if dec(bid) <= dec(position["trailing_stop_inr"])
                           else "TARGET" if dec(bid) >= dec(position["target_inr"])
                           else "TIME_FLAT" if observed_at.time() >=
-                               time.fromisoformat(self.cfg["flat_by_ist"]) else None)
+                               self._flat_by(now) else None)
                 if pending or reason:
                     if not pending:
                         for buy in broker.pending(ticker, "BUY"):
@@ -577,7 +598,7 @@ class PaperLifecycle:
             stop = dec(position["trailing_stop_inr"])
             reason = ("STOP_OR_TRAIL" if price <= stop else
                       "TARGET" if price >= dec(position["target_inr"]) else
-                      "TIME_FLAT" if observed_at.time() >= time.fromisoformat(self.cfg["flat_by_ist"])
+                      "TIME_FLAT" if observed_at.time() >= self._flat_by(now)
                       else None)
             if reason is None:
                 return
@@ -645,7 +666,7 @@ class PaperLifecycle:
                                       self.cfg["max_quote_age_seconds"], need_five=True,
                                       clock_fn=clock_fn)
             if snap["verified_at"] >= _stamp(decision["valid_until"]) or \
-                    snap["verified_at"].time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                    snap["verified_at"].time() >= self._flat_by(now):
                 raise LifecycleError("decision expired during entry evidence fetch")
             detail = {"provider_1m": snap["one"]["provider"],
                       "provider_5m": snap["five"]["provider"],
@@ -663,7 +684,8 @@ class PaperLifecycle:
             self._record_decision(signal, now, stage, "FRESH_DATA_PASSED",
                                   "BROKER_DATA_VERIFIED", **detail)
             stage = "CONFIRMATION"
-            opening_high, opening_low = _opening(snap["five"], now)
+            opening_high, opening_low = _opening(
+                snap["five"], now, root=self.state_path.parents[2])
             bar, quote = snap["bar"], snap["quote"]
             bar_end = _stamp(bar["timestamp"]) + timedelta(minutes=1)
             if bar_end <= _stamp(decision["decided_at"]) or \
@@ -691,7 +713,7 @@ class PaperLifecycle:
                                   signal_opening_high=signal["opening_range_high"],
                                   **detail)
             stage = "RISK"
-            if not trading_day(now.date())[0] or now.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+            if not self._session_bounds(now) or now.time() >= self._flat_by(now):
                 raise LifecycleError("entry session closed")
             active_symbols = {p["ticker"] for p in state["positions"]} | \
                              {o["ticker"] for o in broker.pending(side="BUY")}
@@ -732,7 +754,7 @@ class PaperLifecycle:
                  "data_origin": snap["five"]["provider"], "entry_bar": None,
                  "volume_quality": "OK"}, "or-mid", f'{self.cfg["reward_risk"]}R',
                 self.cfg["tick_size_assumed_inr"],
-                time.fromisoformat(self.cfg["flat_by_ist"]),
+                self._flat_by(now),
                 dec(self.cfg["_risk"]["min_reward_risk"]))
             if (recalculated["stop"], recalculated["target"]) != \
                     (exit_plan["stop"], exit_plan["target"]):
@@ -806,7 +828,7 @@ class PaperLifecycle:
             stage = "ORDER"
             final_entry_at = clock_fn().astimezone(IST) if clock_fn is not None else snap["verified_at"]
             if final_entry_at >= _stamp(decision["valid_until"]) or \
-                    final_entry_at.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                    final_entry_at.time() >= self._flat_by(now):
                 raise LifecycleError("decision expired before order submission")
             order = broker.submit({"id": f"BUY|{decision['signal_id']}",
                                    "ticker": ticker, "instrument_id": decision["instrument_id"],
@@ -893,7 +915,8 @@ class PaperLifecycle:
                   "ai_debate_enabled": self.cfg["ai_debate_enabled"],
                   "orders_possible": False}
         # Exit protection is independent of the committee and runs first.
-        if trading_day(now.date())[0] and time(9, 15) <= now.time() < time(15, 30):
+        bounds = self._session_bounds(now)
+        if bounds and bounds[0] <= now.time() < bounds[1]:
             for position in list(state["positions"]):
                 self._exit_one(state, position, now, report, clock_fn=clock_fn)
         elif state["positions"]:
@@ -935,7 +958,7 @@ class PaperLifecycle:
                 _save(self.state_path, state)
                 continue
             if now >= _stamp(order["expires_at"]) or \
-                    now.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                    now.time() >= self._flat_by(now):
                 broker.cancel(order, now, "DECISION_EXPIRED_OR_ENTRY_CUTOFF")
                 self._record_order_decision(order, now, "ORDER_CANCELLED", "DECISION_EXPIRED_OR_ENTRY_CUTOFF")
                 _save(self.state_path, state)
@@ -945,7 +968,7 @@ class PaperLifecycle:
                                           self.cfg["max_quote_age_seconds"],
                                           clock_fn=clock_fn)
                 if snap["verified_at"] >= _stamp(order["expires_at"]) or \
-                        snap["verified_at"].time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                        snap["verified_at"].time() >= self._flat_by(now):
                     broker.cancel(order, snap["verified_at"], "EXPIRED_DURING_FETCH")
                     _save(self.state_path, state)
                     continue
@@ -969,7 +992,8 @@ class PaperLifecycle:
                 report["entry_wait"].append({"ticker": order["ticker"],
                                              "reason": type(exc).__name__})
         if not no_provider and not read_control(control_path(self.state_path))["halted"] and \
-                trading_day(now.date())[0] and time(9, 30) <= now.time() < time.fromisoformat(self.cfg["flat_by_ist"]):
+                bounds is not None and
+                max(bounds[0], time(9, 30)) <= now.time() < self._flat_by(now):
             try:
                 engine = _read(engine_path, "market engine state")
                 if engine.get("day") != now.date().isoformat() or \

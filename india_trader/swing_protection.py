@@ -17,7 +17,7 @@ import time as clock_time
 from .auto_paper_broker import LocalPaperBroker, dec, money
 from .core import IST
 from .market_data_manager import MarketDataManager, FeedUnavailable
-from .market_scanner import trading_day
+from .market_scanner import trading_day, session as nse_session
 from .overnight_paper import (_path, _load, _broker_settings, _clock,
                                _stamp, _num, OvernightError)
 from .paper_lifecycle import _save, _state_lock
@@ -167,11 +167,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
               "entry_events": []}
     if type(trailing_pct) not in (int, float) or not 0 <= trailing_pct <= 20:
         raise OvernightError("INVALID_TRAILING_STOP_SETTING")
-    session = trading_day(observed.date())[0]
-    if not session or not OPEN <= observed.time() < CLOSE:
+    window = nse_session(observed.date(), now=observed, root=root)
+    session = window is not None
+    if not session or not window[0] <= observed.time() < window[1]:
         # Finish the opted-in next-session entry batch without fetching
         # data after cash close; never manufacture an end-of-day fill.
-        if session and observed.time() >= CLOSE:
+        if session and observed.time() >= window[1]:
             path = _path(root, strategy)
             if path.is_file():
                 if strategy == "swing":
@@ -207,7 +208,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         state = _load(path, strategy)
         broker = LocalPaperBroker(state, {
             **_broker_settings(state), "intraday_book_required": True,
-            "max_quote_age_seconds": MAX_QUOTE_AGE})
+            "max_quote_age_seconds": MAX_QUOTE_AGE,
+            "session_root": str(root)})
         result["positions_seen"] = len(state["positions"])
         from .stream_cache import read_snapshot
         stream_health = read_snapshot(root / "trader/state/market-stream-quotes.json")
@@ -216,7 +218,9 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         for position in list(state["positions"]):
             ticker = position["ticker"]
             checked = _clock(real_clock())
-            if checked.date() != observed.date() or not OPEN <= checked.time() < CLOSE:
+            checked_window = nse_session(checked.date(), now=checked, root=root)
+            if (checked.date() != observed.date() or not checked_window or
+                    not checked_window[0] <= checked.time() < checked_window[1]):
                 result["alerts"].append({"ticker": ticker,
                                           "status": "MARKET_CLOSED"})
                 continue

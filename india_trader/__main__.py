@@ -61,6 +61,9 @@ def main(argv=None):
     if argv and argv[0] == "step11-preflight":
         from . import step11_audit
         return step11_audit.main(argv[1:])
+    if argv and argv[0] == "session-runtime":
+        from . import market_session_runtime
+        return market_session_runtime.main(argv[1:])
     if argv and argv[0] == "overnight-backtest-archive":
         from . import backtest_archive
         return backtest_archive.main(argv[1:])

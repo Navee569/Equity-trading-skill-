@@ -249,8 +249,10 @@ class ContinuousMarketEngine:
                 continue
             counts["fetched"] += 1
             try:
-                bars = scanner.session_bars(series, now.date(), cutoff)
-                if not scanner.usable(bars, now.date(), cutoff, 3):
+                bars = scanner.session_bars(series, now.date(), cutoff,
+                                            root=self.state_path.parents[2], now=now)
+                if not scanner.usable(bars, now.date(), cutoff, 3,
+                                      root=self.state_path.parents[2], now=now):
                     continue
                 volume = sum(b["v"] or 0 for b in bars)
                 if any(b["v"] is None or b["v"] <= 0 for b in bars):
@@ -329,7 +331,8 @@ class ContinuousMarketEngine:
             raw5, _ = _bars_chart(ticker, five["bars"], 5, five["source"])
             chart5 = parse_entry_chart(raw5, ticker, "5m", five["source"])
             chart5["entry_ready"] = True
-            result5 = evaluate_entry(chart5, now, interval="5m", live=True)
+            result5 = evaluate_entry(chart5, now, interval="5m", live=True,
+                                     root=self.state_path.parents[2])
             raw1, _ = _bars_chart(ticker, one["bars"], 1, one["source"])
             chart1 = parse_entry_chart(raw1, ticker, "1m", one["source"])
             chart1["entry_ready"] = True
@@ -432,23 +435,36 @@ class ContinuousMarketEngine:
         if self.state["day"] != now.date().isoformat():
             self.state = _empty(now.date().isoformat())
         expired = self._expire(now)
-        eligible, reason = scanner.trading_day(now.date())
-        active = eligible and SESSION_OPEN <= now.time() < SESSION_END
-        if eligible and time(8, 30) <= now.time() < SESSION_OPEN and \
+        runtime_root = self.state_path.parent.parent.parent
+        window = scanner.session(now.date(), now=now, root=runtime_root)
+        eligible = window is not None
+        reason = None if eligible else scanner.trading_day(
+            now.date(), now=now, root=runtime_root)[1]
+        opening, closing = window if window else (SESSION_OPEN, SESSION_END)
+        special = eligible and opening != SESSION_OPEN
+        # Shift the initial ORB scan to the actual continuous-session open.
+        # Keep the final entry cutoff conservative, never using CAS auctions.
+        start = datetime.combine(now.date(), opening, IST)
+        first_broad = (start + timedelta(minutes=20)).time()
+        last_signal = min(
+            (datetime.combine(now.date(), closing, IST) -
+             timedelta(minutes=5)).time(), LAST_NEW_SIGNAL)
+        active = eligible and opening <= now.time() < closing
+        if eligible and time(8, 30) <= now.time() < opening and \
                 self.state.get("premarket", {}).get("status") == "NOT_RUN":
             self._premarket(now)
         broad = None
         detail = None
-        if active and FIRST_BROAD <= now.time() < LAST_NEW_SIGNAL:
+        if active and first_broad <= now.time() < last_signal:
             broad_slot = int((datetime.combine(now.date(), now.time()) -
-                              datetime.combine(now.date(), SESSION_OPEN)).total_seconds() // 300)
+                              start).total_seconds() // 300)
             if self.state["last_broad_slot"] != broad_slot:
                 broad = self._broad(now)
                 self.state["last_broad_slot"] = broad_slot
                 self.state["last_broad"] = {"at": now.isoformat(), "counts": broad}
-        if active and now.time() < LAST_NEW_SIGNAL:
+        if active and now.time() < last_signal:
             detail_slot = int((datetime.combine(now.date(), now.time()) -
-                               datetime.combine(now.date(), SESSION_OPEN)).total_seconds() // 60)
+                               start).total_seconds() // 60)
             if self.state["last_detail_slot"] != detail_slot:
                 detail = self._detail(now)
                 self.state["last_detail_slot"] = detail_slot
@@ -456,7 +472,7 @@ class ContinuousMarketEngine:
                                                "attempted": detail["attempted"],
                                                "verified_live": detail["verified_live"]}
         status = ("MARKET_CLOSED" if not eligible else "WAIT_SESSION" if not active else
-                  "MONITORING" if now.time() < LAST_NEW_SIGNAL else "NEW_SIGNALS_CLOSED")
+                  "MONITORING" if now.time() < last_signal else "NEW_SIGNALS_CLOSED")
         last_broad = self.state.get("last_broad") or {}
         last_broad_counts = last_broad.get("counts") or {}
         live_now = 0

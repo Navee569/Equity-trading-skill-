@@ -134,7 +134,12 @@ def review(orders, cfg, now, portfolio=None, prices=None, state=None):
     previously = {ticker(x) for x in state.get("traded_symbols_today", [])}
     seen = set()
     rows = []
-    session, session_reason = trading_day(now.date())
+    session_root = state.get("session_root", ".")
+    session, session_reason = trading_day(
+        now.date(), now=now, root=session_root)
+    from .market_scanner import session as nse_session
+    bounds = (nse_session(now.date(), now=now, root=session_root)
+              if session else None)
     for index, order in enumerate(orders, 1):
         reasons, warnings = [], []
         if not isinstance(order, dict):
@@ -198,7 +203,9 @@ def review(orders, cfg, now, portfolio=None, prices=None, state=None):
             reasons.append("BLOCKED_TICKER")
         if sym in previously:
             reasons.append("DUPLICATE_TICKER_TODAY")
-        if not session or not cfg["no_entries_before"] <= now.time() <= cfg["no_entries_after"]:
+        if (not session or not bounds or
+                not bounds[0] <= now.time() < bounds[1] or
+                not cfg["no_entries_before"] <= now.time() <= cfg["no_entries_after"]):
             reasons.append("MARKET_OR_ENTRY_WINDOW_CLOSED")
         if not session:
             warnings.append(session_reason)

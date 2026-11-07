@@ -42,7 +42,9 @@ def assess(root, strategy, doc, clock):
     if account.is_symlink():
         raise ReadinessEvidenceError("OVERNIGHT_LEDGER_SYMLINK")
     account_present = account.is_file()
-    active = trading_day(clock.date())[0] and OPEN <= clock.time() < CLOSE
+    from .market_scanner import session as nse_session
+    bounds = nse_session(clock.date(), now=clock, root=root)
+    active = bool(bounds and bounds[0] <= clock.time() < bounds[1])
     # F-04: an off-session heartbeat is not proof that an EOD stop breach
     # was resolved. Inspect the isolated durable paper ledger read-only;
     # require explicit, consistent evidence rather than stale status text.

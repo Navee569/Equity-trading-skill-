@@ -69,7 +69,7 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
     if (type(trailing_pct) not in (int, float) or
             not 0 <= trailing_pct <= 20):
         raise OvernightError("INVALID_TRAILING_STOP_SETTING")
-    if not trading_day(clock.date())[0] or clock.time() < time(18, 0):
+    if not trading_day(clock.date(), now=clock, root=root)[0] or clock.time() < time(18, 0):
         return {"status": "NOT_FINAL_EOD", "strategy": strategy,
                 "paper_only": True, "orders_possible": False}
     cutoff = swing_scan._cutoff(clock)

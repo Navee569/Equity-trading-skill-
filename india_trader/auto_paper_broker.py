@@ -193,11 +193,13 @@ class LocalPaperBroker:
             if quote_time.tzinfo is None or now.tzinfo is None:
                 raise ValueError("paper fill quote requires timezone-aware timestamps")
             from .core import IST
-            from .market_scanner import trading_day
+            from .market_scanner import session as nse_session
             local_now = now.astimezone(IST)
-            if (not trading_day(local_now.date())[0] or
-                    not time(9, 15) <= local_now.time() < time(15, 30)):
-                raise ValueError("paper fill outside supported NSE cash session")
+            bounds = nse_session(
+                local_now.date(), now=local_now,
+                root=self.settings.get("session_root", "."))
+            if not bounds or not bounds[0] <= local_now.time() < bounds[1]:
+                raise ValueError("paper fill outside verified NSE continuous cash session")
             age = (now - quote_time).total_seconds()
             if (quote_time.astimezone(IST).date() != local_now.date() or
                     not 0 <= age <= self.settings.get("max_quote_age_seconds", 30)):

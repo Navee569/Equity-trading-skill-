@@ -108,7 +108,25 @@ def parse_hhmm(text, flag="--at"):
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
-def trading_day(d):
+def trading_day(d, *, now=None, root="."):
+    """NSE cash day: historical conservative calendar; current live proof.
+
+    A weekend or special session is admitted ONLY after the standalone
+    session watcher has observed matching authenticated date timings and
+    NSE NORMAL_OPEN status. During today's continuous window a stale, absent
+    or failed live proof blocks even a normally scheduled day.
+    """
+    from .market_session_runtime import (_clock as session_clock, current_window,
+                                         observed_session_day)
+    clock = session_clock(now)
+    if d == clock.date():
+        proof = current_window(d, root=root, now=clock)
+        if proof is not None:
+            return True, ""
+        if observed_session_day(d, root=root, now=clock):
+            return True, "verified NSE cash day completed"
+        if time(9, 15) <= clock.time() < time(15, 30):
+            return False, "live NSE cash-session status not verified"
     if d.year in CALENDAR_YEARS:
         if d.weekday() >= 5:
             return False, "weekend"
@@ -125,9 +143,31 @@ def trading_day(d):
     return False, "NSE holiday calendar not verified for %s" % d.year
 
 
-def session(d):
-    ok, _ = trading_day(d)
-    return (OPEN, CLOSE) if ok else None
+def session(d, *, now=None, root="."):
+    """Actual continuous-session hours, including witnessed special days."""
+    from .market_session_runtime import (_clock as session_clock,
+                                         current_window, _read, STATE)
+    clock = session_clock(now)
+    ok, _ = trading_day(d, now=clock, root=root)
+    if not ok:
+        return None
+    if d == clock.date():
+        proof = current_window(d, root=root, now=clock)
+        if proof is None:
+            saved = _read(__import__("pathlib").Path(root) / STATE)
+            proof = (saved or {}).get("observed_session")
+            if not isinstance(proof, dict) or proof.get("date") != d.isoformat() or (
+                    proof.get("kind") not in ("NORMAL", "SPECIAL")):
+                proof = None
+        if proof is not None:
+            try:
+                opened = datetime.datetime.fromisoformat(proof["start_at"]).astimezone(IST)
+                ended = datetime.datetime.fromisoformat(proof["end_at"]).astimezone(IST)
+                if opened.date() == ended.date() == d and opened < ended:
+                    return opened.time().replace(tzinfo=None), ended.time().replace(tzinfo=None)
+            except (KeyError, ValueError, TypeError):
+                return None
+    return (OPEN, CLOSE)
 
 
 def clock_label(t):
@@ -500,15 +540,17 @@ def scan_daily(data, symbols, now_utc, min_price, min_volume):
 
 # ---------------------------------------------------------------- opening-range breakout
 
-def slot(day, k):
-    return datetime.datetime.combine(day, OPEN) + datetime.timedelta(minutes=BAR_MIN * k)
+def slot(day, k, *, root=".", now=None):
+    bounds = session(day, root=root, now=now)
+    opened = bounds[0] if bounds else OPEN
+    return datetime.datetime.combine(day, opened) + datetime.timedelta(minutes=BAR_MIN * k)
 
 
-def session_bars(series, day, cutoff):
+def session_bars(series, day, cutoff, *, root=".", now=None):
     """5-minute bars of `day` that are complete at `cutoff` (naive India time),
     on the grid, with a close. Sorted, one per slot."""
-    s = session(day)
-    close_t = s[1] if s else CLOSE
+    s = session(day, root=root, now=now)
+    open_t, close_t = s if s else (OPEN, CLOSE)
     out = {}
     hs, ls = series.get("h"), series.get("l")
     for i, ts in enumerate(series["t"]):
@@ -532,7 +574,7 @@ def session_bars(series, day, cutoff):
             continue
         if et.date() != day or et.second or et.minute % BAR_MIN:
             continue  # another day, or the live tick off the grid
-        if et.time() < OPEN or et.time() >= close_t:
+        if et.time() < open_t or et.time() >= close_t:
             continue  # pre-market, after hours, the 4:00 PM closing print
         if et + datetime.timedelta(minutes=BAR_MIN) > cutoff:
             continue  # still in progress at the cutoff
@@ -541,16 +583,16 @@ def session_bars(series, day, cutoff):
     return [out[k] for k in sorted(out)]
 
 
-def usable(bars, day, cutoff, n_range):
+def usable(bars, day, cutoff, n_range, *, root=".", now=None):
     """Every slot from 9:15 to the cutoff is there, and at least the range."""
-    want = int((cutoff - slot(day, 0)).total_seconds() // (BAR_MIN * 60))
-    s = session(day)
+    want = int((cutoff - slot(day, 0, root=root, now=now)).total_seconds() // (BAR_MIN * 60))
+    s = session(day, root=root, now=now)
     if s:
-        want = min(want, int((datetime.datetime.combine(day, s[1]) - slot(day, 0)).total_seconds()
+        want = min(want, int((datetime.datetime.combine(day, s[1]) - slot(day, 0, root=root, now=now)).total_seconds()
                              // (BAR_MIN * 60)))
     if want < n_range or len(bars) != want:
         return False
-    return all(b["start"] == slot(day, k) for k, b in enumerate(bars))
+    return all(b["start"] == slot(day, k, root=root, now=now) for k, b in enumerate(bars))
 
 
 def orb_candidate(bars, n_range):

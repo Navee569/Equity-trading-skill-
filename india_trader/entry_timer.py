@@ -17,7 +17,7 @@ import urllib.request
 
 from .core import IST, completed_bar_age_limit, symbol
 from . import calendar_source
-from .market_scanner import trading_day
+from .market_scanner import trading_day, session as nse_session
 
 OPEN, END = time(9, 15), time(15, 15)  # conservative CAS-safe continuous-bar end
 DEFAULT_BEFORE, DEFAULT_AFTER = time(9, 30), time(15, 10)
@@ -193,7 +193,7 @@ def get_chart(sym, interval, day, offline=None, require_entry_ready=False):
 
 
 def evaluate(chart, now, setup="orb", level=None, interval="5m", or_minutes=15,
-             min_volume_x=0, settings=None, live=False):
+             min_volume_x=0, settings=None, live=False, root="."):
     """First eligible completed close only; returns an exit-compatible paper entry."""
     settings = settings or config("/nonexistent")
     if interval not in ("5m", "1m"):
@@ -225,7 +225,7 @@ def evaluate(chart, now, setup="orb", level=None, interval="5m", or_minutes=15,
             "last_close": None, "last_bar_start": None,
             "data_time": chart["data_time"].isoformat() if chart["data_time"] else None,
             "min_volume_x": min_volume_x}
-    valid, why = trading_day(day)
+    valid, why = trading_day(day, now=now, root=root)
     if chart["ticker"].endswith(".BO"):
         bse_session = calendar_source.status(day, "BSE")
         if bse_session["state"] == "NORMAL":
@@ -236,13 +236,18 @@ def evaluate(chart, now, setup="orb", level=None, interval="5m", or_minutes=15,
             base["calendar_note"] = "BSE current-year public calendar; special-session entry timing unsupported"
     if not valid:
         return dict(base, status="MARKET_CLOSED", reason=why)
-    open_at = datetime.combine(day, OPEN, tzinfo=IST)
-    end_at = datetime.combine(day, END, tzinfo=IST)
+    bounds = nse_session(day, now=now, root=root) if chart["ticker"].endswith(".NS") else (
+        OPEN, END)
+    if not bounds:
+        return dict(base, status="MARKET_CLOSED",
+                    reason="NSE continuous trading not independently verified")
+    open_at = datetime.combine(day, bounds[0], tzinfo=IST)
+    end_at = datetime.combine(day, bounds[1], tzinfo=IST)
     range_end = open_at + timedelta(minutes=or_minutes)
     before = datetime.combine(day, settings["no_entries_before"], tzinfo=IST)
     cutoff = datetime.combine(day, settings["no_entries_after"], tzinfo=IST)
     if now < open_at:
-        return dict(base, status="NOT_OPEN", reason="NSE continuous session opens at 09:15 IST")
+        return dict(base, status="NOT_OPEN", reason="NSE verified continuous session has not opened")
     if live and now >= cutoff:
         return dict(base, status="EXPIRED", reason="live entry window has closed")
     if live and chart.get("entry_ready") is False:

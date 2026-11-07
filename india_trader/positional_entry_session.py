@@ -15,7 +15,8 @@ from .entry_control import control_path, read_control
 from .overnight_paper import _policy, _date, _stamp, _pct_floor, OvernightError
 from .paper_costs import fill_charges
 from .paper_lifecycle import _save
-from .swing_entry_session import (_pending_batch, first_session,
+from .market_scanner import session as nse_session
+from .swing_entry_session import (_pending_batch, first_session, _application_root,
                                    expire_if_due as _shared_expire,
                                    _entry_spread_ok)
 
@@ -130,7 +131,10 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
     closed = expire_if_due(root, state, broker, now)
     if closed:
         return [closed]
-    eligible = first_session(_date(batch["source_date"]))
+    account_root = _application_root(root)
+    eligible = first_session(_date(batch["source_date"]),
+                             now=now, root=account_root)
+    bounds = nse_session(eligible, now=now, root=account_root)
     if now.date() < eligible:
         return [{"status": "WAIT_NEXT_ELIGIBLE_SESSION", "batch_id": batch["id"]}]
     if now.date() != eligible:
@@ -168,8 +172,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             outcomes.append({"ticker": ticker, "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
             continue
         current = real_clock().astimezone(IST)
-        if (current.date() != eligible or
-                not time(9, 15) <= current.time() < time(15, 30)):
+        if (current.date() != eligible or not bounds or
+                not bounds[0] <= current.time() < bounds[1]):
             outcomes.append({"ticker": ticker, "status": "ENTRY_SESSION_CLOSED"})
             continue
         halted = read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]
@@ -248,7 +252,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                     "risk_fingerprint": batch["id"],
                     "reason": "POSITIONAL_WEEKLY_" + plan["source_action"],
                     "execution_model": MODEL,
-                    "expires_at": datetime.combine(eligible, time(15, 30), IST).isoformat(),
+                    "expires_at": datetime.combine(
+                        eligible, bounds[1] if bounds else time(15, 30),
+                        IST).isoformat(),
                     "target_is_research_only": True}, current)
                 _save(root, state)
         elif order is None:

@@ -88,7 +88,7 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
     with _state_lock(path):
         state=_restore(path)
         details=[]
-        is_session,_=trading_day(clock.date())
+        is_session,_=trading_day(clock.date(), now=clock, root=root)
         completed=is_session and clock.time()>=time(18,0)
         for strategy in STRATEGIES:
             enabled=cfg["automation_enabled"] and cfg[strategy]["enabled"]

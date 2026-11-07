@@ -713,7 +713,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
     from .market_scanner import trading_day
     path=_path(root,strategy)
     clock=_clock(now)
-    completed=(trading_day(clock.date())[0] if replay_sessions is None else
+    completed=(trading_day(clock.date(), now=clock, root=root)[0] if replay_sessions is None else
                clock.date() in replay_sessions)
     if not completed or clock.time()<time(18,0):
         return {"status":"NOT_FINAL_EOD","strategy":strategy,
