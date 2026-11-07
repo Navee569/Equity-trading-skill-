@@ -219,7 +219,8 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
         if any(d["status"] in ("SETTLEMENT_BLOCKED","MONITOR_DATA_BLOCKED","EOD_ERROR",
                                "SCREEN_STALE_EOD","SCREEN_NOT_ELIGIBLE",
                                "ACCOUNT_NOT_INITIALIZED","MONITOR_DISABLED_OPEN_POSITION",
-                               "ENTRY_BLOCKED_MONITOR_DISABLED") for d in details):
+                               "ENTRY_BLOCKED_MONITOR_DISABLED",
+                               "PROTECTIVE_EXIT_PENDING") for d in details):
             status="OVERNIGHT_ATTENTION_REQUIRED"
         response={"at":clock.isoformat(),"status":status,
                   "day":clock.date().isoformat(),"completed_session":completed,

@@ -207,6 +207,20 @@ class PositionalProtectionTests(TestCase):
             now=SECOND_TIME)["status"], "INTRADAY_PROTECTION_PENDING")
         self.assertTrue(self.state()["positions"])
 
+    def test_pending_stop_escalates_eod_automation_attention(self):
+        from india_trader import overnight_automation
+        stop = self.stop()
+        pending = self.cycle(TapeFeed(NOW, stop - 2, qty=None))
+        self.assertEqual(pending["fills"], [])
+        self.assertTrue(self.state()["positions"])
+        report = overnight_automation.once(
+            self.root, now=SECOND_TIME,
+            manager=NextDayFeed({NAME: self.reference}, day=SECOND_DAY))
+        self.assertEqual(report["status"], "OVERNIGHT_ATTENTION_REQUIRED", report)
+        self.assertIn({"strategy": "positional",
+                       "status": "PROTECTIVE_EXIT_PENDING"}, report["strategies"])
+        self.assertTrue(self.state()["positions"])
+
     def test_weekly_sell_after_protective_full_sale_is_not_duplicated(self):
         staged = ov.stage(self.root, "positional", self._sell_report(),
                           now=SETTLE_TIME)
