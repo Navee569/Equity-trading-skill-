@@ -169,7 +169,8 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
-        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "overnight", "universe",
+        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper",
+                                         "swing_monitor", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],
                          ["127.0.0.1:${DAY_TRADER_PORT:-8787}:8080"])
@@ -184,6 +185,13 @@ class ComposeConfigurationTests(unittest.TestCase):
                          ["trader_data:/app/trader", "codex_home:/data/codex"])
         self.assertEqual(services["universe"]["command"],
                          ["python", "-m", "india_trader", "overnight-universe", "run"])
+        self.assertEqual(services["swing_monitor"]["command"],
+                         ["python", "-m", "india_trader", "swing-protection",
+                          "run", "--interval", "15"])
+        self.assertNotIn("ports", services["swing_monitor"])
+        self.assertTrue(services["swing_monitor"]["read_only"])
+        self.assertIn("ALL", services["swing_monitor"]["cap_drop"])
+        self.assertFalse(services["swing_monitor"].get("depends_on"))
         self.assertTrue(all(services[name]["restart"] == "unless-stopped"
                             for name in services if name != "maintenance"))
         self.assertTrue(all("--event-driven" in services[name]["command"]
