@@ -28,7 +28,8 @@ def _stamp(value):
     return datetime.fromtimestamp(number / (1000 if number > 1e11 else 1), IST)
 
 
-def _quote(ticker, provider, price, when, now, bid=None, ask=None):
+def _quote(ticker, provider, price, when, now, bid=None, ask=None,
+           bid_quantity=None, ask_quantity=None):
     px = float(price)
     if not math.isfinite(px) or px <= 0:
         raise DataError("stream quote price is invalid")
@@ -43,7 +44,17 @@ def _quote(ticker, provider, price, when, now, bid=None, ask=None):
             raise DataError("stream bid/ask depth is invalid") from exc
         if not all(math.isfinite(x) and x > 0 for x in (bid, ask)) or ask < bid:
             raise DataError("stream bid/ask depth is invalid")
+    for size in (bid_quantity, ask_quantity):
+        if size is not None and (isinstance(size, bool) or
+                                 not (type(size) is int and size >= 0 or
+                                      isinstance(size, str) and size.isdigit())):
+            raise DataError("invalid stream depth quantity")
+    bid_quantity = int(bid_quantity) if bid_quantity is not None else None
+    ask_quantity = int(ask_quantity) if ask_quantity is not None else None
+    if (bid_quantity is not None or ask_quantity is not None) and (bid is None or ask is None):
+        raise DataError("stream depth quantity has no book price")
     return {"ticker": ticker, "provider": provider, "price": px,
+            "bid_quantity": bid_quantity, "ask_quantity": ask_quantity,
             "bid": bid, "ask": ask,
             "time": at.isoformat(), "age_seconds": round(age, 1),
             "orders_possible": False}
@@ -77,8 +88,10 @@ def parse_upstox_message(message, key_to_ticker, now=None, ignore_invalid_quotes
             top = quotes[0] if isinstance(quotes, list) and quotes else {}
             bid = top.get("bidP", top.get("bid_p")) if isinstance(top, dict) else None
             ask = top.get("askP", top.get("ask_p")) if isinstance(top, dict) else None
+            bid_q = top.get("bidQ", top.get("bid_q")) if isinstance(top, dict) else None
+            ask_q = top.get("askQ", top.get("ask_q")) if isinstance(top, dict) else None
             result.append(_quote(key_to_ticker[key], "UPSTOX", ltpc["ltp"], ltpc["ltt"],
-                                 now, bid, ask))
+                                 now, bid, ask, bid_q, ask_q))
         except (DataError, KeyError, TypeError, ValueError, OverflowError):
             if not ignore_invalid_quotes:
                 raise

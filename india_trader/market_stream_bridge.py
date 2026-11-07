@@ -51,22 +51,40 @@ class MarketStreamBridge:
              ("UPSTOX_ANALYTICS_TOKEN", "FYERS_APP_ID", "FYERS_ACCESS_TOKEN")},
             sort_keys=True).encode("utf-8")).digest()
         now = self.now().astimezone(IST)
+        eligible = trading_day(now.date())[0]
+        active = eligible and time(9, 15) <= now.time() < time(15, 30)
+        protected = []
         try:
-            eligible = trading_day(now.date())[0]
-            active = eligible and time(9, 15) <= now.time() < time(15, 15)
-            state = _read_state(self.state_path)
-            symbols = []
-            for ticker in sorted(state["candidates"]):
-                try:
-                    if ticker.endswith(".NS") and _valid_ticker(ticker) == "NSE":
-                        symbols.append(ticker)
-                except (AttributeError, ValueError, TypeError):
-                    continue
-            symbols = tuple(symbols[:100])
-            if state.get("day") != now.date().isoformat():
-                symbols = ()
-        except (EngineError, OSError, ValueError, TypeError, KeyError):
-            active, symbols = False, ()
+            state_file = self.state_path.with_name("paper-lifecycle.json")
+            if state_file.is_file():
+                paper = json.loads(state_file.read_text(encoding="utf-8"))
+                if paper.get("mode") == "PAPER_ONLY" and paper.get("orders_possible") is False:
+                    protected.extend(p["ticker"] for p in paper.get("positions", [])
+                                     if isinstance(p, dict) and isinstance(p.get("ticker"), str))
+                    protected.extend(o["ticker"] for o in paper.get("orders", [])
+                                     if isinstance(o, dict) and o.get("side") == "SELL"
+                                     and o.get("status") in ("PENDING", "PARTIAL")
+                                     and isinstance(o.get("ticker"), str))
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+            protected = []
+        candidates = []
+        if now.time() < time(15, 15):
+            try:
+                state = _read_state(self.state_path)
+                if state.get("day") == now.date().isoformat():
+                    candidates = sorted(state["candidates"])
+            except (EngineError, OSError, ValueError, TypeError, KeyError):
+                pass
+        symbols = []
+        for ticker in protected + candidates:
+            try:
+                if ticker.endswith(".NS") and _valid_ticker(ticker) == "NSE" and ticker not in symbols:
+                    symbols.append(ticker)
+                    if len(symbols) == 100:
+                        break
+            except (AttributeError, ValueError, TypeError):
+                continue
+        symbols = tuple(symbols) if active else ()
         configured = bool(self.credentials.get("UPSTOX_ANALYTICS_TOKEN") or
                           self.credentials.get("FYERS_APP_ID") and
                           self.credentials.get("FYERS_ACCESS_TOKEN"))

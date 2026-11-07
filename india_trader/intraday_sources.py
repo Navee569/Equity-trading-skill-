@@ -250,10 +250,21 @@ def upstox_quote(ticker, token=None):
         sells = depth.get("sell") or [] if isinstance(depth, dict) else []
         bid = float(buys[0]["price"]) if buys else None
         ask = float(sells[0]["price"]) if sells else None
+        bid_quantity = buys[0].get("quantity") if buys else None
+        ask_quantity = sells[0].get("quantity") if sells else None
+        for value in (bid_quantity, ask_quantity):
+            if value is not None and (
+                    isinstance(value, bool) or
+                    not (type(value) is int and value >= 0 or
+                         isinstance(value, str) and value.isdigit())):
+                raise ValueError("unusable Upstox top-of-book quantity")
+        bid_quantity = int(bid_quantity) if bid_quantity is not None else None
+        ask_quantity = int(ask_quantity) if ask_quantity is not None else None
         # The exchange may publish zeroed book levels after the cash session.
         # Keep the dated trade quote, but never promote that book to usable depth.
         if bid is None or ask is None or bid <= 0 or ask <= 0:
             bid = ask = None
+            bid_quantity = ask_quantity = None
         milliseconds = int(item["last_trade_time"])
         stamp = datetime.fromtimestamp(milliseconds / 1000, IST)
         if not math.isfinite(price) or not math.isfinite(previous) or price <= 0 or previous <= 0:
@@ -265,7 +276,8 @@ def upstox_quote(ticker, token=None):
         raise DataError("unusable Upstox quote for requested equity") from exc
     return {"ticker": ticker, "price": price, "prev_close": previous,
             "time": stamp.isoformat(), "source": "Upstox Analytics Token read-only quote", "currency": "INR",
-            "bid": bid, "ask": ask}
+            "bid": bid, "ask": ask,
+            "bid_quantity": bid_quantity, "ask_quantity": ask_quantity}
 
 
 def fyers_quote(ticker, app_id=None, token=None):
@@ -310,6 +322,40 @@ def fyers_quote(ticker, app_id=None, token=None):
     return {"ticker": ticker, "price": price, "prev_close": previous,
             "time": stamp.isoformat(), "source": "FYERS read-only data quote", "currency": "INR",
             "bid": bid, "ask": ask}
+
+
+def _fyers_depth_for_quote(requested, app_id, token, quote_time, bid, ask):
+    """Read-only FYERS book-size evidence. Missing or inconsistent data blocks fills."""
+    if not app_id or not token or not re.fullmatch(r"NSE:[A-Z0-9_.&-]+-EQ", requested):
+        raise DataError("FYERS depth credentials or identity unavailable")
+    req = urllib.request.Request(
+        "https://api-t1.fyers.in/data/depth?" +
+        urllib.parse.urlencode({"symbol": requested, "ohlcv_flag": "0"}),
+        headers={"Accept": "application/json", "Authorization": app_id + ":" + token})
+    with urllib.request.urlopen(req, timeout=8) as response:
+        raw = response.read(MAX_RESPONSE + 1)
+    if len(raw) > MAX_RESPONSE:
+        raise DataError("FYERS depth response too large")
+    try:
+        doc = json.loads(raw)
+        if doc.get("s") != "ok" or not isinstance(doc.get("d"), dict):
+            raise ValueError("bad FYERS depth envelope")
+        values = doc["d"][requested]
+        buy, sell = values["bids"][0], values["ask"][0]
+        if (float(buy["price"]) != bid or float(sell["price"]) != ask):
+            raise ValueError("FYERS quote/depth prices do not match")
+        bq, aq = buy["volume"], sell["volume"]
+        if type(bq) is not int or type(aq) is not int or bq < 0 or aq < 0:
+            raise ValueError("FYERS depth quantity invalid")
+        stamp = float(values["ltt"])
+        if not math.isfinite(stamp) or stamp <= 0:
+            raise ValueError("FYERS depth clock invalid")
+        at = datetime.fromtimestamp(stamp / (1000 if stamp > 1e11 else 1), IST)
+        if abs((at - quote_time).total_seconds()) > 5:
+            raise ValueError("FYERS quote/depth timestamp mismatch")
+    except (KeyError, IndexError, ValueError, TypeError, OverflowError, OSError) as exc:
+        raise DataError("FYERS depth failed reconciliation") from exc
+    return bq, aq
 
 
 def upstox_market_status(exchange="NSE", token=None):

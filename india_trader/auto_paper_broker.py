@@ -6,6 +6,7 @@ This module has no network client or live broker adapter.
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from datetime import datetime, time
 
 
 CENT = Decimal("0.01")
@@ -61,6 +62,8 @@ class LocalPaperBroker:
         if order["side"] == "SELL" and (not self.position(order["ticker"]) or
                                         self.position(order["ticker"])["quantity"] < order["quantity"]):
             raise ValueError("paper exit exceeds holding")
+        if order["side"] == "SELL" and self.pending(order["ticker"], "SELL"):
+            raise ValueError("another protective paper SELL is already pending")
         order = {**order, "filled_quantity": 0, "status": "PENDING",
                  "submitted_at": now.isoformat(), "paper_only": True}
         self.state["orders"].append(order)
@@ -92,15 +95,56 @@ class LocalPaperBroker:
     def fill(self, order, now, quote, bar_volume, bar_start):
         if order["status"] not in ("PENDING", "PARTIAL"):
             raise ValueError("paper order is not pending")
+        if quote.get("ticker") != order["ticker"] or quote.get("provider") not in ("UPSTOX", "FYERS"):
+            raise ValueError("unverified paper fill quote identity or provider")
+        try:
+            quote_time = datetime.fromisoformat(quote["time"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError("invalid paper fill quote timestamp") from exc
+        if quote_time.tzinfo is None or now.tzinfo is None:
+            raise ValueError("paper fill quote requires timezone-aware timestamps")
+        from .core import IST
+        from .market_scanner import trading_day
+        local_now = now.astimezone(IST)
+        if (not trading_day(local_now.date())[0] or
+                not time(9, 15) <= local_now.time() < time(15, 30)):
+            raise ValueError("paper fill outside supported NSE cash session")
+        age = (now - quote_time).total_seconds()
+        if (quote_time.astimezone(IST).date() != local_now.date() or
+                not 0 <= age <= self.settings.get("max_quote_age_seconds", 30)):
+            raise ValueError("stale or future-dated quote cannot be filled")
+        if order["side"] == "BUY" and self.pending(order["ticker"], "SELL"):
+            self.cancel(order, now, "PROTECTIVE_SELL_HAS_PRIORITY")
+            return None
         remaining = order["quantity"] - order["filled_quantity"]
         max_slice = whole(dec(bar_volume) * dec(self.settings["max_volume_participation_pct"]) / 100)
         used = sum(row["quantity"] for row in self.state["events"]
                    if row["kind"] == "SIMULATED_FILL" and row["ticker"] == order["ticker"]
                    and row.get("bar_start") == bar_start)
         qty = min(remaining, max(0, max_slice - used))
-        if qty < 1:
+        book_quantity = quote.get("ask_quantity" if order["side"] == "BUY"
+                                  else "bid_quantity")
+        if book_quantity is None:
+            order["pending_reason"] = "TOP_OF_BOOK_QUANTITY_UNAVAILABLE"
             return None
-        reference = dec(quote["price"])
+        if type(book_quantity) is not int or book_quantity < 0:
+            raise ValueError("invalid top-of-book quantity")
+        orders_by_id = {item["id"]: item["side"] for item in self.state["orders"]}
+        already_used_depth = sum(event["quantity"] for event in self.state["events"]
+            if event.get("kind") == "SIMULATED_FILL" and
+               event.get("ticker") == order["ticker"] and
+               event.get("quote_at") == quote["time"] and
+               event.get("quote_provider") == quote["provider"] and
+               orders_by_id.get(event.get("order_id")) == order["side"] and
+               event.get("liquidity_model") == "TOP_OF_BOOK_CAPPED")
+        qty = min(qty, max(0, book_quantity - already_used_depth))
+        if qty < 1:
+            order["pending_reason"] = "SIMULATED_LIQUIDITY_UNAVAILABLE"
+            return None
+        bid, ask, last = dec(quote["bid"]), dec(quote["ask"]), dec(quote["price"])
+        if bid <= 0 or ask < bid or last <= 0 or abs(last / ((bid + ask) / 2) - 1) > dec("0.02"):
+            raise ValueError("invalid or inconsistent bid-ask book")
+        reference = ask if order["side"] == "BUY" else bid
         slip = dec(self.settings["slippage_bps_per_side"]) / 10000
         px = money(reference * (1 + slip if order["side"] == "BUY" else 1 - slip))
         if px <= 0:
@@ -198,6 +242,7 @@ class LocalPaperBroker:
                                          "closed_at": now.isoformat(), "paper_only": True})
             if position["quantity"] == 0:
                 self.state["positions"].remove(position)
+        order.pop("pending_reason", None)
         order["filled_quantity"] += qty
         order["status"] = "FILLED" if order["filled_quantity"] == order["quantity"] else "PARTIAL"
         self._event(now, order, "SIMULATED_FILL", quantity=qty, fill_price_inr=float(px),
@@ -207,6 +252,7 @@ class LocalPaperBroker:
                     bar_start=bar_start,
                     max_loss_inr=float(risk_increment) if order["side"] == "BUY" else 0.0,
                     quote_provider=quote["provider"], quote_at=quote["time"],
+                    liquidity_model="TOP_OF_BOOK_CAPPED",
                     remaining=order["quantity"] - order["filled_quantity"])
         return {"order_id": order["id"], "ticker": order["ticker"], "side": order["side"],
                 "quantity": qty, "price_inr": float(px), "fee_inr": float(fee),

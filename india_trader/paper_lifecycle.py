@@ -252,8 +252,9 @@ def _risk_state(state, now):
     return {"date": now.date().isoformat(), "orders": fills}
 
 
-def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
-    manager.now = now
+def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False,
+                       clock_fn=None):
+    manager.now = None if clock_fn is not None else now
     one = manager.fetch_candles(ticker, "1d", interval=1,
                                 require_entry_ready=True, allow_yahoo=False)
     five = (manager.fetch_candles(ticker, "1d", interval=5,
@@ -261,6 +262,7 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
             if need_five else None)
     quote = manager.fetch_quote(ticker, require_fresh=True,
                                 max_age_seconds=max_quote_age)
+    verified_at = (clock_fn() if clock_fn is not None else now).astimezone(IST)
     if not one.get("entry_ready") or five is not None and not five.get("entry_ready") or \
             not quote.get("entry_ready") or quote.get("ticker") != ticker or \
             quote.get("provider") not in ("UPSTOX", "FYERS") or \
@@ -272,17 +274,15 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
                             quote_provider=quote.get("provider"))
     last = one["bars"][-1]
     at = _stamp(last["timestamp"])
-    one_age = (now - at - timedelta(minutes=1)).total_seconds()
-    if at.date() != now.date() or not 0 <= one_age <= 120 or \
-            last["volume"] <= 0:
+    one_age = (verified_at - at - timedelta(minutes=1)).total_seconds()
+    if at.date() != verified_at.date() or not 0 <= one_age <= 120 or last["volume"] <= 0:
         raise SnapshotError("ONE_MINUTE_BAR_STALE_OR_EMPTY", provider_1m=one["provider"],
-                            one_bar_start=at.isoformat(),
-                            one_bar_age_seconds=round(one_age, 1))
+                            one_bar_start=at.isoformat(), one_bar_age_seconds=round(one_age, 1))
     if five is not None:
         latest_five = five["bars"][-1]
         five_at = _stamp(latest_five["timestamp"])
-        five_age = (now - five_at - timedelta(minutes=5)).total_seconds()
-        if five_at.date() != now.date() or \
+        five_age = (verified_at - five_at - timedelta(minutes=5)).total_seconds()
+        if five_at.date() != verified_at.date() or \
                 not 0 <= five_age <= completed_bar_age_limit(5) or \
                 latest_five["volume"] <= 0:
             raise SnapshotError("FIVE_MINUTE_BAR_STALE_OR_EMPTY",
@@ -290,8 +290,8 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
                                 five_bar_start=five_at.isoformat(),
                                 five_bar_age_seconds=round(five_age, 1))
     qt = _stamp(quote["time"])
-    quote_age = (now - qt).total_seconds()
-    if qt.date() != now.date() or not 0 <= quote_age <= max_quote_age:
+    quote_age = (verified_at - qt).total_seconds()
+    if qt.date() != verified_at.date() or not 0 <= quote_age <= max_quote_age:
         raise SnapshotError("QUOTE_STALE", quote_provider=quote["provider"],
                             quote_age_seconds=round(quote_age, 1))
     bid, ask = quote.get("bid"), quote.get("ask")
@@ -299,9 +299,15 @@ def _verified_snapshot(manager, ticker, now, max_quote_age=30, need_five=False):
             not math.isfinite(bid) or not math.isfinite(ask) or bid <= 0 or ask < bid:
         raise SnapshotError("BID_ASK_DEPTH_UNAVAILABLE", quote_provider=quote["provider"],
                             quote_age_seconds=round(quote_age, 1))
+    last_price = quote.get("price")
+    if type(last_price) not in (int, float) or not math.isfinite(last_price) or \
+            last_price <= 0 or abs(last_price / ((ask + bid) / 2) - 1) > 0.02:
+        raise SnapshotError("QUOTE_BOOK_PRICE_DISAGREEMENT")
     spread = 100 * (ask - bid) / ((ask + bid) / 2)
     return {"one": one, "five": five, "quote": quote, "bar": last,
-            "bar_start": at.isoformat(), "spread_pct": spread}
+            "bar_start": at.isoformat(), "spread_pct": spread,
+            "verified_at": verified_at}
+
 
 
 def _opening(five, now):
@@ -316,7 +322,8 @@ class PaperLifecycle:
     def __init__(self, cfg, state_path=DEFAULT_STATE, manager=None, now_fn=None,
                  broker_factory=None, sector_resolver=None):
         self.cfg, self.state_path = cfg, Path(state_path)
-        self.manager = manager or MarketDataManager()
+        self.manager = manager or MarketDataManager(
+            stream_cache_path=self.state_path.with_name("market-stream-quotes.json"))
         self.now_fn = now_fn or (lambda: datetime.now(IST))
         self.broker_factory = broker_factory or LocalPaperBroker
         self.sectors = sector_resolver or SectorResolver(
@@ -454,59 +461,165 @@ class PaperLifecycle:
                 "valid_until": (trigger + timedelta(seconds=300)).isoformat(),
                 "exit_plan": plan, "time_machine": gate}
 
-    def _exit_one(self, state, position, now, report):
+    def _exit_one(self, state, position, now, report, clock_fn=None):
         broker = self._broker(state)
         ticker = position["ticker"]
         try:
             snap = _verified_snapshot(self.manager, ticker, now,
-                                      self.cfg["max_quote_age_seconds"])
+                                      self.cfg["max_quote_age_seconds"],
+                                      clock_fn=clock_fn)
             quote, bar = snap["quote"], snap["bar"]
-            if snap["spread_pct"] > dec(self.cfg["max_spread_pct"]):
-                raise LifecycleError("exit spread wider than configured maximum")
+            observed_at = snap["verified_at"]
         except (FeedUnavailable, LifecycleError, ValueError, TypeError,
                 KeyError, IndexError, OSError) as exc:
-            report["exit_data_unavailable"].append({"ticker": ticker, "reason": type(exc).__name__})
+            # Fresh broker quotes may establish protective intent while candles
+            # are missing. Never simulate a fill without completed bar evidence.
+            try:
+                self.manager.now = None if clock_fn is not None else now
+                protection = self.manager.fetch_quote(
+                    ticker, require_fresh=True,
+                    max_age_seconds=self.cfg["max_quote_age_seconds"])
+                observed_at = (clock_fn() if clock_fn is not None else now).astimezone(IST)
+                qt = _stamp(protection["time"])
+                bid, ask, last = protection.get("bid"), protection.get("ask"), protection.get("price")
+                if (protection.get("ticker") != ticker or
+                        protection.get("provider") not in ("UPSTOX", "FYERS") or
+                        protection.get("entry_ready") is not True or
+                        qt.date() != observed_at.date() or
+                        not 0 <= (observed_at - qt).total_seconds() <=
+                            self.cfg["max_quote_age_seconds"] or
+                        not time(9, 15) <= observed_at.time() < time(15, 30) or
+                        any(type(v) not in (int, float) or not math.isfinite(v)
+                            for v in (bid, ask, last)) or
+                        bid <= 0 or ask < bid or last <= 0 or
+                        abs(last / ((bid + ask) / 2) - 1) > 0.02):
+                    raise SnapshotError("PROTECTIVE_QUOTE_UNVERIFIED")
+                high = dec(position["high_water_inr"])
+                if qt >= _stamp(position["opened_at"]):
+                    high = max(high, dec(last))
+                position["high_water_inr"] = float(money(high))
+                position["trailing_stop_inr"] = float(max(
+                    dec(position["stop_inr"]), dec(position["trailing_stop_inr"]),
+                    money(high * (1 - dec(self.cfg["trailing_pct"]) / 100))))
+                state["last_marks"][ticker] = {
+                    "price_inr": last, "at": protection["time"], "provider": protection["provider"]}
+                _save(self.state_path, state)
+                pending = broker.pending(ticker, "SELL")
+                reason = ("STOP_OR_TRAIL" if dec(bid) <= dec(position["trailing_stop_inr"])
+                          else "TARGET" if dec(bid) >= dec(position["target_inr"])
+                          else "TIME_FLAT" if observed_at.time() >=
+                               time.fromisoformat(self.cfg["flat_by_ist"]) else None)
+                if pending or reason:
+                    if not pending:
+                        for buy in broker.pending(ticker, "BUY"):
+                            broker.cancel(buy, observed_at, "PROTECTIVE_SELL_HAS_PRIORITY")
+                        _save(self.state_path, state)
+                        proposal = flatten_ticket(
+                            ticker, None, {"positions": state["positions"]}, observed_at)
+                        verdict = self._gate(proposal, protection, observed_at, state)
+                        if verdict["status"] != "PASS":
+                            report["exit_risk_blocked"].append({
+                                "ticker": ticker, "reasons": verdict["reasons"]})
+                            return
+                        order = broker.submit({
+                            "id": f"EXIT|{position['signal_id']}|{observed_at.isoformat()}",
+                            "ticker": ticker, "instrument_id": position["instrument_id"],
+                            "signal_id": position["signal_id"], "side": "SELL",
+                            "quantity": position["quantity"], "reserved_inr": 0.0,
+                            "reason": reason, "risk_fingerprint": proposal["fingerprint"]},
+                            observed_at)
+                    else:
+                        order = pending[0]
+                    _save(self.state_path, state)
+                    report["exit_unfilled"].append({
+                        "ticker": ticker,
+                        "remaining_quantity": order["quantity"] - order["filled_quantity"],
+                        "reason": "CANDLE_DATA_UNAVAILABLE_PROTECTION_PENDING"})
+                    return
+            except (FeedUnavailable, LifecycleError, ValueError, TypeError,
+                    KeyError, IndexError, OSError):
+                pass
+            report["exit_data_unavailable"].append({
+                "ticker": ticker, "reason": type(exc).__name__})
+            pending = broker.pending(ticker, "SELL")
+            if pending:
+                report["exit_unfilled"].append({
+                    "ticker": ticker,
+                    "remaining_quantity": pending[0]["quantity"] - pending[0]["filled_quantity"],
+                    "reason": "FEED_UNAVAILABLE_PROTECTION_PENDING"})
             return
         high = dec(position["high_water_inr"])
-        if _stamp(bar["timestamp"]) >= _stamp(position["opened_at"]):
+        if (_stamp(bar["timestamp"]) >= _stamp(position["opened_at"]) and
+            _stamp(bar["timestamp"]) + timedelta(minutes=1) <= _stamp(quote["time"])):
             high = max(high, dec(bar["high"]))
+        if _stamp(quote["time"]) >= _stamp(position["opened_at"]):
+            high = max(high, dec(quote["price"]))
         state["last_marks"][ticker] = {"price_inr": quote["price"],
                                        "at": quote["time"], "provider": quote["provider"]}
         position["high_water_inr"] = float(money(high))
         trail = money(high * (1 - dec(self.cfg["trailing_pct"]) / 100))
         position["trailing_stop_inr"] = float(max(dec(position["trailing_stop_inr"]),
                                                   dec(position["stop_inr"]), trail))
+        # Persist nondecreasing trailing protection before submitting an exit.
+        _save(self.state_path, state)
         pending = broker.pending(ticker, "SELL")
+        if pending and pending[0]["quantity"] - pending[0]["filled_quantity"] > position["quantity"]:
+            broker.cancel(pending[0], observed_at, "REMAINING_HOLDING_CHANGED")
+            _save(self.state_path, state)
+            pending = []
         if pending:
+            for buy in broker.pending(ticker, "BUY"):
+                broker.cancel(buy, observed_at, "PROTECTIVE_SELL_HAS_PRIORITY")
+            _save(self.state_path, state)
             order = pending[0]
         else:
-            price = dec(quote["price"])
+            price = dec(quote["bid"])
             stop = dec(position["trailing_stop_inr"])
             reason = ("STOP_OR_TRAIL" if price <= stop else
                       "TARGET" if price >= dec(position["target_inr"]) else
-                      "TIME_FLAT" if now.time() >= time.fromisoformat(self.cfg["flat_by_ist"])
+                      "TIME_FLAT" if observed_at.time() >= time.fromisoformat(self.cfg["flat_by_ist"])
                       else None)
             if reason is None:
                 return
+            if reason == "TARGET" and snap["spread_pct"] > dec(self.cfg["max_spread_pct"]):
+                report["exit_data_unavailable"].append({
+                    "ticker": ticker, "reason": "TARGET_SPREAD_TOO_WIDE"})
+                return
+            for buy in broker.pending(ticker, "BUY"):
+                broker.cancel(buy, observed_at, "PROTECTIVE_SELL_HAS_PRIORITY")
+            _save(self.state_path, state)
             proposal = flatten_ticket(ticker, None,
-                                      {"positions": state["positions"]}, now)
-            verdict = self._gate(proposal, quote, now, state)
+                                      {"positions": state["positions"]}, observed_at)
+            verdict = self._gate(proposal, quote, observed_at, state)
             if verdict["status"] != "PASS":
                 report["exit_risk_blocked"].append({"ticker": ticker,
                                                     "reasons": verdict["reasons"]})
                 return
-            order = broker.submit({"id": f"EXIT|{position['signal_id']}|{now.isoformat()}",
+            order = broker.submit({"id": f"EXIT|{position['signal_id']}|{observed_at.isoformat()}",
                                    "ticker": ticker, "instrument_id": position["instrument_id"],
                                    "signal_id": position["signal_id"], "side": "SELL",
                                    "quantity": position["quantity"], "reserved_inr": 0.0,
-                                   "reason": reason, "risk_fingerprint": proposal["fingerprint"]}, now)
+                                   "reason": reason, "risk_fingerprint": proposal["fingerprint"]}, observed_at)
             _save(self.state_path, state)
-        filled = broker.fill(order, now, quote, bar["volume"], snap["bar_start"])
+        fill_at = clock_fn().astimezone(IST) if clock_fn is not None else observed_at
+        try:
+            filled = broker.fill(order, fill_at, quote, bar["volume"], snap["bar_start"])
+        except ValueError as exc:
+            report["exit_data_unavailable"].append({
+                "ticker": ticker, "reason": "FILL_EVIDENCE_INVALID",
+                "details": str(exc)[:120]})
+            return
         if filled:
             report["fills"].append(filled)
             _save(self.state_path, state)
+        elif order["status"] in ("PENDING", "PARTIAL"):
+            report["exit_unfilled"].append({
+                "ticker": ticker,
+                "remaining_quantity": order["quantity"] - order["filled_quantity"],
+                "reason": order.get("pending_reason", "AWAITING_NEW_EXECUTABLE_LIQUIDITY")})
+            _save(self.state_path, state)
 
-    def _entry_one(self, state, decision, signal, now, report):
+    def _entry_one(self, state, decision, signal, now, report, clock_fn=None):
         broker = self._broker(state)
         ticker = decision["ticker"]
         stage = "REPLAY"
@@ -529,7 +642,11 @@ class PaperLifecycle:
                                   replay_stop_share=summary.get("stop_first_share"))
             stage = "FRESH_DATA"
             snap = _verified_snapshot(self.manager, ticker, now,
-                                      self.cfg["max_quote_age_seconds"], need_five=True)
+                                      self.cfg["max_quote_age_seconds"], need_five=True,
+                                      clock_fn=clock_fn)
+            if snap["verified_at"] >= _stamp(decision["valid_until"]) or \
+                    snap["verified_at"].time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                raise LifecycleError("decision expired during entry evidence fetch")
             detail = {"provider_1m": snap["one"]["provider"],
                       "provider_5m": snap["five"]["provider"],
                       "quote_provider": snap["quote"]["provider"],
@@ -687,6 +804,10 @@ class PaperLifecycle:
             if read_control(control_path(self.state_path))["halted"]:
                 raise LifecycleError("new paper entries halted")
             stage = "ORDER"
+            final_entry_at = clock_fn().astimezone(IST) if clock_fn is not None else snap["verified_at"]
+            if final_entry_at >= _stamp(decision["valid_until"]) or \
+                    final_entry_at.time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                raise LifecycleError("decision expired before order submission")
             order = broker.submit({"id": f"BUY|{decision['signal_id']}",
                                    "ticker": ticker, "instrument_id": decision["instrument_id"],
                                    "sector": sector,
@@ -710,7 +831,9 @@ class PaperLifecycle:
                 broker.cancel(order, now, "EMERGENCY_ENTRY_HALT")
                 _save(self.state_path, state)
                 return
-            filled = broker.fill(order, now, quote, bar["volume"], snap["bar_start"])
+            filled = broker.fill(
+                order, clock_fn().astimezone(IST) if clock_fn is not None else snap["verified_at"],
+                quote, bar["volume"], snap["bar_start"])
             if filled:
                 report["fills"].append(filled)
                 self._record_decision(signal, now, "FILL", "BUY_FILLED",
@@ -760,18 +883,19 @@ class PaperLifecycle:
 
     def _cycle_locked(self, now=None, engine_path=DEFAULT_ENGINE,
                       committee_path=DEFAULT_COMMITTEE):
+        clock_fn = self.now_fn if now is None else None
         now = (self.now_fn() if now is None else now).astimezone(IST)
         state = _state(self.state_path, self.cfg)
         broker = self._broker(state)
         report = {"at": now.isoformat(), "mode": "PAPER_ONLY", "fills": [],
                   "entry_wait": [], "entry_blocked": [], "exit_data_unavailable": [],
-                  "exit_risk_blocked": [], "selected": 0, "direct_candidates": 0,
+                  "exit_risk_blocked": [], "exit_unfilled": [], "selected": 0, "direct_candidates": 0,
                   "ai_debate_enabled": self.cfg["ai_debate_enabled"],
                   "orders_possible": False}
         # Exit protection is independent of the committee and runs first.
-        if trading_day(now.date())[0] and time(9, 15) <= now.time() < time(15, 15):
+        if trading_day(now.date())[0] and time(9, 15) <= now.time() < time(15, 30):
             for position in list(state["positions"]):
-                self._exit_one(state, position, now, report)
+                self._exit_one(state, position, now, report, clock_fn=clock_fn)
         elif state["positions"]:
             report["exit_data_unavailable"] = [{"ticker": p["ticker"],
                                                  "reason": "MARKET_CLOSED_POSITION_OPEN"}
@@ -793,6 +917,10 @@ class PaperLifecycle:
                 self._record_order_decision(order, now, "ORDER_CANCELLED", "EMERGENCY_ENTRY_HALT")
             _save(self.state_path, state)
         for order in list(broker.pending(side="BUY")):
+            if broker.pending(order["ticker"], "SELL"):
+                broker.cancel(order, now, "PROTECTIVE_SELL_HAS_PRIORITY")
+                _save(self.state_path, state)
+                continue
             try:
                 sector = self._sector(order, now)
                 limit = self._sector_equity(state) * dec(self.cfg["max_sector_exposure_pct"]) / 100
@@ -814,7 +942,13 @@ class PaperLifecycle:
                 continue
             try:
                 snap = _verified_snapshot(self.manager, order["ticker"], now,
-                                          self.cfg["max_quote_age_seconds"])
+                                          self.cfg["max_quote_age_seconds"],
+                                          clock_fn=clock_fn)
+                if snap["verified_at"] >= _stamp(order["expires_at"]) or \
+                        snap["verified_at"].time() >= time.fromisoformat(self.cfg["flat_by_ist"]):
+                    broker.cancel(order, snap["verified_at"], "EXPIRED_DURING_FETCH")
+                    _save(self.state_path, state)
+                    continue
                 if snap["spread_pct"] > dec(self.cfg["max_spread_pct"]):
                     raise LifecycleError("pending entry spread too wide")
                 if read_control(control_path(self.state_path))["halted"]:
@@ -822,13 +956,14 @@ class PaperLifecycle:
                     self._record_order_decision(order, now, "ORDER_CANCELLED", "EMERGENCY_ENTRY_HALT")
                     _save(self.state_path, state)
                     continue
-                filled = broker.fill(order, now, snap["quote"], snap["bar"]["volume"],
-                                     snap["bar_start"])
+                filled = broker.fill(
+                    order, clock_fn().astimezone(IST) if clock_fn is not None else snap["verified_at"],
+                    snap["quote"], snap["bar"]["volume"], snap["bar_start"])
                 if filled:
                     report["fills"].append(filled)
-                    _save(self.state_path, state)
                     self._record_order_decision(order, now, "BUY_FILLED", "SIMULATED_FILL_RECORDED",
                                                 fill_quantity=filled.get("quantity"))
+                _save(self.state_path, state)
             except (FeedUnavailable, LifecycleError, ValueError, TypeError,
                     KeyError, IndexError, OSError) as exc:
                 report["entry_wait"].append({"ticker": order["ticker"],
@@ -878,7 +1013,7 @@ class PaperLifecycle:
                                     _stamp(clean["trigger_at"]) + timedelta(seconds=300):
                                 continue
                             report["selected"] += 1
-                            self._entry_one(state, decision, signals[sid], now, report)
+                            self._entry_one(state, decision, signals[sid], now, report, clock_fn=clock_fn)
                         except (CommitteeError, LifecycleError, TypeError, KeyError):
                             continue
                 else:
@@ -910,7 +1045,7 @@ class PaperLifecycle:
                                 continue
                             decision = self._direct_decision(clean, state, now)
                             report["direct_candidates"] += 1
-                            self._entry_one(state, decision, raw, now, report)
+                            self._entry_one(state, decision, raw, now, report, clock_fn=clock_fn)
                         except (CommitteeError, LifecycleError, MachineError, ExitError,
                                 OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                             if all(isinstance(raw.get(k), str) and raw[k]
@@ -934,8 +1069,10 @@ class PaperLifecycle:
         report["available_cash_inr"] = float(broker.available_cash())
         report["realized_pnl_inr"] = state["realized_pnl_inr"]
         marks = state["last_marks"]
+        valuation_at = clock_fn().astimezone(IST) if clock_fn is not None else now
+        report["completed_at"] = valuation_at.isoformat()
         fresh_marks = all(p["ticker"] in marks and
-                          0 <= (now - _stamp(marks[p["ticker"]]["at"])).total_seconds() <=
+                          0 <= (valuation_at - _stamp(marks[p["ticker"]]["at"])).total_seconds() <=
                           self.cfg["max_quote_age_seconds"]
                           for p in state["positions"])
         if fresh_marks:

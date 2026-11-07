@@ -48,6 +48,7 @@ class FakeManager:
         return {"ticker": ticker, "provider": "UPSTOX", "entry_ready": self.ready,
                 "price": self.price, "bid": self.price - .05,
                 "ask": self.price + .05,
+                "bid_quantity": 100000, "ask_quantity": 100000,
                 "time": (self.now - timedelta(seconds=2)).isoformat()}
 
 

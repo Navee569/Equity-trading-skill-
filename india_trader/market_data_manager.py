@@ -386,7 +386,7 @@ class MarketDataManager:
                 else:
                     rows = source.yahoo_bars(ticker, range_=range_)
                     label = "Yahoo Finance unofficial five-minute candles"
-                quality = validate_candles(rows, ticker, interval, now, end_day)
+                quality = validate_candles(rows, ticker, interval, _clock(self.now), end_day)
                 quality["last_close"] = quality["bars"][-1]["close"]
                 self._reconcile(ticker, provider, quality)
                 broker_bar_ready = quality["fresh_completed_bar"] and provider in ("UPSTOX", "FYERS")
@@ -696,8 +696,10 @@ class MarketDataManager:
                 continue
             if require_fresh and provider in ("UPSTOX", "FYERS") and self.stream_cache_path:
                 from .stream_cache import fresh_quote
-                streamed = fresh_quote(self.stream_cache_path, ticker, now, max_age_seconds)
-                if streamed and streamed["provider"] == provider:
+                streamed = fresh_quote(self.stream_cache_path, ticker, _clock(self.now), max_age_seconds)
+                if (streamed and streamed["provider"] == provider and
+                        type(streamed.get("bid_quantity")) is int and
+                        type(streamed.get("ask_quantity")) is int):
                     try:
                         self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE",
                                                  require_open=True)
@@ -707,8 +709,12 @@ class MarketDataManager:
                                      "ticker": ticker, "provider": provider,
                                      "trade_at": streamed["time"],
                                      "received_at": streamed["stream_received_at"]})
-                        return {**streamed, "age_seconds": round(
-                            (now - datetime.fromisoformat(streamed["time"])).total_seconds(), 1),
+                        checked_at = _clock(self.now)
+                        trade_age = (checked_at - datetime.fromisoformat(streamed["time"])).total_seconds()
+                        receipt_age = (checked_at - datetime.fromisoformat(streamed["stream_received_at"])).total_seconds()
+                        if not 0 <= trade_age <= max_age_seconds or not 0 <= receipt_age <= max_age_seconds:
+                            raise DataError("stream quote expired during status verification")
+                        return {**streamed, "age_seconds": round(trade_age, 1),
                             "broker_quote_fresh": True, "entry_ready": True,
                             "attempts": attempts, "quote_transport": "WEBSOCKET"}
                     except (FeedUnavailable, DataError, OSError, ValueError, TypeError):
@@ -724,6 +730,24 @@ class MarketDataManager:
                     quote = source.upstox_quote(ticker)
                 elif provider == "FYERS":
                     quote = source.fyers_quote(ticker)
+                    # Book quantity is optional; missing/unreconciled depth never authorizes a fill.
+                    if (require_fresh and quote.get("bid") is not None and
+                            quote.get("ask") is not None):
+                        try:
+                            from .intraday_sources import _fyers_depth_for_quote
+                            ts = datetime.fromisoformat(quote["time"])
+                            if not 0 <= (_clock(self.now) - ts).total_seconds() <= max_age_seconds:
+                                raise DataError("FYERS quote too old for depth")
+                            bq, aq = _fyers_depth_for_quote(
+                                "NSE:" + ticker[:-3] + "-EQ",
+                                get_credential("FYERS_APP_ID", now=_clock(self.now)),
+                                get_credential("FYERS_ACCESS_TOKEN", now=_clock(self.now)),
+                                ts, float(quote["bid"]), float(quote["ask"]))
+                            quote = {**quote, "bid_quantity": bq, "ask_quantity": aq}
+                        except (DataError, ValueError, TypeError, KeyError,
+                                urllib.error.HTTPError, urllib.error.URLError,
+                                TimeoutError, OSError):
+                            pass
                 elif provider == "NSE":
                     from .nse_sources import cm_live_quote
                     public = cm_live_quote(ticker[:-3], now)
@@ -756,12 +780,14 @@ class MarketDataManager:
                 stamp = datetime.fromisoformat(quote["time"])
                 if not math.isfinite(price) or price <= 0 or stamp.tzinfo is None:
                     raise DataError("quote price or timestamp invalid")
-                age = (now - stamp.astimezone(IST)).total_seconds()
+                validated_at = _clock(self.now)
+                age = (validated_at - stamp.astimezone(IST)).total_seconds()
                 broker_quote_fresh = (provider in ("UPSTOX", "FYERS") and 0 <= age <= max_age_seconds and
-                         stamp.astimezone(IST).date() == now.date() and OPEN <= now.time() < CLOSE)
+                         stamp.astimezone(IST).date() == validated_at.date() and
+                         OPEN <= validated_at.time() < CLOSE)
                 if broker_quote_fresh:
                     from .market_scanner import trading_day
-                    broker_quote_fresh = trading_day(now.date())[0]
+                    broker_quote_fresh = trading_day(validated_at.date())[0]
                 if require_fresh and not broker_quote_fresh:
                     raise DataError("quote is stale or not eligible for fresh paper research")
                 if require_fresh:
@@ -769,7 +795,7 @@ class MarketDataManager:
                                              require_open=True)
                 self.quote_health.record(provider, "OK", now)
                 self._selected(ticker, provider, now, capability="quotes")
-                return {**quote, "provider": provider, "age_seconds": max(0, round(age, 1)),
+                return {**quote, "provider": provider, "age_seconds": round(age, 1),
                         "broker_quote_fresh": broker_quote_fresh,
                         "entry_ready": bool(require_fresh and broker_quote_fresh),
                         "attempts": attempts, "orders_possible": False}

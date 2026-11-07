@@ -67,9 +67,15 @@ def fresh_quote(path, ticker, now, max_age_seconds=30):
         if not all(math.isfinite(x) and x > 0 for x in (price, bid, ask)) or \
                 ask < bid or abs(price / ((ask + bid) / 2) - 1) > 0.02:
             return None
+        bq, aq = row.get("bid_quantity"), row.get("ask_quantity")
+        if any(value is not None and (type(value) is not int or value < 0)
+               for value in (bq, aq)):
+            return None
         return {"ticker": ticker, "provider": row["provider"], "source":
                 row["provider"] + " read-only WebSocket", "price": price,
-                "bid": bid, "ask": ask, "time": _time(row["time"]).isoformat(),
+                "bid": bid, "ask": ask,
+                "bid_quantity": bq, "ask_quantity": aq,
+                "time": _time(row["time"]).isoformat(),
                 "currency": "INR", "stream_received_at": row["received_at"],
                 "orders_possible": False}
     except (ValueError, TypeError, KeyError, OverflowError):
@@ -128,7 +134,8 @@ class StreamQuoteCache:
                     self.doc["status"] != "CONNECTED"):
                 return
             row = {key: quote.get(key) for key in ("ticker", "provider", "price",
-                                                   "bid", "ask", "time")}
+                                                   "bid", "ask", "time",
+                                                   "bid_quantity", "ask_quantity")}
             row["received_at"] = self.now().isoformat()
             row["orders_possible"] = False
             first = quote["ticker"] not in self.doc["quotes"]
