@@ -67,6 +67,26 @@ class MarketStreamBridge:
                                      and isinstance(o.get("ticker"), str))
         except (OSError, ValueError, TypeError, KeyError, UnicodeError):
             protected = []
+        # Swing holdings share the read-only quote stream, never the Intraday
+        # paper account. Prioritize already-held positions over new scanner ideas.
+        try:
+            swing_path = self.state_path.parent / "overnight" / "swing" / "ledger.json"
+            if (swing_path.is_file() and not swing_path.is_symlink() and
+                    swing_path.stat().st_size < 5_000_000):
+                swing = json.loads(swing_path.read_text(encoding="utf-8"))
+                if (swing.get("portfolio_id") == "overnight-swing" and
+                        swing.get("overnight_strategy") == "swing" and
+                        swing.get("account_kind") == "OVERNIGHT_PAPER" and
+                        swing.get("mode") == "PAPER_ONLY" and
+                        swing.get("orders_possible") is False):
+                    protected.extend(p["ticker"] for p in swing.get("positions", [])
+                                     if isinstance(p, dict) and isinstance(p.get("ticker"), str))
+                    protected.extend(o["ticker"] for o in swing.get("orders", [])
+                                     if isinstance(o, dict) and o.get("side") == "SELL" and
+                                     o.get("status") in ("PENDING", "PARTIAL") and
+                                     isinstance(o.get("ticker"), str))
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+            pass
         candidates = []
         if now.time() < time(15, 15):
             try:

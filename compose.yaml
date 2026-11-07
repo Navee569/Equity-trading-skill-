@@ -90,6 +90,18 @@ services:
       retries: 3
       start_period: 5m
 
+  swing_monitor:
+    <<: *paper-service
+    stop_grace_period: 3m
+    # Independent of scanner, AI committee and EOD worker availability.
+    command: ["python", "-m", "india_trader", "swing-protection", "run", "--interval", "15"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "india_trader", "swing-protection", "health"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 90s
+
   overnight:
     <<: *paper-service
     stop_grace_period: 22m

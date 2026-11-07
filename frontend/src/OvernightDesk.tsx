@@ -5,6 +5,12 @@ import type { OvernightKind, Snapshot } from './types';
 const money = (v:number|null|undefined) => v == null || !Number.isFinite(v)
   ? '—' : new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(v);
 const signed = (v:number|null|undefined) => v==null?'—':(v>0?'+':'')+money(v);
+const stamp = (value:string|null|undefined) => {
+  if (!value) return 'not yet';
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? 'unverified' : at.toLocaleString('en-IN',
+    {timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'medium'});
+};
 
 
 function BacktestEquityCurve({ points }: {points:{session:string;equity_inr:number}[]}) {
@@ -59,8 +65,8 @@ export default function OvernightDesk({data,strategy,token}:{
       <span className="eyebrow">ISOLATED OVERNIGHT · PAPER ONLY</span>
       <h2>{label}</h2>
       <p className="hint">Automation: {automated?'ENABLED':'DISABLED'} ·
-        EOD quote marks are not live prices. Simulation does not place broker orders
-        or provide guaranteed intraday stops.</p>
+        EOD quote marks are not live prices. Simulation places no broker orders.
+        {strategy==='swing'?' Market-hours paper protection can trigger exits, but an actual fill requires fresh book depth and completed-bar evidence.':' No guaranteed intraday stops.'}</p>
       {notice && <div className="notice" role="status">{notice}</div>}
     </section>
     {view?.status!=='ACTIVE' || !account ? <section className="card panel">
@@ -77,6 +83,28 @@ export default function OvernightDesk({data,strategy,token}:{
         <div className="metric"><span>Last EOD equity</span><strong>{money(account.eod_marked_equity_inr)}</strong>
           <small>{account.valuation_status.replaceAll('_',' ')}</small></div>
       </div>
+      {strategy==='swing' && <section className="card panel" aria-label="Swing protective monitoring">
+        <h2>Market-hours paper protection</h2>
+        <p className="hint">Last monitor: {stamp(account.swing_protection?.at)} · Status: {account.swing_protection?.status||'NOT_RUN'}.
+          Entries still use the legacy next-completed-session-close model unless explicitly changed.
+          Quotes are not guaranteed executable, and pending exits are not completed sales.</p>
+        {!!account.swing_protection?.alerts?.length && <div className="notice" role="status">
+          Attention: {account.swing_protection.alerts.map(x=>x.ticker+': '+x.status).join('; ')}
+        </div>}
+        {(account.swing_protected_positions||[]).length>0?<div className="table-scroll"><table>
+          <thead><tr><th>Ticker</th><th>Shares</th><th>Initial stop</th><th>Active stop</th>
+            <th>Target</th><th>Last verified quote</th><th>Outstanding SELL</th></tr></thead>
+          <tbody>{(account.swing_protected_positions||[]).map(p=><tr key={p.ticker}>
+            <td>{p.ticker}</td><td>{p.quantity}</td>
+            <td>{money(p.original_stop_inr)}</td><td>{money(p.active_stop_inr)}</td>
+            <td>{money(p.target_inr)}</td>
+            <td>{money(p.market_price_inr)} · {p.market_price_provider||'—'} · {stamp(p.market_price_at)}</td>
+            <td>{p.pending_exit_quantity>0?p.pending_exit_quantity+' pending ('+(p.pending_exit_reason||'SELL')+')':'No pending exit'}</td>
+          </tr>)}</tbody></table></div>:<p className="hint">No open Swing positions requiring protection.</p>}
+        {!!account.swing_protection?.pending_exits?.length && <p className="hint">
+          Unfilled exit risk: {account.swing_protection.pending_exits.map(p=>p.ticker+' '+p.remaining+' shares · '+p.status).join('; ')}
+        </p>}
+      </section>}
       <div className="two-col">
         <section className="card panel"><h2>Completed daily screening</h2>
           <span className="pill">{research?.status==='NOT_RUN' && automated && cycleState

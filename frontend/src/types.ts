@@ -257,8 +257,22 @@ export interface OvernightBatch {
   settlement_session?: string | null; simulated_fills?: number;
   cancel_reason?: string;
 }
+export interface SwingProtectedPosition {
+  ticker: string; quantity: number;
+  original_stop_inr: number; active_stop_inr: number;
+  target_inr: number | null; high_water_inr: number;
+  pending_exit_quantity: number;
+  pending_exit_reason: string | null; pending_status: string | null;
+  market_price_inr: number | null; market_price_at: string | null;
+  market_price_provider: string | null;
+}
 export interface OvernightAccount {
   portfolio_id: string; valuation_status: string;
+  swing_protection?: {at:string;status:string;
+    alerts:{ticker:string;status:string}[];
+    pending_exits:{ticker:string;remaining:number;status:string}[];
+    fills:number}|null;
+  swing_protected_positions?: SwingProtectedPosition[];
   eod_marked_equity_inr: number | null;
   last_settlement_session: string | null;
   last_monitor_session?: string | null; weekly_reviews: number;

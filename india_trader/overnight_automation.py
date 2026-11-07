@@ -112,6 +112,9 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 details.append({"strategy":strategy,"status":"SETTLEMENT_BLOCKED",
                                 "reason":settlement.get("reason","UNAVAILABLE")})
                 continue
+            if strategy=="swing" and settlement["status"]=="WAIT_INTRADAY_PROTECTIVE_EXIT":
+                details.append({"strategy":strategy,"status":"PROTECTIVE_EXIT_PENDING"})
+                continue
             if not cfg["monitor_stops"]:
                 # Never create a new holding whose protective EOD monitor is
                 # disabled. Existing holdings require visible attention, even
@@ -135,6 +138,9 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     continue
                 if monitor["status"]=="STAGED_BATCH_PRIORITY":
                     details.append({"strategy":strategy,"status":"PENDING_ORDER_PRIORITY"})
+                    continue
+                if strategy=="swing" and monitor["status"]=="INTRADAY_PROTECTION_PENDING":
+                    details.append({"strategy":strategy,"status":"PROTECTIVE_EXIT_PENDING"})
                     continue
             if not enabled:
                 details.append({"strategy":strategy,"status":"ENTRY_AUTOMATION_DISABLED"})

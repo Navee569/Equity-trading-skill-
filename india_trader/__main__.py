@@ -85,6 +85,9 @@ def main(argv=None):
     if argv and argv[0] == "swing-scan":
         from . import swing_scan
         return swing_scan.main(argv[1:])
+    if argv and argv[0] == "swing-protection":
+        from . import swing_protection
+        return swing_protection.main(argv[1:])
     if argv and argv[0] == "scanner":
         return market_scanner.main(argv[1:])
     if argv and argv[0] == "news":

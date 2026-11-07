@@ -62,7 +62,7 @@ class LocalPaperBroker:
         if order["side"] == "SELL" and (not self.position(order["ticker"]) or
                                         self.position(order["ticker"])["quantity"] < order["quantity"]):
             raise ValueError("paper exit exceeds holding")
-        if (order["side"] == "SELL" and self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD" and
+        if (order["side"] == "SELL" and self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD") and
                 self.pending(order["ticker"], "SELL")):
             raise ValueError("another protective paper SELL is already pending")
         order = {**order, "filled_quantity": 0, "status": "PENDING",
@@ -96,7 +96,7 @@ class LocalPaperBroker:
     def fill(self, order, now, quote, bar_volume, bar_start):
         if order["status"] not in ("PENDING", "PARTIAL"):
             raise ValueError("paper order is not pending")
-        strict_intraday = self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD"
+        strict_intraday = self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD")
         if strict_intraday:
             if quote.get("ticker") != order["ticker"] or quote.get("provider") not in ("UPSTOX", "FYERS"):
                 raise ValueError("unverified paper fill quote identity or provider")
@@ -215,6 +215,16 @@ class LocalPaperBroker:
                 dec(position["cost_basis_inr"]) / (previous + qty)))
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) + fee))
             position["quantity"] += qty
+            if order.get("source_strategy") == "swing" and order.get("t1_inr") is not None:
+                t1 = dec(order["t1_inr"])
+                if not stop < t1 < target:
+                    raise ValueError("invalid source Swing T1")
+                position["t1_inr"] = float(t1)
+                position["swing_entry_total_quantity"] = (
+                    position.get("swing_entry_total_quantity", 0) + qty)
+                position["t1_plan_quantity"] = (
+                    position["swing_entry_total_quantity"] // 2)
+                position.setdefault("t1_filled_quantity", 0)
             order["filled_risk_inr"] = float(cumulative_risk)
             order["reserved_inr"] = float(remaining_reservation)
         else:
@@ -233,6 +243,16 @@ class LocalPaperBroker:
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) -
                                                        allocated_entry_fee))
             position["quantity"] -= qty
+            if order.get("reason") == "TARGET_T1":
+                position["t1_filled_quantity"] = (
+                    position.get("t1_filled_quantity", 0) + qty)
+                if position["t1_filled_quantity"] >= position.get("t1_plan_quantity", 0):
+                    # Source Swing rule: remaining shares are protected at
+                    # breakeven after the first-half target is completed.
+                    position["trailing_stop_inr"] = float(max(
+                        dec(position["stop_inr"]),
+                        dec(position.get("trailing_stop_inr", position["stop_inr"])),
+                        dec(position["average_cost_inr"])))
             position["cost_basis_inr"] = float(money(basis_total - allocated_basis))
             if position["quantity"]:
                 position["average_cost_inr"] = float(money(

@@ -1,0 +1,276 @@
+"""Swing market-hours protective paper monitor.
+
+Independent of Swing EOD screening, AI reviews, and scheduled next-close settlement.
+Never places broker orders. It uses the existing isolated ledger, paper broker,
+market-data manager, delivery cost schedule and atomic reconciliation.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, time, timedelta
+import json
+import math
+from pathlib import Path
+import sys
+import time as clock_time
+
+from .auto_paper_broker import LocalPaperBroker, dec, money
+from .core import IST
+from .market_data_manager import MarketDataManager, FeedUnavailable
+from .market_scanner import trading_day
+from .overnight_paper import (_path, _load, _broker_settings, _clock,
+                               _stamp, _num, OvernightError)
+from .paper_lifecycle import _save, _state_lock
+from .paper_accounting import reconcile
+
+MAX_QUOTE_AGE = 30
+TRAILING_PCT = 8  # Reuse existing monitor_eod() default. Not a strategy change.
+OPEN, CLOSE = time(9, 15), time(15, 30)
+
+
+def _status_path(root):
+    return Path(root) / "trader/state/swing-protection-status.json"
+
+
+def _quote(manager, ticker, observed_at, *, real_time=False):
+    manager.now = None if real_time else observed_at
+    doc = manager.fetch_quote(ticker, require_fresh=True,
+                              max_age_seconds=MAX_QUOTE_AGE)
+    checked_at = datetime.now(IST) if real_time else observed_at
+    stamp = _stamp(doc.get("time"))
+    bid, ask, price = (doc.get(k) for k in ("bid", "ask", "price"))
+    if (doc.get("ticker") != ticker or
+            doc.get("provider") not in ("UPSTOX", "FYERS") or
+            doc.get("entry_ready") is not True or
+            stamp.date() != checked_at.date() or
+            not 0 <= (checked_at - stamp).total_seconds() <= MAX_QUOTE_AGE or
+            any(type(x) not in (int, float) or not math.isfinite(x)
+                for x in (bid, ask, price)) or
+            bid <= 0 or ask < bid or price <= 0 or
+            abs(price / ((bid + ask) / 2) - 1) > 0.02):
+        raise OvernightError("SWING_QUOTE_UNVERIFIED")
+    return doc, stamp
+
+
+def _bar(manager, ticker, observed_at, quote_at, *, real_time=False):
+    manager.now = None if real_time else observed_at
+    doc = manager.fetch_candles(ticker, "1d", interval=1,
+                                require_entry_ready=True, allow_yahoo=False)
+    if doc.get("provider") not in ("UPSTOX", "FYERS") or not doc.get("entry_ready"):
+        raise OvernightError("SWING_CANDLE_UNVERIFIED")
+    row = doc["bars"][-1]
+    validated_at = datetime.now(IST) if real_time else observed_at
+    at = _stamp(row["timestamp"])
+    end = at + timedelta(minutes=1)
+    volume = row["volume"]
+    if (at.date() != observed_at.date() or not 0 <=
+            (validated_at - end).total_seconds() <= 120 or
+            end > quote_at or type(volume) not in (int, float) or
+            not math.isfinite(volume) or volume <= 0):
+        raise OvernightError("SWING_COMPLETED_CANDLE_UNAVAILABLE")
+    return float(volume), at.isoformat()
+
+
+def _persist_health(root, result):
+    target = _status_path(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(result, sort_keys=True, allow_nan=False) + "\n",
+                       encoding="utf-8")
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
+         clock_fn=None):
+    """Protect existing Swing holdings; no trading outside verified NSE hours.
+
+    A current quote can stage a SELL intent even if the completed 1m candle
+    is unavailable. A fill requires that candle and a still-fresh executable
+    quote with displayed book quantity, preserving partial fills and replays.
+    """
+    root = Path(root)
+    observed = _clock(now)
+    result = {"status": "MONITOR_OK", "strategy": "swing",
+              "portfolio_id": "overnight-swing", "at": observed.isoformat(),
+              "paper_only": True, "orders_possible": False,
+              "positions_seen": 0, "fills": [], "alerts": [], "pending_exits": []}
+    if type(trailing_pct) not in (int, float) or not 0 <= trailing_pct <= 20:
+        raise OvernightError("INVALID_TRAILING_STOP_SETTING")
+    if not trading_day(observed.date())[0] or not OPEN <= observed.time() < CLOSE:
+        result["status"] = "MARKET_CLOSED"
+        _persist_health(root, result)
+        return result
+    path = _path(root, "swing")
+    if not path.is_file():
+        result["status"] = "ACCOUNT_NOT_INITIALIZED"
+        _persist_health(root, result)
+        return result
+    if manager is None:
+        manager = MarketDataManager(
+            stream_cache_path=root / "trader/state/market-stream-quotes.json")
+    real_time = now is None and clock_fn is None
+    real_clock = clock_fn or (lambda: datetime.now(IST) if now is None else observed)
+    with _state_lock(path):
+        state = _load(path, "swing")
+        broker = LocalPaperBroker(state, {
+            **_broker_settings(state), "intraday_book_required": True,
+            "max_quote_age_seconds": MAX_QUOTE_AGE})
+        result["positions_seen"] = len(state["positions"])
+        for position in list(state["positions"]):
+            ticker = position["ticker"]
+            checked = _clock(real_clock())
+            if checked.date() != observed.date() or not OPEN <= checked.time() < CLOSE:
+                result["alerts"].append({"ticker": ticker,
+                                          "status": "MARKET_CLOSED"})
+                continue
+            try:
+                doc, stamp = _quote(manager, ticker, checked, real_time=real_time)
+            except (FeedUnavailable, OvernightError, ValueError, TypeError,
+                    KeyError, IndexError, OSError):
+                result["alerts"].append({"ticker": ticker,
+                                          "status": "DATA_UNAVAILABLE"})
+                continue
+            original = _num(position["stop_inr"], "stop")
+            prior = _num(position.get("trailing_stop_inr", original), "trail")
+            previous_high = _num(position["high_water_inr"], "high_water")
+            high = previous_high
+            if stamp >= _stamp(position["opened_at"]):
+                high = max(high, dec(doc["price"]))
+            effective = money(max(original, prior,
+                                  money(high * (1 - dec(trailing_pct) / 100))))
+            position["high_water_inr"] = float(money(high))
+            position["trailing_stop_inr"] = float(effective)
+            state["last_marks"][ticker] = {
+                "price_inr": doc["price"], "at": doc["time"],
+                "provider": doc["provider"],
+                "mark_kind": "LIVE_INTRADAY_BROKER"}
+            _save(path, state)
+            target = _num(position["target_inr"], "target") if position.get("target_inr") else None
+            t1 = _num(position["t1_inr"], "t1") if position.get("t1_inr") else None
+            t1_left = max(0, position.get("t1_plan_quantity", 0) -
+                          position.get("t1_filled_quantity", 0))
+            reason = ("STOP_OR_TRAIL" if dec(doc["bid"]) <= effective else
+                      "TARGET" if target is not None and dec(doc["bid"]) >= target else
+                      "TARGET_T1" if t1 is not None and t1_left > 0 and
+                          dec(doc["bid"]) >= t1 else None)
+            pending = broker.pending(ticker, "SELL")
+            order = pending[0] if pending else None
+            if order and (reason == "STOP_OR_TRAIL" and
+                    order.get("reason") in ("TARGET", "TARGET_T1") or
+                    reason == "TARGET" and order.get("reason") == "TARGET_T1"):
+                broker.cancel(order, checked, "HIGHER_PRIORITY_EXIT_SUPERSEDES_TARGET")
+                _save(path, state)
+                order = None
+            if order is None and reason is None:
+                continue
+            if order is None:
+                identifier = ("SWINGM|" + position["signal_id"] + "|" +
+                              reason + "|" + position["opened_at"])
+                # A previously seen ID must not be resent following recovery.
+                if any(item["id"] == identifier for item in state["orders"]):
+                    result["alerts"].append({"ticker": ticker,
+                                               "status": "PREVIOUS_EXIT_INTENT_REQUIRES_REVIEW"})
+                    continue
+                order = broker.submit({
+                    "id": identifier, "ticker": ticker,
+                    "instrument_id": position["instrument_id"],
+                    "signal_id": position["signal_id"], "side": "SELL",
+                    "quantity": (t1_left if reason == "TARGET_T1"
+                                 else position["quantity"]), "reserved_inr": 0.0,
+                    "source_strategy": "swing",
+                    "reason": reason,
+                    "risk_fingerprint": identifier,
+                    "execution_model": "MARKET_HOURS_PAPER_DEPTH"},
+                    checked)
+                _save(path, state)
+            remaining = order["quantity"] - order["filled_quantity"]
+            if (order.get("reason") == "TARGET" and
+                    (target is None or dec(doc["bid"]) < target)) or (
+                    order.get("reason") == "TARGET_T1" and
+                    (t1 is None or dec(doc["bid"]) < t1)):
+                result["pending_exits"].append({
+                    "ticker": ticker, "remaining": remaining,
+                    "status": "TARGET_QUOTE_NO_LONGER_VALID"})
+                continue
+            try:
+                # Only spend the depth from the observed quote if the required
+                # completed minute is available and quote remains fresh.
+                volume, bar_start = _bar(manager, ticker, _clock(real_clock()), stamp, real_time=real_time)
+                fill_at = _clock(real_clock())
+                fill = broker.fill(order, fill_at, doc, volume, bar_start)
+                if fill is not None:
+                    result["fills"].append(fill)
+                    _save(path, state)
+            except (FeedUnavailable, OvernightError, ValueError, TypeError,
+                    KeyError, IndexError, OSError):
+                order["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
+                _save(path, state)
+            if order["status"] in ("PENDING", "PARTIAL"):
+                result["pending_exits"].append({
+                    "ticker": ticker, "remaining": order["quantity"] - order["filled_quantity"],
+                    "status": order.get("pending_reason", "LIQUIDITY_UNAVAILABLE")})
+        result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or result["pending_exits"]
+                            else "MONITOR_OK")
+        state["swing_protection"] = {
+            "at": _clock(real_clock()).isoformat(),
+            "status": result["status"],
+            "alerts": result["alerts"][-20:],
+            "pending_exits": result["pending_exits"][-20:],
+            "fills": len(result["fills"])}
+        reconcile(state)
+        _save(path, state)
+    result["at"] = _clock(real_clock()).isoformat()
+    _persist_health(root, result)
+    return result
+
+
+def health(root, *, now=None, max_age_seconds=180):
+    current = _clock(now)
+    path = _status_path(root)
+    if not path.is_file() or path.is_symlink():
+        raise OvernightError("SWING_MONITOR_HEARTBEAT_MISSING")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    at = _stamp(doc["at"])
+    if not -30 <= (current - at).total_seconds() <= max_age_seconds:
+        raise OvernightError("SWING_MONITOR_HEARTBEAT_STALE")
+    if doc.get("orders_possible") is not False or doc.get("paper_only") is not True:
+        raise OvernightError("SWING_MONITOR_HEARTBEAT_INVALID")
+    return {"status": doc["status"], "age_seconds": round((current-at).total_seconds(), 1),
+            "orders_possible": False}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m india_trader swing-protection")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("once", "run", "health"):
+        p = sub.add_parser(name)
+        p.add_argument("--root", default=".")
+        if name == "run":
+            p.add_argument("--interval", type=int, default=15)
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "health":
+            print(json.dumps(health(args.root), allow_nan=False))
+            return 0
+        if args.cmd == "run" and not 5 <= args.interval <= 120:
+            raise OvernightError("SWING_MONITOR_INTERVAL_OUT_OF_BOUNDS")
+        while True:
+            started = clock_time.monotonic()
+            result = once(args.root)
+            print(json.dumps(result, allow_nan=False), flush=True)
+            if args.cmd == "once":
+                break
+            clock_time.sleep(max(0, args.interval - (clock_time.monotonic() - started)))
+        return 0
+    except (OvernightError, OSError, ValueError, KeyError, TypeError) as exc:
+        print(json.dumps({"status": "MONITOR_FAILED",
+                          "error": type(exc).__name__,
+                          "orders_possible": False}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

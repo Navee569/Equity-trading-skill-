@@ -237,7 +237,9 @@ def _report_actions(report, strategy, state, clock):
             entry = _num(raw.get("entry"), "entry")
             stop = _num(raw.get("stop"), "stop")
             target = _num(raw.get("t2"), "target")
-            if not stop < entry < target or qty < 1:
+            t1 = _num(raw.get("t1"), "t1") if raw.get("t1") is not None else None
+            if not stop < entry < target or (t1 is not None and
+                    not entry < t1 < target) or qty < 1:
                 raise OvernightError("INVALID_SWING_BRACKET_OR_SIZE")
             action, original = "BUY", "SWING"
         else:
@@ -273,7 +275,7 @@ def _report_actions(report, strategy, state, clock):
             action = "BUY" if delta > 0 else "SELL"
         if action == "BUY" and regime["state"] == "RISK-OFF":
             raise OvernightError("NO_NEW_BUYS_IN_RISK_OFF")
-        actions.append({
+        planned = {
             "ticker": ticker, "side": action, "quantity": qty,
             "reference_close": float(entry),
             "stop": float(stop) if stop is not None else None,
@@ -281,7 +283,10 @@ def _report_actions(report, strategy, state, clock):
             "source_action": original,
             "expected_held_shares": held.get(ticker, 0),
             "source_date": session.isoformat(),
-        })
+        }
+        if strategy == "swing" and t1 is not None:
+            planned["t1"] = float(t1)
+        actions.append(planned)
     # Stable source order, sells before buys at settlement; no action implies
     # no batch and absolutely no portfolio mutation.
     actions.sort(key=lambda x: (x["side"] != "SELL", x["ticker"]))
@@ -383,11 +388,24 @@ def _model_one(working, broker, plan, quote, when, session, result):
     name, side = plan["ticker"], plan["side"]
     currently = broker.position(name)
     held = currently["quantity"] if currently else 0
-    if held != plan["expected_held_shares"]:
+    live_swing_exited = (result["strategy"] == "swing" and side == "SELL" and
+        plan["source_action"].startswith("EOD_") and
+        any(o.get("id", "").startswith("SWINGM|") and
+            o.get("ticker") == name and o.get("side") == "SELL" and
+            o.get("filled_quantity", 0) > 0 for o in working["orders"]))
+    if held != plan["expected_held_shares"] and not live_swing_exited:
         raise OvernightError("HOLDINGS_CHANGED_AFTER_RESEARCH_STAGING")
     source = quote["close"]
     if side == "SELL":
-        qty = plan["quantity"]
+        qty = min(plan["quantity"], held) if live_swing_exited else plan["quantity"]
+        if live_swing_exited and qty < plan["quantity"]:
+            result["sizing_reductions"].append({
+                "ticker": name, "requested_shares": plan["quantity"],
+                "approved_shares": qty, "reason": "SWING_MARKET_HOURS_EXIT_RECONCILED"})
+        if qty == 0 and live_swing_exited:
+            result["skipped"].append({
+                "ticker": name, "reason": "ALREADY_EXITED_SWING_MARKET_HOURS"})
+            return
         if qty > held:
             raise OvernightError("OVERNIGHT_SELL_WOULD_SHORT")
     else:
@@ -453,6 +471,8 @@ def _model_one(working, broker, plan, quote, when, session, result):
         "source_strategy": result["strategy"], "source_as_of": plan["source_date"],
     }
     if side == "BUY":
+        if result["strategy"] == "swing" and plan.get("t1") is not None:
+            base["t1_inr"] = plan["t1"]
         base.update({
             "instrument_id": "NSE:" + name[:-3] + "-EQ",
             "sector": None, "reserve_per_share_inr": float(reserve_unit),
@@ -504,6 +524,12 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         if len(staged) != 1:
             raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
         batch = staged[0]
+        if strategy == "swing" and any(
+                o.get("id", "").startswith("SWINGM|") and o.get("side") == "SELL" and
+                o.get("status") in ("PENDING", "PARTIAL") for o in state["orders"]):
+            return {"status": "WAIT_INTRADAY_PROTECTIVE_EXIT",
+                    "strategy": strategy, "batch_id": batch["id"],
+                    "orders_possible": False, "paper_only": True}
         signal_session = _date(batch["source_date"])
         tickers = sorted(set(p["ticker"] for p in state["positions"]) |
                          set(a["ticker"] for a in batch["actions"]))
@@ -631,6 +657,11 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         if not state["positions"]:
             return {"status":"NO_OPEN_OVERNIGHT_POSITIONS","strategy":strategy,
                     "orders_possible":False,"paper_only":True}
+        if strategy == "swing" and any(
+                o.get("id", "").startswith("SWINGM|") and o.get("side") == "SELL" and
+                o.get("status") in ("PENDING", "PARTIAL") for o in state["orders"]):
+            return {"status": "INTRADAY_PROTECTION_PENDING", "strategy": strategy,
+                    "orders_possible": False, "paper_only": True}
         staged=next((b for b in state["overnight_batches"]
                      if b["status"]=="STAGED"),None)
         if staged:
@@ -776,15 +807,43 @@ def overview(root, strategy):
         summary = accounting_report(state)
         last = state.get("last_monitor_session") or state["last_settlement_session"]
         coherent = bool(last and all(
-            state["last_marks"].get(p["ticker"], {}).get("as_of") == last
+            state["last_marks"].get(p["ticker"], {}).get("as_of") == last and
+            state["last_marks"].get(p["ticker"], {}).get("mark_kind") ==
+                "COMPLETED_EOD_BROKER_DAILY"
             for p in state["positions"]))
         valuation = None
         if coherent:
             valuation = float(money(dec(state["cash_inr"]) + sum(
                 dec(p["quantity"]) * dec(state["last_marks"][p["ticker"]]["price_inr"])
                 for p in state["positions"])))
+        protect = state.get("swing_protection") if strategy == "swing" else None
+        protected_rows = []
+        if strategy == "swing":
+            for p in state["positions"]:
+                pending = next((o for o in state["orders"]
+                                if o["ticker"] == p["ticker"] and o["side"] == "SELL" and
+                                o["status"] in ("PENDING", "PARTIAL")), None)
+                mark = state["last_marks"].get(p["ticker"], {})
+                protected_rows.append({
+                    "ticker": p["ticker"], "quantity": p["quantity"],
+                    "original_stop_inr": p["stop_inr"],
+                    "active_stop_inr": p.get("trailing_stop_inr", p["stop_inr"]),
+                    "target_inr": p.get("target_inr"),
+                    "high_water_inr": p.get("high_water_inr"),
+                    "pending_exit_quantity": (pending["quantity"] - pending["filled_quantity"]
+                                              if pending else 0),
+                    "pending_exit_reason": pending.get("reason") if pending else None,
+                    "pending_status": pending.get("status") if pending else None,
+                    "market_price_inr": (mark.get("price_inr") if
+                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
+                    "market_price_at": (mark.get("at") if
+                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
+                    "market_price_provider": (mark.get("provider") if
+                        mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" else None),
+                })
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+            "swing_protection": protect, "swing_protected_positions": protected_rows,
             "orders_possible": False, "paper_only": True,
             "portfolio_id": state["portfolio_id"], "accounting": summary,
             "eod_marked_equity_inr": valuation,
