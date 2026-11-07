@@ -63,3 +63,10 @@ th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot smal
 .next-session-circular-alert li{margin-bottom:6px}
 .next-session-circular-alert small{font-size:.66rem;color:#cfb9a4}
 @media(max-width:760px){.next-session-verifications{grid-template-columns:1fr}}
+
+/* F-07: authorization warning is visible beside the schedule, never a footer. */
+.next-session-execution{display:grid;gap:7px;margin-top:15px;padding:12px 15px;border:1px solid #c08a55;border-left:4px solid #f0ac61;border-radius:10px;background:rgba(125,69,23,.22);color:#f9d7b5;font-size:.79rem;line-height:1.55}
+.next-session-execution strong{color:#ffe5c5;font-weight:800;letter-spacing:.025em}
+.next-session-execution small{color:#f8ccaa;font-size:.74rem}
+.next-session-execution.special{border-color:#d68876;border-left-color:#ff9c83;background:rgba(141,49,44,.22);color:#ffe0d5}
+@media(max-width:760px){.next-session-execution{padding:12px;font-size:.76rem}}

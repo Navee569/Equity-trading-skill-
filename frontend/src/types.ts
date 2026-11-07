@@ -255,6 +255,17 @@ export interface NseNextSession {
   calendar_retrieved_at: string | null;
   display_only: true;
   execution_calendar_unchanged: true;
+  execution_authorization: {
+    state: 'NOT_AUTHORIZED_BY_CALENDAR';
+    scope: 'DISPLAY_ONLY';
+    paper_execution_granted_by_calendar: false;
+    live_execution_granted_by_calendar: false;
+    security_specific_eligibility_verified: false;
+    strategy_execution_gates_unchanged: true;
+    reason_code: 'SPECIAL_SESSION_REQUIRES_SEPARATE_VALIDATION' |
+      'CALENDAR_NOT_AN_EXECUTION_GATE' | 'NO_TRUSTWORTHY_UPCOMING_SESSION';
+    message: string;
+  };
   warning: string;
   crosscheck?: {
     enabled: boolean;
@@ -285,6 +296,8 @@ export interface NseNextSession {
     confidence: string;
     source_conflict: boolean;
     notice: string | null;
+    security_timing_scope: 'NON_CAS_REFERENCE' | 'GENERIC_NSE_CASH_REFERENCE';
+    security_specific_eligibility_verified: false;
   };
 }
 

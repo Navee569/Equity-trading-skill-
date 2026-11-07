@@ -60,6 +60,8 @@ export default function NextNseSession({ token }: { token: string }) {
     now < new Date(session.end_at).getTime());
   const label = ongoing ? 'NSE CASH SESSION IN PROGRESS' : 'NEXT NSE CASH TRADING SESSION';
   const verified = result?.status === 'VERIFIED';
+  const special = session?.kind === 'SPECIAL';
+  const execution = result?.execution_authorization;
   const sourceTime = result?.calendar_retrieved_at;
 
   return <section className="card next-session-card" aria-label="Next NSE cash market session">
@@ -79,7 +81,7 @@ export default function NextNseSession({ token }: { token: string }) {
       </div>
       <div className="next-session-actions">
         <span className={'pill ' + (verified ? 'positive' : 'muted')}>
-          {verified ? 'Calendar cross-checked' : result?.status === 'PROVISIONAL' ? 'Provisional schedule'
+          {verified ? 'Schedule cross-checked (display only)' : result?.status === 'PROVISIONAL' ? 'Provisional schedule'
             : 'Not verified'}
         </span>
         {session && <strong className="next-session-countdown">{ongoing
@@ -88,6 +90,20 @@ export default function NextNseSession({ token }: { token: string }) {
         <button className="button" type="button" disabled={loading}
           onClick={() => { void reload(true); }}>{loading ? 'Checking…' : 'Refresh calendar'}</button>
       </div>
+    </div>
+    <div className={'next-session-execution ' + (special ? 'special' : '')}
+      role={special ? 'alert' : 'status'} aria-label="NSE execution authorization status">
+      <strong>{special
+        ? 'SPECIAL SESSION — EXECUTION NOT AUTHORIZED BY CALENDAR'
+        : 'CALENDAR DISPLAY ONLY — EXECUTION NOT AUTHORIZED'}</strong>
+      <span>{execution?.message ||
+        'Session lookup is unavailable. This calendar does not authorize paper or live orders.'}</span>
+      {special && <small>
+        Exchange timing is not security-specific approval. NSE 2026 Muhurat non-CAS
+        continuous trading ends at 3:30 PM IST, while CAS securities end at
+        3:15 PM IST. Special-session paper execution remains subject to separate
+        exchange and instrument checks.
+      </small>}
     </div>
     <div className="next-session-source">
       {session && <span>Annual source: <a href={session.source_url} target="_blank"

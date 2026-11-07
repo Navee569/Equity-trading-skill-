@@ -47,6 +47,18 @@ class NextNseSessionTests(TestCase):
         self.assertFalse(row["active"])
         self.assertTrue(result["display_only"])
         self.assertTrue(result["execution_calendar_unchanged"])
+        self.assertEqual(result["execution_authorization"]["state"],
+                         "NOT_AUTHORIZED_BY_CALENDAR")
+        self.assertEqual(result["execution_authorization"]["reason_code"],
+                         "SPECIAL_SESSION_REQUIRES_SEPARATE_VALIDATION")
+        self.assertFalse(result["execution_authorization"]
+                         ["paper_execution_granted_by_calendar"])
+        self.assertFalse(result["execution_authorization"]
+                         ["live_execution_granted_by_calendar"])
+        self.assertFalse(result["execution_authorization"]
+                         ["security_specific_eligibility_verified"])
+        self.assertEqual(row["security_timing_scope"], "NON_CAS_REFERENCE")
+        self.assertFalse(row["security_specific_eligibility_verified"])
 
     def test_preopen_not_marked_continuous_trading(self):
         before = datetime(2026, 11, 8, 14, 10, tzinfo=IST)
@@ -56,6 +68,10 @@ class NextNseSessionTests(TestCase):
         active = cal.next_session(self.root, now=before.replace(hour=14, minute=21))
         self.assertTrue(active["session"]["active"])
         self.assertEqual(active["session"]["kind"], "SPECIAL")
+        self.assertEqual(active["execution_authorization"]["state"],
+                         "NOT_AUTHORIZED_BY_CALENDAR")
+        self.assertFalse(active["execution_authorization"]
+                         ["paper_execution_granted_by_calendar"])
 
     def test_next_regular_after_special_and_tuesday_closure(self):
         first = datetime(2026, 11, 8, 15, 31, tzinfo=IST)
@@ -78,6 +94,8 @@ class NextNseSessionTests(TestCase):
         self.assertEqual(result["session"]["kind"], "SPECIAL")
         self.assertEqual(result["session"]["start"], "12:20")
         self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(result["execution_authorization"]["reason_code"],
+                         "SPECIAL_SESSION_REQUIRES_SEPARATE_VALIDATION")
 
     def test_public_holiday_source_override_blocks_another_weekday(self):
         before = datetime(2026, 11, 11, 17, tzinfo=IST)
@@ -128,6 +146,10 @@ class NextNseSessionTests(TestCase):
         result = cal.next_session(self.root, now=before, fetcher=failed)
         self.assertEqual(result["status"], "UNAVAILABLE")
         self.assertIsNone(result["session"])
+        self.assertEqual(result["execution_authorization"]["reason_code"],
+                         "NO_TRUSTWORTHY_UPCOMING_SESSION")
+        self.assertFalse(result["execution_authorization"]
+                         ["paper_execution_granted_by_calendar"])
 
     def test_reject_malformed_source_without_replacing_good_cache(self):
         now = datetime(2026, 11, 7, 11, 30, tzinfo=IST)
@@ -158,6 +180,10 @@ class NextNseSessionTests(TestCase):
                 self.assertEqual(result.status_code, 200)
                 self.assertEqual(result.json()["session"]["date"], "2026-11-08")
                 self.assertTrue(result.json()["display_only"])
+                self.assertEqual(result.json()["execution_authorization"]["state"],
+                                 "NOT_AUTHORIZED_BY_CALENDAR")
+                self.assertFalse(result.json()["execution_authorization"]
+                                 ["paper_execution_granted_by_calendar"])
             query.assert_called_once_with(self.root, refresh=False)
 
 

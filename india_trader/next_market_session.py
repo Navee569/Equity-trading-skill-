@@ -241,6 +241,43 @@ def _combine_candidate(day, annual, timed, revisions, calendar_item=None):
     }, "CONFLICT" if holiday_conflict else "DATE_API_DISCOVERY"
 
 
+def _execution_authorization(session):
+    """F-07: this read-only schedule never confers execution permission.
+
+    A VERIFIED schedule confirms timing evidence, not an instrument-specific
+    execution window, live exchange status, or a broker/strategy order gate.
+    This metadata is deliberately never consulted by execution engines.
+    """
+    special = bool(session and session["kind"] == "SPECIAL")
+    if session is None:
+        reason = "NO_TRUSTWORTHY_UPCOMING_SESSION"
+        explanation = ("No trustworthy upcoming NSE cash session was established. "
+                       "No trading permission can be inferred from this calendar.")
+    elif special:
+        reason = "SPECIAL_SESSION_REQUIRES_SEPARATE_VALIDATION"
+        explanation = (
+            "Announced NSE special-session hours are for display only. "
+            "This calendar does not authorize Intraday, Swing or Positional "
+            "paper orders. Exchange-, security- and strategy-specific validation "
+            "is required before separately enabling special-session execution.")
+    else:
+        reason = "CALENDAR_NOT_AN_EXECUTION_GATE"
+        explanation = (
+            "Expected NSE cash hours are informational, not an order authorization. "
+            "Intraday, Swing and Positional paper execution still requires "
+            "independent market-day, time, instrument and fresh-data checks.")
+    return {
+        "state": "NOT_AUTHORIZED_BY_CALENDAR",
+        "scope": "DISPLAY_ONLY",
+        "paper_execution_granted_by_calendar": False,
+        "live_execution_granted_by_calendar": False,
+        "security_specific_eligibility_verified": False,
+        "strategy_execution_gates_unchanged": True,
+        "reason_code": reason,
+        "message": explanation,
+    }
+
+
 def next_session(root, *, now=None, fetcher=None, refresh=False,
                  timing_fetcher=None, rss_fetcher=None):
     """Return the current/next NSE cash session, independently crosschecked.
@@ -303,6 +340,13 @@ def next_session(root, *, now=None, fetcher=None, refresh=False,
         candidate["start_at"] = opening.isoformat()
         candidate["end_at"] = closing.isoformat()
         candidate["active"] = opening <= now < closing
+        # The pinned 2026 NSE circular publishes a non-CAS reference close;
+        # CAS securities have a different continuous-session cutoff. No
+        # instrument-specific trade eligibility is inferred by this API.
+        candidate["security_timing_scope"] = (
+            "NON_CAS_REFERENCE" if day.isoformat() in OFFICIAL_SPECIAL_SESSIONS
+            else "GENERIC_NSE_CASH_REFERENCE")
+        candidate["security_specific_eligibility_verified"] = False
         selected, selected_status = candidate, state
         break
     source_row = (checks["days"].get(selected["date"]) if checks and selected else None)
@@ -339,6 +383,7 @@ def next_session(root, *, now=None, fetcher=None, refresh=False,
         "calendar_health": health,
         "calendar_retrieved_at": calendar.get("retrieved_at") if calendar else None,
         "display_only": True, "execution_calendar_unchanged": True,
+        "execution_authorization": _execution_authorization(selected),
         "crosscheck": crosscheck,
     }
     if not selected:

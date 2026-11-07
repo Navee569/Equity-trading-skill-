@@ -1,7 +1,11 @@
 # NSE next-session crosscheck: annual, date-specific, NSE circulars
 
-Scope: authenticated dashboard **display only**. No changes to Intraday ORB,
-Swing, Positional, paper broker, risk, market-hours eligibility or order APIs.
+Scope: authenticated dashboard **display only**. F-07 audit remediation adds
+an explicit, strongly visible `execution_authorization` status: 
+`NOT_AUTHORIZED_BY_CALENDAR` for both regular and special sessions.
+A verified timing is **never** an order authorization. No changes to Intraday
+ORB, Swing, Positional, paper broker, risk, market-hours eligibility or order
+APIs.
 
 ## Reliable sources and limitations
 
@@ -56,6 +60,17 @@ No guarantee of instant or exhaustive official circular coverage.
 - Feature only displays expected sessions. Even if a special day is
   shown, execution eligibility is unchanged. Enabling paper trading for
   that special day is a separate development and validation change.
+- `execution_authorization` explicitly marks schedule evidence as
+  `NOT_AUTHORIZED_BY_CALENDAR` and gives a reason for a special session,
+  regular session, or unavailable schedule. Both `paper_execution_granted_by_calendar`
+  and `live_execution_granted_by_calendar` are always false.
+- The session identifies its reference timing basis: 2026 Muhurat is
+  `NON_CAS_REFERENCE` (15:30 IST non-CAS continuous close; 15:15 CAS).
+  Other sessions use `GENERIC_NSE_CASH_REFERENCE`. No instrument-specific
+  eligibility is verified by the calendar API, including future-year sessions.
+- The banner renders the execution warning next to the date/time; the
+  crosscheck pill now says `Schedule cross-checked (display only)`, not
+  an implied trading approval.
 - Cache writes contain public schedule data, never credentials.
 
 ## Regression and acceptance
