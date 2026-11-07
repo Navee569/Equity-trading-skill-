@@ -95,6 +95,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     """
     if strategy not in ("swing", "positional"):
         raise OvernightError("UNKNOWN_OVERNIGHT_PROTECTION_STRATEGY")
+    cycle_started = clock_time.monotonic()
     root = Path(root)
     observed = _clock(now)
     result = {"status": "MONITOR_OK", "strategy": strategy,
@@ -124,11 +125,15 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     if expired:
                         result["entry_events"].append(expired)
         result["status"] = "MARKET_CLOSED"
+        result["cycle_duration_ms"] = round(
+            (clock_time.monotonic() - cycle_started) * 1000, 2)
         _persist_health(root, result)
         return result
     path = _path(root, strategy)
     if not path.is_file():
         result["status"] = "ACCOUNT_NOT_INITIALIZED"
+        result["cycle_duration_ms"] = round(
+            (clock_time.monotonic() - cycle_started) * 1000, 2)
         _persist_health(root, result)
         return result
     if manager is None:
@@ -160,6 +165,18 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["alerts"].append({"ticker": ticker,
                                           "status": "QUOTE_BEFORE_POSITION_ENTRY"})
                 continue
+            previous_mark = state["last_marks"].get(ticker, {})
+            if previous_mark.get("mark_kind") == "LIVE_INTRADAY_BROKER":
+                try:
+                    last_observed = _stamp(previous_mark["at"])
+                except (OvernightError, ValueError, KeyError, TypeError):
+                    result["alerts"].append({
+                        "ticker": ticker, "status": "PREVIOUS_MARK_UNVERIFIED"})
+                    continue
+                if stamp < last_observed:
+                    result["alerts"].append({
+                        "ticker": ticker, "status": "QUOTE_OUT_OF_ORDER"})
+                    continue
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
@@ -221,6 +238,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "execution_model": "MARKET_HOURS_PAPER_DEPTH"},
                     checked)
                 _save(path, state)
+            result["last_exit_trigger_at"] = order["submitted_at"]
+            result["last_exit_source_quote_at"] = doc["time"]
             remaining = order["quantity"] - order["filled_quantity"]
             if (order.get("reason") == "TARGET" and
                     (target is None or dec(doc["bid"]) < target)) or (
@@ -237,7 +256,13 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 fill_at = _clock(real_clock())
                 fill = broker.fill(order, fill_at, doc, volume, bar_start)
                 if fill is not None:
-                    result["fills"].append(fill)
+                    result["last_exit_fill_at"] = fill_at.isoformat()
+                    result["fills"].append({
+                        **fill, "trigger_at": order["submitted_at"],
+                        "quote_at": doc["time"],
+                        "fill_at": fill_at.isoformat(),
+                        "quote_to_fill_seconds": round(
+                            (fill_at - stamp).total_seconds(), 3)})
                     _save(path, state)
             except (FeedUnavailable, OvernightError, ValueError, TypeError,
                     KeyError, IndexError, OSError):
@@ -261,17 +286,28 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                                                       "EXECUTABLE_EVIDENCE_UNAVAILABLE")
                                    for e in result["entry_events"])
                             else "MONITOR_OK")
+        prior_protection = state.get(strategy + "_protection") or {}
         state[strategy + "_protection"] = {
             "at": _clock(real_clock()).isoformat(),
+            "last_exit_trigger_at": (result.get("last_exit_trigger_at") or
+                                     prior_protection.get("last_exit_trigger_at")),
+            "last_exit_fill_at": (result.get("last_exit_fill_at") or
+                                  prior_protection.get("last_exit_fill_at")),
+            "last_exit_source_quote_at": (result.get("last_exit_source_quote_at") or
+                                          prior_protection.get("last_exit_source_quote_at")),
             "status": result["status"],
             "alerts": result["alerts"][-20:],
             "pending_exits": result["pending_exits"][-20:],
             "fills": len(result["fills"]),
+            "cycle_duration_ms": round(
+                (clock_time.monotonic() - cycle_started) * 1000, 2),
             "entry_events": result["entry_events"][-20:],
             "research_target_observations": result.get("research_target_observations", [])[-20:]}
         reconcile(state)
         _save(path, state)
     result["at"] = _clock(real_clock()).isoformat()
+    result["cycle_duration_ms"] = round(
+        (clock_time.monotonic() - cycle_started) * 1000, 2)
     _persist_health(root, result)
     return result
 

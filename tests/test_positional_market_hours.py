@@ -142,6 +142,35 @@ class PositionalProtectionTests(TestCase):
                 self.assertEqual(before["positions"], self.state()["positions"])
                 self.assertEqual(len(before["orders"]), len(self.state()["orders"]))
 
+    def test_out_of_order_broker_quote_cannot_trigger_past_stop(self):
+        # A newer valid observation arrived first. A different provider
+        # subsequently returns a still-fresh but earlier stop breach.
+        self.cycle(TapeFeed(NOW, self.reference))
+        old_mark = self.state()["last_marks"][NAME]["at"]
+        future = NOW + timedelta(seconds=3)
+        stale_tape = TapeFeed(NOW - timedelta(seconds=3), self.stop()-2)
+        result = self.cycle(stale_tape, future)
+        self.assertIn("QUOTE_OUT_OF_ORDER",
+                      [x["status"] for x in result["alerts"]])
+        self.assertEqual(result["fills"], [])
+        self.assertEqual(self.state()["last_marks"][NAME]["at"], old_mark)
+        self.assertTrue(self.state()["positions"])
+
+    def test_monitor_records_distinct_trigger_fill_and_elapsed_time(self):
+        stop=self.stop()
+        result=self.cycle(TapeFeed(NOW, stop-1, qty=1))
+        fill=result["fills"][0]
+        self.assertEqual(fill["trigger_at"], result["last_exit_trigger_at"])
+        self.assertEqual(fill["fill_at"], result["last_exit_fill_at"])
+        self.assertTrue(fill["quote_at"])
+        self.assertGreaterEqual(fill["quote_to_fill_seconds"], 0)
+        self.assertGreaterEqual(result["cycle_duration_ms"], 0)
+        status=self.state()["positional_protection"]
+        self.assertEqual(status["last_exit_fill_at"], fill["fill_at"])
+        view=ov.overview(self.root,"positional")
+        self.assertEqual(view["positional_protected_positions"][0]["last_exit_fill_at"],
+                         fill["fill_at"])
+
     def test_overnight_gap_below_stop_uses_current_bid_and_slippage(self):
         stop = self.stop()
         result = self.cycle(TapeFeed(NOW, stop * 0.9))

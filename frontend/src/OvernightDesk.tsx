@@ -93,6 +93,11 @@ export default function OvernightDesk({data,strategy,token}:{
           {strategy==='positional'?' Weekly Clenow rankings continue after EOD; protective stops run independently.':' Swing signals still use the original EOD rules.'}
           The legacy next-completed-close execution model remains the default.
           Quotes are not guaranteed executable, and pending exits are not completed sales.</p>
+        <p className="hint">Last protective trigger: {stamp(protection?.last_exit_trigger_at)} ·
+          Quote time: {stamp(protection?.last_exit_source_quote_at)} ·
+          Last modeled SELL fill: {stamp(protection?.last_exit_fill_at)} ·
+          Monitor cycle: {protection?.cycle_duration_ms?.toFixed(1)||'—'} ms
+          (observed runtime, not broker execution latency).</p>
         {!!protection?.alerts?.length && <div className="notice" role="status">
           Attention: {protection.alerts.map(x=>x.ticker+': '+x.status).join('; ')}
         </div>}
@@ -143,7 +148,10 @@ export default function OvernightDesk({data,strategy,token}:{
           {account.accounting.open_positions.length?<div className="stack-list">
             {account.accounting.open_positions.map((p)=><div className="list-row" key={p.ticker}>
               <div><strong>{p.ticker}</strong><small>{p.quantity} shares · average {money(p.average_cost_inr)}</small>
-                <small>Stop {money(p.trailing_stop_inr??p.stop_inr)} · target {money(p.target_inr)}</small></div>
+                <small>Stop {money(p.trailing_stop_inr??p.stop_inr)} ·
+                  {strategy==='positional'?'Synthetic 3R research reference: ':'Target: '}
+                  {money(p.target_inr)}
+                  {strategy==='positional'?' (no automatic profit SELL)':''}</small></div>
                 <span className="pill">HELD</span></div>)}</div>:
               <p className="hint">No current paper holdings.</p>}
           <p className="hint">Last settlement: {account.last_settlement_session||'never'} ·
