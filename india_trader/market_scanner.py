@@ -125,7 +125,7 @@ def trading_day(d, *, now=None, root="."):
             return True, ""
         if observed_session_day(d, root=root, now=clock):
             return True, "verified NSE cash day completed"
-        if time(9, 15) <= clock.time() < time(15, 30):
+        if OPEN <= clock.time() < DAILY_CLOSE:
             return False, "live NSE cash-session status not verified"
     if d.year in CALENDAR_YEARS:
         if d.weekday() >= 5:

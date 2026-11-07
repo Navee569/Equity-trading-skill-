@@ -991,9 +991,10 @@ class PaperLifecycle:
                     KeyError, IndexError, OSError) as exc:
                 report["entry_wait"].append({"ticker": order["ticker"],
                                              "reason": type(exc).__name__})
-        if not no_provider and not read_control(control_path(self.state_path))["halted"] and \
+        if (not no_provider and
+                not read_control(control_path(self.state_path))["halted"] and
                 bounds is not None and
-                max(bounds[0], time(9, 30)) <= now.time() < self._flat_by(now):
+                max(bounds[0], time(9, 30)) <= now.time() < self._flat_by(now)):
             try:
                 engine = _read(engine_path, "market engine state")
                 if engine.get("day") != now.date().isoformat() or \
