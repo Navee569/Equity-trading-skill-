@@ -8,6 +8,7 @@ import type { CredentialState, AIKeyStatus, AIModel, AIProviderName } from './ap
 import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, PaperConfig, Position, Snapshot } from './types';
 import OvernightDesk from './OvernightDesk';
 import OvernightSettings from './OvernightSettings';
+import NextNseSession from './NextNseSession';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_TIME__: string;
@@ -854,6 +855,7 @@ export default function App() {
       </div></header>
       <main className="content"><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
         <h1>{currentTab.label}</h1></div><div className="asof">Updated {when(data.as_of)}</div></div>
+        <NextNseSession token={token} />
         {tab === 'dashboard' && <Dashboard data={data} />}
         {tab === 'scanner' && <Scanner data={data} />}
         {tab === 'debate' && <Debate data={data} />}

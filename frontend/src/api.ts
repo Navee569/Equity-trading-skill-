@@ -1,4 +1,14 @@
-import type { Snapshot } from './types';
+import type { Snapshot, NseNextSession } from './types';
+
+export async function nextNseSession(token: string, refresh = false): Promise<NseNextSession> {
+  const response = await fetch('/api/market/next-session' + (refresh ? '?refresh=true' : ''), {
+    headers: { Authorization: `Bearer ${token}` }, cache: 'no-store',
+  });
+  if (!response.ok) throw new Error(response.status === 401
+    ? 'Dashboard access required' : 'Exchange calendar source unavailable');
+  return response.json() as Promise<NseNextSession>;
+}
+
 
 function headers(token: string): HeadersInit {
   return { Authorization: `Bearer ${token}` };

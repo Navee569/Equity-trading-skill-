@@ -244,6 +244,35 @@ export interface NotificationConfig {
 }
 
 
+
+export interface NseNextSession {
+  status: 'VERIFIED' | 'PROVISIONAL' | 'UNAVAILABLE';
+  exchange: 'NSE';
+  segment: 'EQUITY_CASH';
+  timezone: 'Asia/Kolkata';
+  as_of: string;
+  calendar_health: 'FRESH' | 'STALE' | 'OFFLINE';
+  calendar_retrieved_at: string | null;
+  display_only: true;
+  execution_calendar_unchanged: true;
+  warning: string;
+  session: null | {
+    date: string;
+    kind: 'NORMAL' | 'SPECIAL';
+    description: string;
+    start: string;
+    end: string;
+    start_at: string;
+    end_at: string;
+    active: boolean;
+    source: string;
+    source_url: string;
+    confidence: string;
+    source_conflict: boolean;
+    notice: string | null;
+  };
+}
+
 export type OvernightKind = 'swing' | 'positional';
 export interface OvernightAutomationConfig {
   mode: 'PAPER_ONLY'; automation_enabled: boolean; universe_enabled: boolean;

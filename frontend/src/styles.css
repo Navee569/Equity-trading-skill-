@@ -36,3 +36,17 @@ th,.position-prices small,.agent-card small,.decision-meta,.empty,.bar-slot smal
 .alert-box{background:#4d3236;color:#ffd2ca}.lock-button{color:#c0e8df}.candidate-facts small,.candidate-end small{color:#a6c4c2}
 @media(max-width:1100px){.settings-layout{grid-template-columns:1fr}.settings-nav{display:flex;position:static;overflow-x:auto;max-height:none;padding-bottom:10px;margin-bottom:12px}.settings-nav button{min-width:155px}.guide-grid{grid-template-columns:1fr}}
 @media(max-width:760px){.settings-heading h2{font-size:1.45rem}.settings-nav button{min-width:145px}.settings-main .panel{padding:18px}.settings-main .form-grid{grid-template-columns:1fr}.guide-grid{gap:8px}}
+
+/* Verified NSE next-session schedule; display only, not a trading gate. */
+.next-session-card{padding:19px 23px;margin:0 0 21px;border-color:#35656b;background:linear-gradient(120deg,#133942,#173b48 60%,#112b39)}
+.next-session-main{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+.next-session-main h2{margin:8px 0 6px;font-size:1.28rem;color:#e7f8f4}
+.next-session-main .hint{margin-bottom:8px}
+.next-session-actions{display:flex;flex-direction:column;gap:10px;align-items:flex-end;white-space:nowrap}
+.next-session-countdown{font-size:.83rem;color:#95e3c9}
+.next-session-note{font-size:.77rem;line-height:1.5;color:#c7e2d9;margin:7px 0}
+.next-session-warning{font-size:.77rem;color:#f3bfae;margin:8px 0;line-height:1.45}
+.next-session-smallprint{color:#a3bec1;font-size:.69rem;margin:8px 0 0;line-height:1.45}
+.next-session-source{display:flex;flex-wrap:wrap;gap:7px 20px;border-top:1px solid #315663;padding-top:11px;margin-top:11px;color:#9ec2bf;font-size:.69rem}
+.next-session-source a{color:#a2edcc;text-decoration:underline}
+@media(max-width:760px){.next-session-card{padding:17px}.next-session-main{flex-direction:column;gap:8px}.next-session-main h2{font-size:1.18rem}.next-session-actions{align-items:flex-start;flex-direction:row;flex-wrap:wrap;white-space:normal;align-items:center}.next-session-countdown{font-size:.75rem}.next-session-source{flex-direction:column;gap:5px}}

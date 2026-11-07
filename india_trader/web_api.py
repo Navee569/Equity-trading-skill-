@@ -124,6 +124,13 @@ def create_app(root=None, token=None, frontend_dist=None):
     def overview():
         return snapshot(root)
 
+    @app.get("/api/market/next-session", dependencies=[Depends(authorize)])
+    def next_nse_cash_session(refresh: bool = False):
+        # Separate bounded, cached lookup: never block the 5-second SSE stream
+        # on an external exchange-calendar request.
+        from .next_market_session import next_session
+        return next_session(root, refresh=refresh)
+
     @app.get("/healthz", include_in_schema=False)
     def healthz():
         return {"status": "ok", "paper_only": True}
