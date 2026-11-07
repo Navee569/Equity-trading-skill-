@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from india_trader.core import IST
 from india_trader import market_session_runtime as live
@@ -141,8 +142,9 @@ class DynamicNseSessionProof(TestCase):
 
     def test_regular_weekday_requires_fresh_status_in_live_window(self):
         weekday = datetime(2026, 11, 5, 11, 0, 20, tzinfo=IST)
-        self.assertFalse(market_scanner.trading_day(
-            weekday.date(), now=weekday, root=self.root)[0])
+        with patch("india_trader.market_scanner._system_clock", return_value=weekday):
+            self.assertFalse(market_scanner.trading_day(
+                weekday.date(), now=weekday, root=self.root)[0])
         fresh = self.certify(weekday, schedule=fake_schedule(
             weekday, start="09:15", end="15:30", kind="NORMAL",
             scope="GENERIC_NSE_CASH_REFERENCE"))

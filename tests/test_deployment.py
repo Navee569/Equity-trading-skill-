@@ -169,7 +169,7 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         compose = yaml.safe_load((root / "compose.yaml").read_text(encoding="utf-8"))
         services = compose["services"]
-        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper",
+        self.assertEqual(set(services), {"database", "orchestrator", "scanner", "committee", "paper", "session_runtime",
                                          "swing_monitor", "positional_monitor", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance"})
         self.assertEqual(services["frontend"]["ports"],

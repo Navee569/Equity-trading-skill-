@@ -199,7 +199,7 @@ class LocalPaperBroker:
                 local_now.date(), now=local_now,
                 root=self.settings.get("session_root", "."))
             if not bounds or not bounds[0] <= local_now.time() < bounds[1]:
-                raise ValueError("paper fill outside verified NSE continuous cash session")
+                raise ValueError("paper fill outside supported NSE continuous cash session (unverified or closed)")
             age = (now - quote_time).total_seconds()
             if (quote_time.astimezone(IST).date() != local_now.date() or
                     not 0 <= age <= self.settings.get("max_quote_age_seconds", 30)):

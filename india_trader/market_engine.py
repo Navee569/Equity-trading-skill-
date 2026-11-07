@@ -456,15 +456,13 @@ class ContinuousMarketEngine:
         broad = None
         detail = None
         if active and first_broad <= now.time() < last_signal:
-            broad_slot = int((datetime.combine(now.date(), now.time()) -
-                              start).total_seconds() // 300)
+            broad_slot = int((now - start).total_seconds() // 300)
             if self.state["last_broad_slot"] != broad_slot:
                 broad = self._broad(now)
                 self.state["last_broad_slot"] = broad_slot
                 self.state["last_broad"] = {"at": now.isoformat(), "counts": broad}
         if active and now.time() < last_signal:
-            detail_slot = int((datetime.combine(now.date(), now.time()) -
-                               start).total_seconds() // 60)
+            detail_slot = int((now - start).total_seconds() // 60)
             if self.state["last_detail_slot"] != detail_slot:
                 detail = self._detail(now)
                 self.state["last_detail_slot"] = detail_slot

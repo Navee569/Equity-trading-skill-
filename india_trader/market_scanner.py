@@ -108,6 +108,11 @@ def parse_hhmm(text, flag="--at"):
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
+def _system_clock():
+    """Actual local exchange clock (patchable in deterministic unit tests)."""
+    return datetime.datetime.now(IST)
+
+
 def trading_day(d, *, now=None, root="."):
     """NSE cash day: historical conservative calendar; current live proof.
 
@@ -128,7 +133,7 @@ def trading_day(d, *, now=None, root="."):
         # Historical replay/test clocks remain deterministic. Require fresh
         # exchange-status proof for the *actual* local market date, never
         # mistake a simulated past timestamp for today's live session.
-        wall = datetime.datetime.now(IST)
+        wall = _system_clock()
         if d == wall.date() and OPEN <= wall.time() < DAILY_CLOSE:
             return False, "live NSE cash-session status not verified"
     if d.year in CALENDAR_YEARS:
