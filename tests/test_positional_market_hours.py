@@ -148,7 +148,9 @@ class PositionalProtectionTests(TestCase):
         self.cycle(TapeFeed(NOW, self.reference))
         old_mark = self.state()["last_marks"][NAME]["at"]
         future = NOW + timedelta(seconds=3)
-        stale_tape = TapeFeed(NOW - timedelta(seconds=3), self.stop()-2)
+        # The feed's scheduler receives the new cycle clock; simulate a
+        # provider event with a 7s age (fresh, but older than the saved mark).
+        stale_tape = TapeFeed(future, self.stop()-2, quote_offset=7)
         result = self.cycle(stale_tape, future)
         self.assertIn("QUOTE_OUT_OF_ORDER",
                       [x["status"] for x in result["alerts"]])
