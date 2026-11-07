@@ -66,9 +66,12 @@ class PaperAccountingTests(unittest.TestCase):
                                "target_inr": 120.0, "risk_cap_inr": 5000.0,
                                "risk_fingerprint": "paper-test", "expires_at":
                                (DAY + timedelta(minutes=3)).isoformat()}, DAY)
-        quote = {"price": 100.0, "provider": "UPSTOX", "time": DAY.isoformat()}
+        quote = {"ticker": "RELIANCE.NS", "price": 100.0, "bid": 99.95,
+                 "ask": 100.05, "bid_quantity": 1000, "ask_quantity": 1000,
+                 "provider": "UPSTOX", "time": DAY.isoformat()}
         first = broker.fill(order, DAY, quote, 500, "2026-10-28T09:40:00+05:30")
-        second = broker.fill(order, DAY + timedelta(minutes=1), quote, 500,
+        second = broker.fill(order, DAY + timedelta(minutes=1),
+                             {**quote, "time": (DAY + timedelta(minutes=1)).isoformat()}, 500,
                              "2026-10-28T09:41:00+05:30")
         self.assertEqual((first["quantity"], second["quantity"]), (50, 50))
         self.assertEqual(first["charges"]["brokerage_inr"], 20)
@@ -92,7 +95,9 @@ class PaperAccountingTests(unittest.TestCase):
                     (DAY + timedelta(minutes=3)).isoformat()}
         first = broker.submit(proposal("RELIANCE.NS"), DAY)
         broker.submit(proposal("TCS.NS"), DAY)
-        quote = {"price": 100.0, "provider": "UPSTOX", "time": DAY.isoformat()}
+        quote = {"ticker": "RELIANCE.NS", "price": 100.0, "bid": 99.95,
+                 "ask": 100.05, "bid_quantity": 1000, "ask_quantity": 1000,
+                 "provider": "UPSTOX", "time": DAY.isoformat()}
         self.assertIsNone(broker.fill(first, DAY, quote, 100,
                                       "2026-10-28T09:40:00+05:30"))
         self.assertEqual(first["status"], "CANCELLED")

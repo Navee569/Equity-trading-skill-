@@ -697,9 +697,7 @@ class MarketDataManager:
             if require_fresh and provider in ("UPSTOX", "FYERS") and self.stream_cache_path:
                 from .stream_cache import fresh_quote
                 streamed = fresh_quote(self.stream_cache_path, ticker, _clock(self.now), max_age_seconds)
-                if (streamed and streamed["provider"] == provider and
-                        type(streamed.get("bid_quantity")) is int and
-                        type(streamed.get("ask_quantity")) is int):
+                if streamed and streamed["provider"] == provider:
                     try:
                         self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE",
                                                  require_open=True)
