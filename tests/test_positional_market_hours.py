@@ -294,12 +294,15 @@ class PositionalProtectionTests(TestCase):
         self.assertEqual(view["live_mark_fresh_positions"], 1)
         self.assertIsNotNone(view["positional_protection"])
 
+        # TapeFeed timestamps its quote one second before NOW; measure
+        # the freshness boundary from the actual provider timestamp.
+        quote_at = datetime.fromisoformat(row["market_price_at"])
         boundary = ov.overview(self.root, "positional",
-                               now=NOW + timedelta(seconds=30))
+                               now=quote_at + timedelta(seconds=30))
         self.assertEqual(boundary["positional_protected_positions"][0]
                          ["market_mark_status"], "FRESH")
         expired = ov.overview(self.root, "positional",
-                              now=NOW + timedelta(seconds=31))
+                              now=quote_at + timedelta(seconds=31))
         stale = expired["positional_protected_positions"][0]
         self.assertEqual(stale["market_mark_status"], "STALE")
         self.assertIsNone(stale["market_price_inr"])
