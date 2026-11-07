@@ -21,7 +21,8 @@ MAX_EVENT_BYTES = 8_000_000
 MAX_REPLAY_AGE = timedelta(hours=8)
 MAX_QUOTE_AGE = timedelta(seconds=30)
 _LOCK = Lock()
-_PEAKS = {}  # (state root, strategy, signal, entry) prevents cross-project leaks
+PEAK_STATE_BYTES = 256_000
+MAX_PEAK_ITEMS = 500  # bounded per repository, independent of process restarts
 _RECORDED = set()  # contains normalized journal-path identifiers for deduplication
 _LOADED_DAYS = {}  # journal-path -> (file size, mtime_ns) last read under file lock
 TRAILING_PCT = 8  # same protective percentage as swing_protection monitor
@@ -59,16 +60,94 @@ def _read_ledger(state_dir, strategy):
         return None
 
 
-def _event_for(position, strategy, quote, received, state_dir):
+def _peak_file(state_dir):
+    return Path(state_dir) / 'overnight-stream-peaks.json'
+
+
+def _peak_id(strategy, position):
+    """A position incarnation, not its ticker, owns a recorded high."""
+    return hashlib.sha256(json.dumps([
+        strategy, position['ticker'], position['signal_id'], position['opened_at']
+    ], separators=(',', ':')).encode()).hexdigest()
+
+
+def _read_peaks(path):
+    if path.is_symlink():
+        raise JournalError('durable trailing peak path is a symlink')
+    if not path.exists():
+        return {'version': 1, 'positions': {}}
+    if not path.is_file() or path.stat().st_size > PEAK_STATE_BYTES:
+        raise JournalError('durable trailing peak file unavailable or oversized')
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        if (not isinstance(doc, dict) or doc.get('version') != 1 or
+                not isinstance(doc.get('positions'), dict) or
+                len(doc['positions']) > MAX_PEAK_ITEMS):
+            raise ValueError('invalid trailing peaks')
+        return doc
+    except (OSError, ValueError, TypeError, UnicodeError) as exc:
+        raise JournalError('unverifiable durable trailing peaks') from exc
+
+
+def _write_peaks(path, doc):
+    """Atomically persist higher observed prices before interpreting a breach."""
+    if path.is_symlink():
+        raise JournalError('durable trailing peak path is a symlink')
+    raw = (json.dumps(doc, allow_nan=False, sort_keys=True) + '\n').encode()
+    if len(raw) > PEAK_STATE_BYTES:
+        raise JournalError('durable trailing peak capacity exceeded')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.' + os.urandom(8).hex() + '.tmp')
+    try:
+        with temp.open('xb') as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise JournalError('durable trailing peak path replaced by symlink')
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def persisted_high_water(state_dir, strategy, position, quote_at=None):
+    """Recover a persisted stream high after restart, without future lookahead."""
+    if strategy not in ('swing', 'positional'):
+        raise JournalError('unsupported peak portfolio')
+    base = float(position['high_water_inr'])
+    if not math.isfinite(base) or base <= 0:
+        raise JournalError('invalid position high')
+    path = _peak_file(state_dir)
+    with _state_lock(path):
+        doc = _read_peaks(path)
+    row = doc['positions'].get(_peak_id(strategy, position))
+    if row is None:
+        return base
+    if (not isinstance(row, dict) or row.get('strategy') != strategy or
+            row.get('ticker') != position['ticker'] or
+            row.get('signal_id') != position['signal_id'] or
+            row.get('opened_at') != position['opened_at'] or
+            type(row.get('high_water')) not in (int, float) or
+            not math.isfinite(row['high_water']) or row['high_water'] <= 0):
+        raise JournalError('durable trailing peak identity mismatch')
+    peak_at = _instant(row['source_quote_at'])
+    if peak_at < _instant(position['opened_at']):
+        raise JournalError('durable trailing peak predates position')
+    if quote_at is not None:
+        at = quote_at.astimezone(IST) if isinstance(quote_at, datetime) else _instant(quote_at)
+        if peak_at > at:
+            return base
+    return max(base, float(row['high_water']))
+
+
+def _event_for(position, strategy, quote, received, running_high):
     if not isinstance(position, dict) or position.get('ticker') != quote['ticker']:
         return None
     if _instant(position['opened_at']) > _instant(quote['time']):
         return None
-    key = (str(Path(state_dir).resolve()), strategy, position['signal_id'],
-           position['opened_at'])
     prior_high = float(position['high_water_inr'])
-    running_high = max(prior_high, _PEAKS.get(key, prior_high), float(quote['price']))
-    _PEAKS[key] = running_high
+    if not math.isfinite(running_high) or running_high < prior_high:
+        raise JournalError('invalid recovered trailing high')
     stop = max(float(position['stop_inr']),
                float(position.get('trailing_stop_inr', position['stop_inr'])),
                round(running_high * (1 - TRAILING_PCT / 100), 2))
@@ -124,17 +203,65 @@ def capture_crossings(state_dir, quote, received):
     except (KeyError, ValueError, TypeError, OverflowError) as exc:
         raise JournalError('invalid streaming evidence') from exc
     events = []
-    for strategy in ('swing', 'positional'):
-        ledger = _read_ledger(state_dir, strategy)
-        if not ledger:
-            continue
-        for position in ledger.get('positions', ()):
-            try:
-                event = _event_for(position, strategy, quote, received, state_dir)
-            except (ValueError, TypeError, KeyError, OverflowError):
+    # The previous RAM-only peak cache lost high-water evidence on restart.
+    # Keep one bounded durable snapshot for both isolated strategy ledgers.
+    peak_path = _peak_file(state_dir)
+    with _state_lock(peak_path):
+        peaks = _read_peaks(peak_path)
+        stored = peaks['positions']
+        changed = False
+        for strategy in ('swing', 'positional'):
+            ledger = _read_ledger(state_dir, strategy)
+            if not ledger:
                 continue
-            if event is not None:
-                events.append(event)
+            for position in ledger.get('positions', ()):
+                try:
+                    if position.get('ticker') != quote['ticker']:
+                        continue
+                    identity = _peak_id(strategy, position)
+                    prior = stored.get(identity)
+                    if prior is not None and (
+                            not isinstance(prior, dict) or
+                            prior.get('strategy') != strategy or
+                            prior.get('ticker') != position['ticker'] or
+                            prior.get('signal_id') != position['signal_id'] or
+                            prior.get('opened_at') != position['opened_at'] or
+                            type(prior.get('high_water')) not in (int, float) or
+                            not math.isfinite(prior['high_water']) or
+                            prior['high_water'] <= 0):
+                        raise JournalError('invalid persisted stream high')
+                    stamp = _instant(quote['time'])
+                    if prior is not None and stamp < _instant(prior['source_quote_at']):
+                        continue  # never replay a pre-peak quote as a fresh trigger
+                    high = max(float(position['high_water_inr']),
+                               float(prior['high_water']) if prior else 0.0,
+                               float(quote['price']))
+                    if not math.isfinite(high) or high <= 0:
+                        raise JournalError('invalid observed high')
+                    if prior is None or high > prior['high_water']:
+                        stored[identity] = {
+                            'strategy': strategy, 'ticker': position['ticker'],
+                            'signal_id': position['signal_id'],
+                            'opened_at': position['opened_at'],
+                            'source_quote_at': quote['time'], 'high_water': high,
+                        }
+                        changed = True
+                    event = _event_for(position, strategy, quote, received, high)
+                    if event is not None:
+                        events.append(event)
+                except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                    raise JournalError('position peak evidence unavailable') from exc
+            active_ids = {_peak_id(strategy, x) for x in ledger.get('positions', ())
+                          if isinstance(x, dict)}
+            for key, value in list(stored.items()):
+                if (isinstance(value, dict) and value.get('strategy') == strategy
+                        and key not in active_ids):
+                    del stored[key]
+                    changed = True
+        if len(stored) > MAX_PEAK_ITEMS:
+            raise JournalError('durable peak capacity exceeded')
+        if changed:
+            _write_peaks(peak_path, peaks)
     if not events:
         return 0
     # One first-crossing event per position/reason/session, per project root.

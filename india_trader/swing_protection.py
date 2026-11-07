@@ -315,6 +315,18 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
+            # Recover peaks seen between 15s polls; never let a newer stream
+            # observation alter an earlier executable quote's trailing level.
+            from .overnight_trigger_journal import persisted_high_water, JournalError
+            try:
+                previous_high = max(previous_high, dec(persisted_high_water(
+                    root / "trader/state", strategy, position, stamp)))
+            except (JournalError, ValueError, TypeError, KeyError, OSError):
+                result["alerts"].append({
+                    "ticker": ticker, "status": "TRAILING_PEAK_UNAVAILABLE"})
+                metric["outcome"] = "QUOTE_UNUSABLE"
+                _complete_latency(metric, position_started)
+                continue
             high = previous_high
             if stamp >= _stamp(position["opened_at"]):
                 high = max(high, dec(doc["price"]))

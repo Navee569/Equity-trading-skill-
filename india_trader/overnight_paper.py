@@ -964,7 +964,7 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
                 # An old ledger mark remains useful *historical* evidence,
                 # but it cannot be presented as a fresh executable quote.
                 live = display_mark(mark, p, clock,
-                                    max_age_seconds=max_mark_age_seconds)
+                                    max_age_seconds=max_mark_age_seconds, root=root)
                 raw_unrealized = (float(money(
                     (dec(live["price"]) - dec(p["average_cost_inr"])) * p["quantity"]))
                     if live["status"] == "FRESH" else None)

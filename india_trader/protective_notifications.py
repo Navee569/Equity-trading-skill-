@@ -139,7 +139,8 @@ def _collect_source(root, strategy, now):
                                     "TRIGGER_JOURNAL_UNAVAILABLE",
                                     "PREVIOUS_MARK_UNVERIFIED",
                                     "QUOTE_OUT_OF_ORDER",
-                                    "QUOTE_BEFORE_POSITION_ENTRY")):
+                                    "QUOTE_BEFORE_POSITION_ENTRY",
+                                    "TRAILING_PEAK_UNAVAILABLE")):
                             continue
                         if any(x[0] == "ORDER" and x[1] == ticker
                                for x in risks.values()):

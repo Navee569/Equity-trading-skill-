@@ -1,7 +1,7 @@
 """Follow the scanner shortlist with one read-only broker quote socket."""
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ from threading import Thread
 
 from .core import IST
 from .market_engine import _read_state, EngineError
-from .market_scanner import trading_day
+from .market_scanner import session as nse_session
 from .market_data_manager import _valid_ticker
 from .market_streams import ReadOnlyStreamSupervisor
 from .stream_cache import StreamQuoteCache
@@ -51,8 +51,10 @@ class MarketStreamBridge:
              ("UPSTOX_ANALYTICS_TOKEN", "FYERS_APP_ID", "FYERS_ACCESS_TOKEN")},
             sort_keys=True).encode("utf-8")).digest()
         now = self.now().astimezone(IST)
-        eligible = trading_day(now.date())[0]
-        active = eligible and time(9, 15) <= now.time() < time(15, 30)
+        # Match the authenticated, date-specific cash execution window,
+        # including independently verified future NSE special sessions.
+        bounds = nse_session(now.date(), now=now, root=self.state_path.parents[2])
+        active = bool(bounds and bounds[0] <= now.time() < bounds[1])
         protected = []
         try:
             state_file = self.state_path.with_name("paper-lifecycle.json")
@@ -101,7 +103,7 @@ class MarketStreamBridge:
             except (OSError, ValueError, TypeError, KeyError, UnicodeError):
                 pass
         candidates = []
-        if now.time() < time(15, 15):
+        if active:
             try:
                 state = _read_state(self.state_path)
                 if state.get("day") == now.date().isoformat():

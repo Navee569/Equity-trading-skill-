@@ -6,16 +6,16 @@ or used for a dashboard-only unrealized live mark. No broker calls or orders.
 """
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime
 import math
 
 from .core import IST
-from .market_scanner import trading_day
+from .market_scanner import session as nse_session
 
 DEFAULT_MAX_AGE_SECONDS = 30
 
 
-def display_mark(mark, position, now, *, max_age_seconds=DEFAULT_MAX_AGE_SECONDS):
+def display_mark(mark, position, now, *, max_age_seconds=DEFAULT_MAX_AGE_SECONDS, root="."):
     """Return explicit mark provenance; never upgrade an old quote to 'live'.
 
     Time is measured at request time, not monitor-write time. A returned quote
@@ -60,13 +60,12 @@ def display_mark(mark, position, now, *, max_age_seconds=DEFAULT_MAX_AGE_SECONDS
                 "age_seconds": round(age, 3)}
         if age > max_age_seconds:
             return {**base, "status": "STALE"}
-        # A recent historical quote just after a cash session closes is not
-        # live actionable market data. Special-session display does not change
-        # trade-eligibility rules, so restrict to the existing normal session.
-        eligible, _ = trading_day(current.date())
-        if (not eligible or quote_time.date() != current.date() or
-                not time(9, 15) <= current.time() < time(15, 30) or
-                not time(9, 15) <= quote_time.time() < time(15, 30)):
+        # An authorized special-session quote must not be hidden solely
+        # because its verified cash session differs from normal hours.
+        bounds = nse_session(current.date(), now=current, root=root)
+        if (not bounds or quote_time.date() != current.date() or
+                not bounds[0] <= current.time() < bounds[1] or
+                not bounds[0] <= quote_time.time() < bounds[1]):
             return {**base, "status": "OFF_SESSION"}
         return {**base, "status": "FRESH", "price": float(price)}
     except (ValueError, TypeError, OverflowError, OSError):
