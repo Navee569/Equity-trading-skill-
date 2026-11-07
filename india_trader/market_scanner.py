@@ -125,7 +125,11 @@ def trading_day(d, *, now=None, root="."):
             return True, ""
         if observed_session_day(d, root=root, now=clock):
             return True, "verified NSE cash day completed"
-        if OPEN <= clock.time() < DAILY_CLOSE:
+        # Historical replay/test clocks remain deterministic. Require fresh
+        # exchange-status proof for the *actual* local market date, never
+        # mistake a simulated past timestamp for today's live session.
+        wall = datetime.datetime.now(IST)
+        if d == wall.date() and OPEN <= wall.time() < DAILY_CLOSE:
             return False, "live NSE cash-session status not verified"
     if d.year in CALENDAR_YEARS:
         if d.weekday() >= 5:
