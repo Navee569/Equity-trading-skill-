@@ -112,6 +112,21 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
             if manifest.get('date') != day.isoformat() or manifest.get('universe_sha256') != fingerprint:
                 raise ValueError('UNIVERSE_CHANGED_DURING_PASS')
+            saved, excluded = manifest.get('completed'), manifest.get('excluded')
+            # Never trust an inconsistent checkpoint to authorize staging.
+            if (not isinstance(saved, list) or not isinstance(excluded, dict) or
+                    any(not isinstance(name, str) for name in saved) or
+                    len(saved) != len(set(saved)) or
+                    not set(saved).issubset(members) or
+                    not set(excluded).issubset(members) or
+                    set(saved).intersection(excluded)):
+                raise ValueError('INVALID_UNIVERSE_CHECKPOINT')
+            # Never count a missing/replaced history artifact as a completed
+            # ticker. Crash recovery should refetch only lost cache files.
+            manifest['completed'] = [
+                ticker for ticker in saved
+                if (not (folder / (ticker.replace('.', '_') + '.json')).is_symlink()
+                    and (folder / (ticker.replace('.', '_') + '.json')).is_file())]
             # A previously completed scan may predate account initialization,
             # a newly enabled strategy or an earlier --swing-only pass.
             # Reuse the completed symbol cache rather than silently skipping
@@ -124,6 +139,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                              cfg['positional']['review_weekday'])}
             staged_before = manifest.get('staging', {})
             if (manifest.get('status') == 'COMPLETE' and
+                    not manifest['excluded'] and
+                    len(manifest['completed']) == len(members) and
                     isinstance(staged_before, dict) and
                     eligible.issubset(staged_before) and not any(
                         isinstance(value, str) and
@@ -139,7 +156,12 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                         'status': 'SCANNING', 'orders_possible': False}
             _save(manifest_path, manifest)
         completed = set(manifest['completed'])
-        pending = [name for name in members if name not in completed and name not in manifest['excluded']]
+        # Attempt every never-checked stock before retrying previously failed
+        # stocks; a bad first ticker must not starve later names in a manual
+        # one-ticker resume or in the unattended sequential pass.
+        pending = ([name for name in members
+                    if name not in completed and name not in manifest['excluded']] +
+                   [name for name in members if name in manifest['excluded']])
         for ticker in pending[:max_symbols]:
             last_error = None
             for attempt in range(1, 5):
@@ -161,6 +183,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                           {'ticker': ticker, 'date': day.isoformat(), 'primary': primary,
                            'history': history})
                     manifest['completed'].append(ticker)
+                    manifest['excluded'].pop(ticker, None)
                     last_error = None
                     break
                 except Exception as exc:
@@ -174,6 +197,20 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         if len(manifest['completed']) + len(manifest['excluded']) != len(members):
             return {'status': 'SCANNING', 'date': day.isoformat(), 'total': len(members),
                     'completed': len(manifest['completed']), 'excluded': len(manifest['excluded']),
+                    'paper_only': True, 'orders_possible': False}
+        # A list of attempted-but-failed stocks is NOT complete universe
+        # screening. Do not produce Swing/Positional paper BUY or rebalance
+        # batches from rankings missing any member of the verified universe.
+        # The standalone protective SELL monitors continue independently.
+        if manifest['excluded']:
+            manifest['status'] = 'INCOMPLETE_UNIVERSE'
+            manifest['staging'] = {'reason': 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'}
+            _save(manifest_path, manifest)
+            return {'status': 'INCOMPLETE_UNIVERSE',
+                    'date': day.isoformat(), 'total': len(members),
+                    'completed': len(manifest['completed']),
+                    'excluded': len(manifest['excluded']),
+                    'staging': manifest['staging'],
                     'paper_only': True, 'orders_possible': False}
         available = [name for name in members if name in manifest['completed']]
         if not available:
@@ -311,7 +348,8 @@ def main(argv=None):
                               research_only=args.research_only,
                               swing_only=args.swing_only, as_of=args.as_of)
                 print(json.dumps(result), flush=True)
-                if result['status'] in ('SCREEN_BLOCKED', 'STAGE_BLOCKED'):
+                if result['status'] in (
+                        'SCREEN_BLOCKED', 'STAGE_BLOCKED', 'INCOMPLETE_UNIVERSE'):
                     last_blocked_day, last_blocked_retry = day, now
                 elif result['status'] != 'SCANNING':
                     last_day = day

@@ -215,13 +215,94 @@ class UniversePassTests(unittest.TestCase):
                 if ticker == 'RELIANCE.NS':
                     raise OSError('all history sources unavailable')
                 return row
+            at = datetime(2026, 11, 4, 0, 5, tzinfo=IST)
             with patch('india_trader.overnight_universe.clock_time.sleep'):
-                result = once(root, now=datetime(2026, 11, 4, 0, 5, tzinfo=IST),
-                              manager=provider, history_fetcher=unavailable_history)
-            self.assertEqual(result['status'], 'COMPLETE')
+                result = once(root, now=at, manager=provider,
+                              history_fetcher=unavailable_history)
+            self.assertEqual(result['status'], 'INCOMPLETE_UNIVERSE')
             self.assertEqual(result['completed'], 1)
             self.assertEqual(result['excluded'], 1)
             self.assertEqual(provider.calls, ['TCS.NS'])
+            # Next bounded pass retries just the failed ticker and must not
+            # refetch the successful TCS cache.
+            repaired = once(root, now=at, manager=provider,
+                            history_fetcher=lambda *_: row)
+            self.assertEqual(repaired['status'], 'COMPLETE')
+            self.assertEqual(repaired['completed'], 2)
+            self.assertEqual(repaired['excluded'], 0)
+            self.assertEqual(provider.calls, ['TCS.NS', 'RELIANCE.NS'])
+
+    def test_incomplete_universe_never_stages_paper_buy_or_sell(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('RELIANCE.NS\nTCS.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
+                    'low': 99, 'close': 100, 'volume': 1000}]
+            def unavailable(ticker, _day):
+                if ticker == 'RELIANCE.NS':
+                    raise OSError('unavailable history')
+                return row
+            with patch('india_trader.overnight_universe.clock_time.sleep'), \
+                 patch('india_trader.overnight_universe.stage') as stage:
+                result = once(root, now=now, manager=Provider(),
+                              history_fetcher=unavailable, swing_only=True)
+            self.assertEqual(result['status'], 'INCOMPLETE_UNIVERSE')
+            self.assertEqual(result['completed'], 1)
+            self.assertEqual(result['excluded'], 1)
+            stage.assert_not_called()
+            self.assertFalse((root /
+                'trader/state/overnight/research/swing.json').exists())
+            self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
+                             ['overnight_batches'], [])
+
+    def test_missing_completed_cache_file_is_refetched_not_marked_complete(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TCS.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
+                    'low': 99, 'close': 100, 'volume': 1000}]
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            provider = Provider()
+            first = once(root, now=now, manager=provider,
+                         history_fetcher=lambda *_: row)
+            self.assertEqual(first['status'], 'COMPLETE')
+            cache = root / 'trader/state/overnight/universe/2026-11-03/TCS_NS.json'
+            self.assertTrue(cache.is_file())
+            cache.unlink()
+            repaired = once(root, now=now, manager=provider,
+                            history_fetcher=lambda *_: row)
+            self.assertEqual(repaired['status'], 'COMPLETE')
+            self.assertTrue(cache.is_file())
+            self.assertEqual(provider.calls, ['TCS.NS', 'TCS.NS'])
+
+    def test_duplicate_completed_checkpoint_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TCS.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            row = [{'date': '2026-11-03', 'open': 100, 'high': 101,
+                    'low': 99, 'close': 100, 'volume': 1000}]
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            first = once(root, now=now, manager=Provider(),
+                         history_fetcher=lambda *_: row)
+            self.assertEqual(first['status'], 'COMPLETE')
+            manifest = root / 'trader/state/overnight/universe/2026-11-03/manifest.json'
+            doc = json.loads(manifest.read_text())
+            doc['completed'].append('TCS.NS')
+            manifest.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError, 'INVALID_UNIVERSE_CHECKPOINT'):
+                once(root, now=now, manager=Provider(),
+                     history_fetcher=lambda *_: row)
 
     def test_one_by_one_resume_without_partial_stage(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
