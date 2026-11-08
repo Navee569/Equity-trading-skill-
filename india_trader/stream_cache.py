@@ -12,6 +12,7 @@ import os
 import time
 from pathlib import Path
 from threading import Lock
+from uuid import uuid4
 
 from .core import IST
 
@@ -30,7 +31,7 @@ def _time(value):
 def read_snapshot(path):
     path = Path(path)
     try:
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
             return None
         doc = json.loads(path.read_text(encoding="utf-8"))
         if (not isinstance(doc, dict) or doc.get("version") != 1 or
@@ -50,7 +51,13 @@ def read_snapshot(path):
 
 def fresh_quote(path, ticker, now, max_age_seconds=30, *, snapshot=None):
     doc = snapshot if snapshot is not None else read_snapshot(path)
-    if not doc or doc["status"] != "CONNECTED" or ticker not in doc["symbols"]:
+    if (not isinstance(doc, dict) or doc.get("version") != 1 or
+            doc.get("orders_possible") is not False or
+            doc.get("provider") not in ("UPSTOX", "FYERS") or
+            doc.get("status") != "CONNECTED" or
+            not isinstance(doc.get("symbols"), list) or
+            not isinstance(doc.get("quotes"), dict) or
+            ticker not in doc["symbols"]):
         return None
     row = doc["quotes"].get(ticker)
     if not isinstance(row, dict) or row.get("ticker") != ticker or \
@@ -62,6 +69,8 @@ def fresh_quote(path, ticker, now, max_age_seconds=30, *, snapshot=None):
         if not 0 <= (now - _time(row["received_at"])).total_seconds() <= max_age_seconds:
             return None
         if not 0 <= (now - _time(row["time"])).total_seconds() <= max_age_seconds:
+            return None
+        if any(isinstance(row[key], bool) for key in ("price", "bid", "ask")):
             return None
         price, bid, ask = (float(row[key]) for key in ("price", "bid", "ask"))
         if not all(math.isfinite(x) and x > 0 for x in (price, bid, ask)) or \
@@ -93,12 +102,17 @@ class StreamQuoteCache:
                     "orders_possible": False}
 
     def _write(self):
+        if self.path.is_symlink():
+            raise OSError("depth snapshot path must not be a symlink")
         self.doc["updated_at"] = self.now().isoformat()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".tmp")
+        # Never follow a predictable temporary-name symlink.
+        temporary = self.path.with_name(self.path.name + "." + uuid4().hex + ".tmp")
         try:
-            temporary.write_text(json.dumps(self.doc, sort_keys=True, allow_nan=False) + "\n",
-                                 encoding="utf-8")
+            with temporary.open("x", encoding="utf-8") as handle:
+                handle.write(json.dumps(self.doc, sort_keys=True, allow_nan=False) + "\n")
+            if self.path.is_symlink():
+                raise OSError("depth snapshot path changed to a symlink")
             os.replace(temporary, self.path)
         finally:
             temporary.unlink(missing_ok=True)

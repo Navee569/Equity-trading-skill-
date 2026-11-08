@@ -30,7 +30,12 @@ def _stamp(value):
 
 def _quote(ticker, provider, price, when, now, bid=None, ask=None,
            bid_quantity=None, ask_quantity=None, prev_close=None):
-    px = float(price)
+    if isinstance(price, bool):
+        raise DataError("stream quote price is invalid")
+    try:
+        px = float(price)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise DataError("stream quote price is invalid") from exc
     if not math.isfinite(px) or px <= 0:
         raise DataError("stream quote price is invalid")
     at = _stamp(when)
@@ -38,6 +43,8 @@ def _quote(ticker, provider, price, when, now, bid=None, ask=None,
     if at.date() != now.date() or not 0 <= age <= 30:
         raise DataError("stream quote is stale or future-dated")
     if bid is not None or ask is not None:
+        if isinstance(bid, bool) or isinstance(ask, bool):
+            raise DataError("stream bid/ask depth is invalid")
         try:
             bid, ask = float(bid), float(ask)
         except (ValueError, TypeError) as exc:
@@ -54,7 +61,8 @@ def _quote(ticker, provider, price, when, now, bid=None, ask=None,
     if (bid_quantity is not None or ask_quantity is not None) and (bid is None or ask is None):
         raise DataError("stream depth quantity has no book price")
     try:
-        previous = float(prev_close) if prev_close is not None else None
+        previous = (float(prev_close) if prev_close is not None and
+                    not isinstance(prev_close, bool) else None)
         if previous is not None and (not math.isfinite(previous) or previous <= 0):
             previous = None
     except (ValueError, TypeError):
@@ -83,15 +91,22 @@ def parse_upstox_message(message, key_to_ticker, now=None, ignore_invalid_quotes
             if not isinstance(value, dict):
                 raise DataError("Upstox stream feed item is invalid")
             full = value.get("fullFeed") or value.get("ff") or {}
-            market = full.get("marketFF") or full.get("market_ff") or {} if isinstance(full, dict) else {}
+            if not isinstance(full, dict):
+                raise DataError("Upstox Full feed has invalid shape")
+            market = full.get("marketFF") or full.get("market_ff") or {}
+            if not isinstance(market, dict):
+                raise DataError("Upstox Full market feed has invalid shape")
             ltpc = value.get("ltpc") or market.get("ltpc")
             if ltpc is None:
                 continue
             if not isinstance(ltpc, dict):
                 raise DataError("Upstox stream LTPC is invalid")
             levels = market.get("marketLevel") or market.get("market_level") or {}
-            quotes = (levels.get("bidAskQuote") or levels.get("bid_ask_quote") or []
-                      if isinstance(levels, dict) else [])
+            if not isinstance(levels, dict):
+                raise DataError("Upstox Full depth has invalid shape")
+            quotes = levels.get("bidAskQuote") or levels.get("bid_ask_quote") or []
+            if not isinstance(quotes, list) or (quotes and not isinstance(quotes[0], dict)):
+                raise DataError("Upstox Full quote levels have invalid shape")
             top = quotes[0] if isinstance(quotes, list) and quotes else {}
             bid = top.get("bidP", top.get("bid_p")) if isinstance(top, dict) else None
             ask = top.get("askP", top.get("ask_p")) if isinstance(top, dict) else None

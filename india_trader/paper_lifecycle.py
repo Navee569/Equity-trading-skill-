@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import sys
 import time as clock_time
+from uuid import uuid4
 
 from .ai_committee import _signal, CommitteeError
 from .auto_paper_broker import LocalPaperBroker, dec, money, whole
@@ -152,7 +153,10 @@ def _blank(cfg):
 
 
 def _state(path, cfg):
-    if not Path(path).is_file():
+    path = Path(path)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise LifecycleError("paper lifecycle state path is invalid")
+    if not path.is_file():
         return _blank(cfg)
     doc = _read(path, "paper lifecycle state")
     if doc.get("version") != 1 or doc.get("mode") != "PAPER_ONLY" or \
@@ -195,11 +199,19 @@ def _state(path, cfg):
 def _save(path, doc):
     reconcile(doc)
     path = Path(path)
+    if path.is_symlink():
+        raise LifecycleError("paper lifecycle state path is a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n",
-                         encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(doc, indent=2, sort_keys=True,
+                                    allow_nan=False) + "\n")
+        if path.is_symlink():
+            raise LifecycleError("paper lifecycle state path changed to a symlink")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @contextmanager

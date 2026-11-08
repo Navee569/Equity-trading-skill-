@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from threading import Lock
 import time
+from uuid import uuid4
 
 from .core import IST
 
@@ -136,10 +137,12 @@ class FullRotationCache:
                               separators=(",", ":"), allow_nan=False) + "\n").encode()
         if len(encoded) > MAX_FILE_BYTES:
             raise ValueError("rotating stream snapshot exceeds file limit")
-        target = self.path.with_name(self.path.name + ".tmp")
+        target = self.path.with_name(self.path.name + "." + uuid4().hex + ".tmp")
         try:
-            with target.open("wb") as fh:
+            with target.open("xb") as fh:
                 fh.write(encoded)
+            if self.path.is_symlink():
+                raise OSError("rotating stream snapshot path changed to a symlink")
             os.replace(target, self.path)
         finally:
             target.unlink(missing_ok=True)

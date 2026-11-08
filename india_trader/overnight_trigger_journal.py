@@ -45,19 +45,30 @@ def _instant(text):
 
 def _read_ledger(state_dir, strategy):
     path = Path(state_dir) / 'overnight' / strategy / 'ledger.json'
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 5_000_000:
+    # An absent ledger means no initialized portfolio. A present damaged
+    # ledger must NOT silently masquerade as a portfolio without holdings.
+    if path.is_symlink():
+        raise JournalError('overnight ledger path is a symlink')
+    if not path.exists():
         return None
+    if not path.is_file() or path.stat().st_size > 5_000_000:
+        raise JournalError('overnight ledger is unavailable or oversized')
     try:
         doc = json.loads(path.read_text(encoding='utf-8'))
-        if (doc.get('portfolio_id') != 'overnight-' + strategy or
-                doc.get('overnight_strategy') != strategy or
-                doc.get('mode') != 'PAPER_ONLY' or
-                doc.get('orders_possible') is not False or
-                doc.get('account_kind') != 'OVERNIGHT_PAPER'):
-            return None
-        return doc
-    except (OSError, TypeError, ValueError, UnicodeError):
-        return None
+    except (OSError, TypeError, ValueError, UnicodeError) as exc:
+        raise JournalError('overnight ledger cannot be read') from exc
+    if (not isinstance(doc, dict) or
+            doc.get('portfolio_id') != 'overnight-' + strategy or
+            doc.get('overnight_strategy') != strategy or
+            doc.get('mode') != 'PAPER_ONLY' or
+            doc.get('orders_possible') is not False or
+            doc.get('account_kind') != 'OVERNIGHT_PAPER' or
+            not isinstance(doc.get('positions'), list) or
+            any(not isinstance(p, dict) or
+                not isinstance(p.get('ticker'), str) or not p['ticker']
+                for p in doc['positions'])):
+        raise JournalError('overnight ledger identity or positions invalid')
+    return doc
 
 
 def _peak_file(state_dir):
