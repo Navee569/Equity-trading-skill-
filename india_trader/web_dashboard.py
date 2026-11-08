@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .core import IST
 from .market_engine import _read_state as read_market_state
-from .market_scanner import trading_day
+from .market_scanner import session as verified_nse_session, trading_day
 from .paper_accounting import report as paper_report
 from .paper_lifecycle import _state as read_paper_state, load_config as load_paper_config
 from .entry_control import control_path, read_control
@@ -53,9 +53,13 @@ def snapshot(root, now=None):
     recover_transition(root)
     now = datetime.now(IST) if now is None else now.astimezone(IST)
     day = now.date().isoformat()
-    open_day, calendar_reason = trading_day(now.date())
-    market_open = open_day and time(9, 15) <= now.time() < time(15, 15)
+    open_day, calendar_reason = trading_day(now.date(), now=now, root=root)
+    active_window = verified_nse_session(now.date(), now=now, root=root)
+    market_open = bool(active_window and active_window[0] <= now.time() < active_window[1])
     market_status = "OPEN" if market_open else "CLOSED"
+    session_label = (f"{active_window[0].strftime('%H:%M')}–"
+                     f"{active_window[1].strftime('%H:%M')} IST"
+                     if active_window else "Unverified / closed")
     errors = []
     try:
         engine = read_market_state(root / "trader/state/market-engine.json")
@@ -338,7 +342,7 @@ def snapshot(root, now=None):
             "overnight": overnight_projection,
             "overnight_automation": (last_overnight or {}).get("last_cycle"),
             "market": {"status": market_status, "reason": calendar_reason if not open_day else None,
-                       "timezone": "Asia/Kolkata", "session": "09:15–15:15 IST"},
+                       "timezone": "Asia/Kolkata", "session": session_label},
             "summary": {"portfolio_value_inr": portfolio_value,
                         "ledger_started": ledger_started,
                         "portfolio_id": (portfolio_list.get("active") or {}).get("id"),

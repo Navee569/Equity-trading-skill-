@@ -1,0 +1,23 @@
+/* Daily Pulse: compact, luminous and read-only paper performance. */
+.pulse-panel{position:relative;overflow:hidden;min-width:0;border-radius:18px;border:1px solid #356c79;padding:18px 17px 12px;background:radial-gradient(ellipse at 85% 0%,rgba(48,128,143,.28),transparent 44%),linear-gradient(155deg,#081e2b,#0d313a 55%,#091e2a);box-shadow:inset 0 1px 0 rgba(147,246,224,.12),0 15px 35px rgba(0,12,22,.18)}
+.pulse-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.pulse-switch{display:inline-flex;gap:3px;background:#0a2230;border:1px solid #346576;border-radius:11px;padding:3px}
+.pulse-switch button{background:transparent;border:none;padding:6px 10px;border-radius:8px;color:#abc8cd;font-weight:800;font-size:.72rem}
+.pulse-switch button.selected{background:#88f4d1;color:#082a33;box-shadow:0 2px 16px rgba(64,234,197,.16)}
+.pulse-switch button:focus-visible{outline:2px solid #fff2a0;outline-offset:2px}
+.pulse-headline{display:flex;align-items:start;justify-content:space-between;gap:9px;margin:20px 0 5px}
+.pulse-caption{display:block;font-size:.61rem;letter-spacing:.15em;color:#8bbac2;font-weight:800}
+.pulse-value{font-family:Outfit,'DM Sans',sans-serif;font-size:clamp(1.3rem,3vw,1.95rem);letter-spacing:-.04em;display:block;color:#f2fffd;margin:5px 0;overflow-wrap:anywhere}
+.pulse-sub{color:#a2ccd0;font-size:.69rem}
+.pulse-tag{white-space:nowrap;font-size:.52rem;letter-spacing:.06em;font-weight:800;color:#85efd0;border:1px solid #367b70;background:rgba(15,72,67,.5);border-radius:30px;padding:6px 8px;display:flex;align-items:center;gap:6px}
+.pulse-live-dot{height:6px;width:6px;background:#77f1ce;border-radius:50%;box-shadow:0 0 10px #73ebcb}
+.pulse-plot{width:100%;min-height:150px;margin:9px 0}.pulse-plot svg{display:block;overflow:visible}
+.pulse-point{cursor:pointer;outline:none}.pulse-point:focus circle:last-child{stroke:#fff1a9;stroke-width:3}
+.pulse-foot{color:#afd0d1;font-size:.68rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.pulse-foot span:first-child{color:#83f4d0}
+.pulse-disclaimer{color:#8ab2b5;font-size:.64rem;line-height:1.5;margin:10px 0 0}
+.pulse-empty{border:1px dashed #457b82;border-radius:14px;padding:25px 13px;text-align:center;color:#b2d0d6;background:rgba(7,27,35,.38)}
+.pulse-empty strong{display:block;color:#ecfdfa;font-size:.85rem}.pulse-empty p{font-size:.72rem;line-height:1.5;margin:9px auto 0;max-width:350px}
+.pulse-empty-glyph{font-size:1.9rem;color:#87efcf}
+@media(max-width:760px){.pulse-panel{padding:13px 11px 11px}.pulse-headline{margin-top:15px}.pulse-switch button{font-size:.64rem;padding:6px 8px}.pulse-tag{font-size:.48rem}}
+@media(prefers-reduced-motion:reduce){.pulse-panel *{transition:none!important;animation:none!important}}

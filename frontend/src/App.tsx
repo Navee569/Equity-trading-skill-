@@ -9,6 +9,7 @@ import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, P
 import OvernightDesk from './OvernightDesk';
 import OvernightSettings from './OvernightSettings';
 import NextNseSession from './NextNseSession';
+import DailyPulseChart from './DailyPulseChart';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_TIME__: string;
@@ -216,8 +217,6 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
 }
 
 function Dashboard({ data }: { data: Snapshot }) {
-  const recent = data.trading.daily.slice(-7);
-  const maxAbs = Math.max(1, ...recent.map((day) => Math.abs(day.realized_net_pnl_inr)));
   const latestDecisions = new Map(data.committee.decisions.map((item) => [item.ticker, item]));
   return <>
     <section className="hero card"><div><span className="eyebrow">YOUR PAPER DESK</span>
@@ -251,11 +250,8 @@ function Dashboard({ data }: { data: Snapshot }) {
         {data.settings.notifications?.show_feed_warnings !== false && data.health.errors.length > 0 &&
           <div className="alert-box">{data.health.errors.join(' · ')}</div>}
       </section>
-      <section className="card panel"><SectionTitle eyebrow="PAPER PERFORMANCE" title="Recent realized P&L" right="Past active days" />
-        {recent.length ? <div className="bars" aria-label="Daily realized paper profit and loss">{recent.map((day) =>
-          <div className="bar-slot" key={day.date}><div className="bar-track"><div className={`bar ${day.realized_net_pnl_inr < 0 ? 'loss' : ''}`}
-            style={{ height: `${Math.max(5, Math.abs(day.realized_net_pnl_inr) / maxAbs * 100)}%` }} /></div>
-            <small>{day.date.slice(5)}</small></div>)}</div> : <Empty title="No paper history yet" text="Daily results appear after the simulator records activity." />}
+      <section className="card panel"><SectionTitle eyebrow="PAPER PERFORMANCE" title="Daily Pulse · Equity & Realized P&L" right="Historical paper ledger" />
+        <DailyPulseChart daily={data.trading.daily} />
       </section>
     </div>
     <StreamLatencyPanel data={data} />

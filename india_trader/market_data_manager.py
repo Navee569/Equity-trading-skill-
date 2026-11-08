@@ -400,7 +400,7 @@ class MarketDataManager:
                 continue
             try:
                 if provider == "UPSTOX":
-                    isin = source.upstox_instrument(ticker)
+                    isin = source.upstox_instrument(ticker, root=self.root)
                     rows = source.upstox_bars(ticker, isin, token, range_, interval, end_day)
                     label = "Upstox V3 read-only candles"
                 elif provider == "FYERS":
@@ -571,7 +571,7 @@ class MarketDataManager:
                         continue
                     rows = (source.upstox_index_daily_bars(token, end, start)
                             if ticker == "^NSEI" else
-                            source.upstox_daily_bars(ticker, source.upstox_instrument(ticker),
+                            source.upstox_daily_bars(ticker, source.upstox_instrument(ticker, root=self.root),
                                                      token, end, start))
                 else:
                     app_id = get_credential("FYERS_APP_ID")
@@ -665,7 +665,7 @@ class MarketDataManager:
                 continue
             try:
                 if provider == "UPSTOX":
-                    rows = source.upstox_daily_bars(ticker, source.upstox_instrument(ticker),
+                    rows = source.upstox_daily_bars(ticker, source.upstox_instrument(ticker, root=self.root),
                                                     token, end)
                     label = "Upstox V3 completed daily candles"
                 elif provider == "FYERS":

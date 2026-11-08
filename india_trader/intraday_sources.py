@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
+from pathlib import Path
 
 from .core import IST, DataError, parse_bars, symbol
 from .data import fetch_bars as yahoo_bars
@@ -128,16 +129,47 @@ def upstox_bars(ticker: str, isin: str, token: str, range_: str = "5d",
     return [by_time[k] for k in sorted(by_time)]
 
 
+# The full-universe socket and daily NSE refresh own this same master. Avoid
+# repeatedly reaching the official NSE CSV endpoint during every Upstox REST
+# candle lookup: a transient NSE DNS outage must not invalidate a verified
+# instrument key already available locally.
+LOCAL_NSE_MASTER = Path("trader/universe.txt")
+
+
+@lru_cache(maxsize=6)
+def _validated_local_master(path, inode, size, mtime_ns):
+    from .nse_universe_refresh import read_master
+    return read_master(Path(path))
+
+
 @lru_cache(maxsize=2)
 def _instruments(exchange):
     rows = load_nse_equities()[0] if exchange == "NSE" else load_bse_equities()[0]
     return {r["ticker"]: r["isin"] for r in rows}
 
 
-def upstox_instrument(ticker):
+def upstox_instrument(ticker, root=None):
     exchange = "NSE" if ticker.endswith(".NS") else "BSE" if ticker.endswith(".BO") else None
     if not exchange:
         raise DataError("Upstox instrument needs NSE/BSE equity ticker")
+    if exchange == "NSE":
+        local = (Path(root) / LOCAL_NSE_MASTER if root is not None
+                 else LOCAL_NSE_MASTER)
+        # If the trusted file is present but corrupt, fail closed rather than
+        # silently accepting an unrelated or superseded exchange mapping.
+        if local.exists() or local.is_symlink():
+            if local.is_symlink() or not local.is_file():
+                raise DataError("NSE master is not a trusted regular file")
+            stat = local.stat()
+            mapping = _validated_local_master(str(local.resolve()),
+                                              stat.st_ino, stat.st_size,
+                                              stat.st_mtime_ns)
+            isin = mapping.get(ticker)
+            if not isin:
+                raise DataError("Ticker absent from current verified NSE equity master")
+            return isin
+    # Backward-compatible first run before the initial verified master refresh
+    # and BSE research. No fabricated instrument/ISIN mapping is allowed.
     isin = _instruments(exchange).get(ticker)
     if not isin:
         raise DataError("Ticker absent from current exchange equity master")

@@ -74,6 +74,23 @@ class DashboardTests(DashboardFixture):
         self.assertEqual(expired["scanner"]["signals"][0]["status"],
                          "AWAITING_AI_REVIEW")
 
+    def test_dashboard_uses_verified_special_nse_session_window(self):
+        now = datetime(2026, 11, 8, 14, 50, tzinfo=IST)
+        from datetime import time
+        from india_trader.market_session_runtime import once
+        from tests.test_dynamic_nse_execution_sessions import fake_schedule, fake_status
+        evidence = once(
+            self.root, now=now, token="fixture-token",
+            schedule=fake_schedule(now, start="14:20", end="15:30"),
+            status_fetcher=lambda _: fake_status(now))
+        self.assertEqual(evidence["status"], "OPEN_VERIFIED")
+        current = snapshot(self.root, now)
+        self.assertEqual(current["market"]["status"], "OPEN")
+        self.assertEqual(current["market"]["session"], "14:20–15:15 IST")
+        # Previously the dashboard used hard-coded 09:15-15:15 on every day.
+        closed = snapshot(self.root, now.replace(hour=14, minute=16))
+        self.assertEqual(closed["market"]["status"], "CLOSED")
+
     def test_expired_token_status_blocks_entry_and_does_not_expose_secret(self):
         now = datetime(2026, 11, 2, 10, tzinfo=IST)
         secret = "dummy-read-only-analytics-token"
