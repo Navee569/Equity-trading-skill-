@@ -40,7 +40,7 @@ class WindowsLauncherCoverageTests(unittest.TestCase):
             "deploy worker overnight --event-driven",
             "overnight-universe run",
             "deploy orchestrator",
-            "deploy database",
+            'start "Equity - DB"',
             "deploy notifications --event-driven",
             "web serve",
         )
@@ -53,6 +53,7 @@ class WindowsLauncherCoverageTests(unittest.TestCase):
         self.assertLess(script.index("swing-protection run"), script.index("deploy worker overnight"))
         self.assertLess(script.index("positional-protection run"), script.index("deploy worker overnight"))
         self.assertIn("step11-preflight --root .", script)
+        self.assertEqual(script.count("deploy database"), 2)  # one preflight + one worker
         self.assertIn("Not starting duplicate workers", script)
         self.assertIn("PAPER TRADING ONLY", script)
         self.assertNotIn("real-money", script.lower())
