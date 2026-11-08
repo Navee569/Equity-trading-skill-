@@ -84,6 +84,12 @@ class DeploymentTests(unittest.TestCase):
             worker_health(self.root, "paper")
 
     def test_committee_unavailability_keeps_health_without_selection(self):
+        paper_config_path = self.root / "trader/settings/paper_lifecycle.json"
+        paper_config_path.parent.mkdir(parents=True, exist_ok=True)
+        legacy_ai_on = json.loads(
+            (self.root / "examples/paper_lifecycle_config.json").read_text())
+        legacy_ai_on["ai_debate_enabled"] = True
+        paper_config_path.write_text(json.dumps(legacy_ai_on))
         self._state("ai-committee.json", _blank_state("2026-11-01"))
         fake = lambda *a, **k: subprocess.CompletedProcess(
             a[0], 1, '{"status":"AI_UNAVAILABLE_NO_SELECTION"}\n', '')

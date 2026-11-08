@@ -109,6 +109,7 @@ def decision(ticker="RELIANCE.NS", rank=1):
 class LifecycleTests(unittest.TestCase):
     def test_running_worker_picks_up_ai_switch_on_next_cycle(self):
         settings_on = load_config(Path("examples/paper_lifecycle_config.json"))
+        settings_on["ai_debate_enabled"] = True
         settings_off = {**settings_on, "ai_debate_enabled": False}
         observed = []
 
@@ -142,6 +143,9 @@ class LifecycleTests(unittest.TestCase):
                                               "last_run": {"status": "DECISIONS_RECORDED"},
                                               "orders_possible": False}), encoding="utf-8")
         self.cfg = load_config(Path("examples/paper_lifecycle_config.json"))
+        # This legacy suite explicitly tests the enabled AI4 selection and
+        # protective paths; separate tests assert new AI-OFF defaults.
+        self.cfg["ai_debate_enabled"] = True
         self.sectors = FakeSectors()
 
     def cycle(self, manager, now=DAY):

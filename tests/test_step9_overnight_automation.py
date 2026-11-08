@@ -37,6 +37,9 @@ class Step9Automation(unittest.TestCase):
             shutil.copyfile(originals/item,self.root/"examples"/item)
         self.cfg=settings.load(self.root)
         self.cfg["automation_enabled"]=True
+        # Legacy direct EOD worker cases use the watchlist mode, while the
+        # new default full-universe worker is tested separately.
+        self.cfg["universe_enabled"]=False
         self.cfg["swing"]={"enabled":True,"symbols":[NAME]}
         self.cfg["positional"]={"enabled":False,"symbols":[NAME],"review_weekday":4}
 
@@ -116,7 +119,7 @@ class Step9Automation(unittest.TestCase):
 
     def test_08_no_auto_schedule_when_entire_worker_disabled(self):
         self._account()
-        disabled=settings.load(self.root)
+        disabled={**settings.load(self.root), "automation_enabled": False}
         with patch.object(runner,"_scan",side_effect=AssertionError("scanner used")), \
              patch("india_trader.overnight_ai.veto_buys",side_effect=AssertionError("AI")):
             report=runner.once(self.root,now=SIGNAL_TIME,settings=disabled,
@@ -291,6 +294,7 @@ class Step9Automation(unittest.TestCase):
         self.assertIsNone(claim(self.root,"overnight",clock))
 
     def test_21_orchestrator_reuses_queue_and_role_lease_when_enabled(self):
+        self._account()
         save_settings(self.root,"overnight",self.cfg)
         clock=datetime(2026,11,3,6,tzinfo=timezone.utc)
         first=step(self.root,clock)
@@ -303,7 +307,7 @@ class Step9Automation(unittest.TestCase):
 
     def test_22_orchestrator_monitors_positions_without_new_entries(self):
         self._account()
-        disabled=settings.load(self.root)
+        disabled={**settings.load(self.root), "automation_enabled": False}
         save_settings(self.root,"overnight",disabled)
         clock=datetime(2026,11,3,6,tzinfo=timezone.utc)
         step(self.root,clock)

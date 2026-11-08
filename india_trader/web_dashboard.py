@@ -74,6 +74,7 @@ def snapshot(root, now=None):
     except (OSError, ValueError, TypeError) as exc:
         committee = {}
         errors.append("AI state: " + type(exc).__name__)
+    config = {}  # An absent/invalid paper account must not crash the dashboard.
     try:
         ledger_started = (root / "trader/state/paper-lifecycle.json").is_file()
         config = load_paper_config(root / "trader/settings/paper_lifecycle.json"

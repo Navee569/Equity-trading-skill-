@@ -22,6 +22,12 @@ class OrchestratorTests(unittest.TestCase):
         source = Path(__file__).resolve().parent.parent / "examples"
         for name in ("ai_committee_config.json", "paper_lifecycle_config.json"):
             shutil.copyfile(source / name, self.root / "examples" / name)
+        # Existing committee lease/retry tests deliberately exercise AI-ON.
+        # The application default is now AI-OFF.
+        config = self.root / "examples/paper_lifecycle_config.json"
+        settings = json.loads(config.read_text())
+        settings["ai_debate_enabled"] = True
+        config.write_text(json.dumps(settings))
 
     def test_recent_concurrent_heartbeat_is_healthy_but_old_one_is_stale(self):
         now = datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc)

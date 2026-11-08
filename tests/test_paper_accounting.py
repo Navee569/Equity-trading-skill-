@@ -15,6 +15,7 @@ from tests.test_paper_lifecycle import DAY, FakeManager, FakeSectors, decision, 
 class PaperAccountingTests(unittest.TestCase):
     def setUp(self):
         self.cfg = load_config(Path("examples/paper_lifecycle_config.json"))
+        self.cfg["ai_debate_enabled"] = True  # Validate historical AI-selected fills.
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
@@ -113,6 +114,7 @@ class PaperAccountingTests(unittest.TestCase):
         self.assertEqual(report(saved)["order_statuses"]["REJECTED"], 1)
         self.state.unlink()
         self.cfg = load_config(Path("examples/paper_lifecycle_config.json"))
+        self.cfg["ai_debate_enabled"] = True
         manager = FakeManager(volume=20)
         self.cycle(manager)
         self.assertEqual(self.saved()["orders"][0]["status"], "PARTIAL")

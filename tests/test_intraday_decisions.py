@@ -29,6 +29,7 @@ class DecisionAuditTests(unittest.TestCase):
                                               "orders_possible": False}))
         from india_trader.paper_lifecycle import load_config
         self.cfg = load_config(Path("examples/paper_lifecycle_config.json"))
+        self.cfg["ai_debate_enabled"] = True  # Explicit legacy AI4 decisions.
 
     def cycle(self, manager=None, sectors=None, now=DAY):
         return PaperLifecycle(self.cfg, self.state, manager or FakeManager(),

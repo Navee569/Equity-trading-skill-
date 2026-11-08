@@ -75,7 +75,9 @@ class FullDayIntegrationTests(unittest.TestCase):
                     return result
 
             manager = AlignedPaperManager()
-            paper = PaperLifecycle(paper_config(Path("examples/paper_lifecycle_config.json")), paper_path, manager,
+            paper_settings = paper_config(Path("examples/paper_lifecycle_config.json"))
+            paper_settings["ai_debate_enabled"] = True  # Explicit AI-on E2E scenario.
+            paper = PaperLifecycle(paper_settings, paper_path, manager,
                                    sector_resolver=FakeSectors())
             premarket = engine.cycle(NOW.replace(hour=8, minute=40))
             self.assertEqual(premarket["status"], "WAIT_SESSION")

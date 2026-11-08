@@ -187,7 +187,10 @@ class DashboardTests(DashboardFixture):
 
     def test_ai_debate_purchase_requirement_saves_and_loads(self):
         paper = load_settings(self.root, "paper")
-        self.assertTrue(paper["ai_debate_enabled"])
+        self.assertFalse(paper["ai_debate_enabled"])
+        paper["ai_debate_enabled"] = True
+        self.assertFalse(save_settings(self.root, "paper", paper)["restart_workers"])
+        self.assertTrue(load_settings(self.root, "paper")["ai_debate_enabled"])
         paper["ai_debate_enabled"] = False
         result = save_settings(self.root, "paper", paper)
         self.assertFalse(result["restart_workers"])

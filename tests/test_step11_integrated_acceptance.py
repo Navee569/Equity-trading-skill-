@@ -55,6 +55,7 @@ class Step11Preflight(unittest.TestCase):
     def test_02_enabled_automation_requires_real_initialized_account(self):
         cfg = self.config(automation_enabled=True)
         cfg["swing"]["enabled"] = True
+        cfg["positional"]["enabled"] = False
         self.save_config(cfg)
         result = audit.inspect(self.root)
         self.assertEqual(result["status"], "ATTENTION_REQUIRED")
@@ -273,6 +274,8 @@ class Step11Preflight(unittest.TestCase):
 
     def test_18_master_switch_alone_never_means_runtime_is_ready(self):
         cfg = self.config(automation_enabled=True)
+        cfg["swing"]["enabled"] = False
+        cfg["positional"]["enabled"] = False
         self.save_config(cfg)
         result = audit.inspect(self.root)
         self.assertEqual(result["status"], "SAFE_NOT_CONFIGURED")

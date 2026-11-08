@@ -113,10 +113,19 @@ def inspect(root):
         mark("entry_control", "INVALID_" + type(exc).__name__, failure=True)
 
     active = 0
+    # Default-enabled research on a clean checkout does not magically create
+    # cash or count as an operational failure. Once users save an explicit
+    # request or initialize either account, missing enabled strategy ledgers
+    # are actionable and must remain ATTENTION_REQUIRED.
+    has_saved_profile = (root / "trader/settings/overnight_automation.json").is_file()
+    any_existing_account = any(
+        (root / "trader/state/overnight" / kind / "ledger.json").is_file()
+        for kind in ("swing", "positional"))
     for strategy in ("swing", "positional"):
         ledger = root / "trader/state/overnight" / strategy / "ledger.json"
         requested = bool(config and config["automation_enabled"] and
-                         config[strategy]["enabled"])
+                         config[strategy]["enabled"] and
+                         (has_saved_profile or any_existing_account))
         if not ledger.is_file() or ledger.is_symlink():
             mark(strategy + "_ledger",
                  "MISSING_ENABLED_ACCOUNT" if requested else "NOT_INITIALIZED",
