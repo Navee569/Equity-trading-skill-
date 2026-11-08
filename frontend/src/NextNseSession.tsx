@@ -76,7 +76,7 @@ export default function NextNseSession({ token }: { token: string }) {
   const session = result?.session;
   const ongoing = Boolean(session && new Date(session.start_at).getTime() <= now &&
     now < new Date(session.end_at).getTime());
-  const label = ongoing ? 'NSE CASH SESSION IN PROGRESS' : 'NEXT NSE CASH TRADING SESSION';
+  const label = ongoing ? 'NSE CASH · IN SESSION' : 'NEXT NSE CASH SESSION';
   const verified = result?.status === 'VERIFIED';
   const special = session?.kind === 'SPECIAL';
   const execution = result?.execution_authorization;
@@ -95,7 +95,7 @@ export default function NextNseSession({ token }: { token: string }) {
     now >= openMs && now < closeMs;
   const sourceTime = result?.calendar_retrieved_at;
 
-  return <section className="card next-session-card" aria-label="Next NSE cash market session">
+  return <section className="card next-session-card compact-session" aria-label="NSE cash market timing">
     <div className="next-session-main">
       <div>
         <span className="eyebrow">{label}</span>
@@ -115,6 +115,9 @@ export default function NextNseSession({ token }: { token: string }) {
           {verified ? 'Schedule cross-checked (display only)' : result?.status === 'PROVISIONAL' ? 'Provisional schedule'
             : 'Not verified'}
         </span>
+        <span className={'next-session-live-chip ' + (liveVerified ? 'verified' : 'unverified')}
+          role="status" aria-label="Current NSE continuous market status">
+          {liveVerified ? 'Live window verified' : 'Live window not verified'}</span>
         {session && <strong className="next-session-countdown">{ongoing
           ? 'Scheduled close in ' + until(session.end_at, now)
           : 'Starts in ' + until(session.start_at, now)}</strong>}
@@ -122,6 +125,9 @@ export default function NextNseSession({ token }: { token: string }) {
           onClick={() => { void reload(true); }}>{loading ? 'Checking…' : 'Refresh calendar'}</button>
       </div>
     </div>
+    <p className="next-session-safetyline">Calendar timing is display-only; paper execution requires separately verified live exchange status and stock checks.</p>
+    <details className="next-session-details">
+      <summary>Exchange verification, sources and circulars{result?.crosscheck?.nse_circulars.notices?.length ? ` · ${result.crosscheck.nse_circulars.notices.length} notices` : ''}</summary>
     <div className={'next-session-live ' + (
       liveVerified ? 'verified' : 'unverified')}
       role="status" aria-label="Live NSE exchange session verification">
@@ -198,5 +204,6 @@ export default function NextNseSession({ token }: { token: string }) {
     </div>}
     {error && <p className="next-session-warning" role="status">{error}</p>}
     {result?.warning && <p className="next-session-smallprint">{result.warning}</p>}
+    </details>
   </section>;
 }

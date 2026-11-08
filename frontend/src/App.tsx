@@ -14,10 +14,9 @@ import DailyPulseChart from './DailyPulseChart';
 declare const __APP_VERSION__: string;
 declare const __BUILD_TIME__: string;
 
-type Tab = 'dashboard' | 'scanner' | 'debate' | 'trading' | 'swing' | 'positional' | 'settings';
+type Tab = 'dashboard' | 'debate' | 'trading' | 'swing' | 'positional' | 'settings';
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
-  { id: 'scanner', label: 'Scanner', icon: '⌁' },
   { id: 'debate', label: 'AI Studio', icon: '✦' },
   { id: 'trading', label: 'Trading', icon: '▣' },
   { id: 'swing', label: 'Swing', icon: '↗' },
@@ -254,7 +253,7 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
   </section>;
 }
 
-function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab) => void }) {
+function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (tab: Tab) => void; token: string }) {
   const latestDecisions = new Map(data.committee.decisions.map((item) => [item.ticker, item]));
   const rotation = data.providers.full_rotation;
   const overnight = data.settings.overnight;
@@ -262,6 +261,7 @@ function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab
   const progress = rotation?.requested
     ? Math.max(0, Math.min(100, rotation.observed / rotation.requested * 100)) : 0;
   return <>
+    <NextNseSession token={token} />
     <section className="hero card command-hero" aria-label="Paper trading command center">
       <div className="command-hero-copy">
         <div className="command-kicker"><span className="command-beacon" aria-hidden="true" />
@@ -277,7 +277,7 @@ function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab
           {data.entry_control.halted && <Pill value="BLOCKED" label="Entry halt active" />}
         </div>
         <div className="command-actions">
-          <button className="command-primary" onClick={() => onNavigate('scanner')}>Explore scanner <span aria-hidden="true">↗</span></button>
+          <button className="command-primary" onClick={() => onNavigate('swing')}>Swing desk <span aria-hidden="true">↗</span></button>
           <button className="command-secondary" onClick={() => onNavigate('trading')}>Paper positions <span aria-hidden="true">→</span></button>
         </div>
       </div>
@@ -330,7 +330,7 @@ function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab
     </div>
     <div className="two-col">
       <section className="card panel"><SectionTitle eyebrow="SYSTEM PULSE" title="What’s running" right={when(data.as_of)} />
-        <div className="health-grid"><div><span>Market scanner</span><Pill value={data.health.scanner} /></div>
+        <div className="health-grid"><div><span>Background signal screening</span><Pill value={data.health.scanner} /></div>
           <div><span>Event controller</span><Pill value={data.health.orchestrator} /></div>
           <div><span>AI committee</span>{data.settings.paper?.ai_debate_enabled === false ?
               <Pill value="DISABLED" label="OFF · NO MODEL CALLS" /> :
@@ -355,40 +355,6 @@ function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab
       {data.scanner.candidates.length ? data.scanner.candidates.slice(0, 4).map((row) =>
         <CandidateRow key={row.ticker} row={row} data={data} decision={data.settings.paper?.ai_debate_enabled === false ? undefined : latestDecisions.get(row.ticker)} />) :
         <Empty title="Awaiting broker-verified candidates" text="Candidates appear only after completed-candle and risk checks during a verified NSE cash session. Full-mode snapshots alone cannot authorize a paper buy." />}
-    </section>
-  </>;
-}
-
-function Scanner({ data }: { data: Snapshot }) {
-  const coverage = data.scanner.coverage;
-  const latestDecisions = new Map(data.committee.decisions.map((item) => [item.ticker, item]));
-  return <>
-    <SectionTitle eyebrow="MARKET SCANNER" title="Find, verify, then review" right={`Updated ${when(data.scanner.updated_at)}`} />
-    <div className="metric-grid compact">
-      <Metric label="Universe" value={num(coverage.universe as number)} note="Configured NSE EQ symbols" />
-      <Metric label="Securities scanned" value={num(coverage.securities_scanned as number)} note="Distinct symbols attempted today" accent="teal" />
-      <Metric label="Reliable live data" value={num(coverage.securities_reliable_live as number)} note="Fresh broker data now" />
-      <Metric label="Not covered" value={num(coverage.securities_not_covered as number)} note="Not yet attempted today" accent="rose" />
-    </div>
-    <StreamLatencyPanel data={data} />
-    <section className="card panel"><SectionTitle eyebrow="PRE-MARKET RESEARCH" title="Daily setup watchlist"
-      right={`${data.scanner.premarket.watchlist.length} from ${data.scanner.premarket.latest_report || 'no report'}`} />
-      {data.scanner.premarket.watchlist.length ? <div className="table-scroll"><table><thead><tr><th>Stock</th><th>Daily setups</th><th>Report</th></tr></thead><tbody>
-        {data.scanner.premarket.watchlist.slice(0, 50).map((row) => <tr key={row.ticker}><td><strong>{row.ticker}</strong></td>
-          <td>{row.setups.join(', ')}</td><td>{row.report_date}</td></tr>)}</tbody></table></div> :
-        <Empty title="No daily setup watchlist" text={`Status: ${data.scanner.premarket.status}. The scanner can still rotate through the configured universe.`} />}
-    </section>
-    <section className="card panel"><SectionTitle eyebrow="SHORTLIST" title="Candidates under review" right={`${data.scanner.candidates.length} shown`} />
-      {data.scanner.candidates.length ? data.scanner.candidates.map((row) =>
-        <CandidateRow key={row.ticker} row={row} data={data} decision={data.settings.paper?.ai_debate_enabled === false ? undefined : latestDecisions.get(row.ticker)} />) :
-        <Empty title="No current shortlist" text="Closed markets and unverified feeds can leave this empty. That is an expected safety result." />}
-    </section>
-    <section className="card panel"><SectionTitle eyebrow="VERIFIED HANDOFFS" title="Recent signals" />
-      {data.scanner.signals.length ? <div className="table-scroll"><table><thead><tr><th>Stock</th><th>State</th><th>Breakout</th><th>Quote</th><th>Sources</th><th>Time</th></tr></thead><tbody>
-        {data.scanner.signals.map((row) => <tr key={row.id}><td><strong>{row.ticker}</strong></td><td><Pill value={row.display_status || row.status} />{row.paper_reason && <small className="hint">{row.paper_reason.replaceAll('_', ' ')}</small>}</td>
-          <td>{inr(row.opening_range_high)}</td><td>{inr(row.quote_price)}</td>
-          <td>{row.source_1m || '—'} / {row.source_5m || '—'}</td><td>{when(row.recorded_at)}</td></tr>)}</tbody></table></div> :
-        <Empty title="No verified handoffs" text="A research chart alone cannot create a paper entry." />}
     </section>
   </>;
 }
@@ -1061,9 +1027,7 @@ export default function App() {
       </div></header>
       <main className="content"><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
         <h1>{currentTab.label}</h1></div><div className="asof">Updated {when(data.as_of)}</div></div>
-        <NextNseSession token={token} />
-        {activeTab === 'dashboard' && <Dashboard data={data} onNavigate={setTab} />}
-        {activeTab === 'scanner' && <Scanner data={data} />}
+        {activeTab === 'dashboard' && <Dashboard data={data} onNavigate={setTab} token={token} />}
         {activeTab === 'debate' && <Debate data={data} />}
         {activeTab === 'trading' && <Trading data={data} />}
         {activeTab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
@@ -1071,7 +1035,7 @@ export default function App() {
         {activeTab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
-    <nav className="bottom-nav" aria-label="Mobile navigation">{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}
+    <nav className={`bottom-nav ${data.settings.paper?.ai_debate_enabled === false ? 'ai-hidden' : ''}`} aria-label="Mobile navigation">{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}
       aria-label={item.label} aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}><span>{item.icon}</span><small>{item.label}</small></button>)}</nav>
   </div>;
 }
