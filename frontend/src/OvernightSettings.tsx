@@ -38,14 +38,31 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
       [strategy]:{...current[strategy],[field]:value}} : current);
   }
   return <section className="card panel settings-overnight">
-    <span className="eyebrow">AFTER-MARKET PLAN</span>
-    <h2>Trades that may stay open overnight</h2>
-    <p className="hint">Swing looks for shorter multi-day moves. Positional looks for longer holds.
-      Both use completed daily prices and separate virtual accounts. No real broker orders are placed.</p>
+    <div className="overnight-head">
+      <div><span className="eyebrow">AUTOMATED STRATEGY LAB</span>
+        <h2>Swing & Positional autopilot</h2>
+        <p className="hint">Full NSE equity research after market close, with separate risk-managed paper accounts.
+          Rules-based review is the default. AI reviews are optional and off.</p></div>
+      <div className="overnight-profile-chip"><span aria-hidden="true">◈</span>
+        <div><strong>NO REAL ORDERS</strong><small>Paper simulation only</small></div></div>
+    </div>
+    <div className="overnight-profile-grid">
+      <div><small>AFTER-MARKET AUTOMATION</small><strong>{config.automation_enabled ? 'Enabled' : 'Paused'}</strong>
+        <span>Only after verified completed sessions</span></div>
+      <div><small>STOCK UNIVERSE</small><strong>{config.universe_enabled ? 'All verified NSE EQ' : 'Selected watchlists'}</strong>
+        <span>Historical prices checked progressively</span></div>
+      <div><small>AI REVIEWS</small><strong>{config.ai_veto_enabled ? 'Optional · On' : 'Disabled'}</strong>
+        <span>Cannot authorize an unsafe entry</span></div>
+    </div>
+    {(['swing','positional'] as OvernightKind[]).some(mode =>
+      data.overnight?.[mode]?.status !== 'ACTIVE') &&
+      <div className="overnight-setup-warning" role="status">Research is enabled by default,
+        but each strategy still requires one-time paper-account initialization below.
+        Enabling these switches never creates funds, holdings or simulated fills.</div>}
     {message&&<div className="notice" role="status">{message}</div>}
     <label className="check-row"><input type="checkbox" checked={config.automation_enabled}
       onChange={e=>setConfig({...config,automation_enabled:e.target.checked})} />
-      <span><strong>Check for ideas after each market day</strong>
+      <span><strong>Enable automatic after-close research</strong>
         <small>ON permits future EOD scans. OFF prevents NEW scans only: it does not
           withdraw previously staged BUY/SELL batches or cancel already submitted paper orders.
           To stop existing BUY intentions, use the per-strategy Cancel pending paper BUYs control
@@ -53,28 +70,35 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
           Protective SELLs remain active.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.universe_enabled}
       onChange={e=>setConfig({...config,universe_enabled:e.target.checked})} />
-      <span><strong>Check every NSE stock after midnight</strong>
-        <small>Downloads one stock at a time, remembers progress, and ranks ideas only after the complete pass.</small></span></label>
+      <span><strong>Use the entire verified NSE equity universe</strong>
+        <small>Loads the current NSE master dynamically. Completed historical candles are checked progressively
+          with checkpoints; this is separate from the 2,000-slot Upstox live Full-mode rotation.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.monitor_stops}
       onChange={e=>setConfig({...config,monitor_stops:e.target.checked})} />
       <span><strong>Check held stocks for exits after the market closes</strong>
         <small>Uses the closing price once a day. This cannot stop a loss during the trading day.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.ai_veto_enabled}
       onChange={e=>setConfig({...config,ai_veto_enabled:e.target.checked})} />
-      <span><strong>Ask AI to review new overnight buys</strong>
+      <span><strong>Optional AI veto (disabled by default)</strong>
         <small>AI may reject a buy, but cannot force one through safety checks. This can use your AI provider allowance.</small></span></label>
-    {modes.map(mode=><div className="cost-settings" key={mode}>
-      <h3>{mode==='swing'?'Swing':'Positional'} trading</h3>
+    <div className="overnight-strategy-grid">
+    {modes.map(mode=><div className="overnight-strategy-card" key={mode}>
+      <div className="strategy-card-head"><span className="overnight-strategy-glyph" aria-hidden="true">{mode==='swing'?'↗':'◈'}</span>
+        <div><span className="eyebrow">{mode==='swing'?'MULTI-DAY MOMENTUM':'LONGER-HORIZON TREND'}</span>
+          <h3>{mode==='swing'?'Swing':'Positional'}</h3></div>
+        <span className="strategy-card-status">{config[mode].enabled ? 'ENABLED' : 'PAUSED'}</span></div>
+      <p className="hint">Account: <strong>{data.overnight?.[mode]?.status || 'Not initialized'}</strong>
+        · Existing protective SELL monitoring is independent of research.</p>
       <label className="check-row"><input type="checkbox" checked={config[mode].enabled}
         onChange={e=>change(mode,'enabled',e.target.checked)} />
         <span><strong>Look for {mode} ideas</strong><small>Turning this OFF stops future scans only.
           Existing staged batch BUYs and pending BUY orders remain eligible until you explicitly
           cancel those BUYs or use the global emergency halt. SELL protection still runs.</small></span></label>
-      <label className="field"><span>Stock names to check when full-market scanning is off</span>
+      {!config.universe_enabled && <label className="field"><span>Fallback research watchlist (NSE cash)</span>
         <input value={config[mode].symbols.join(', ')}
           onChange={e=>change(mode,'symbols',e.target.value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean))} />
-        <small className="field-help">Use symbols like RELIANCE.NS. This list is ignored when “Check every NSE stock” is on.</small>
-      </label>
+        <small className="field-help">Use canonical tickers, for example RELIANCE.NS. Ignored during full-universe research.</small>
+      </label>}
       {mode==='swing'&&<label className="field">
         <span>Paper entry execution model for future Swing batches</span>
         <select value={config.swing_entry_model||'NEXT_COMPLETED_SESSION_CLOSE'}
@@ -120,11 +144,14 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
           onClick={()=>void initialize(mode)}>Initialize {mode} paper account</button>
       </div>}
     </div>)}
-    <label className="field"><span>Most ideas sent to AI per overnight review (1–5)</span>
+    </div>
+    {config.ai_veto_enabled && <label className="field"><span>Maximum ideas considered by optional AI veto (1–5)</span>
       <input type="number" min="1" max="5" step="1" value={config.max_report_candidates}
         onChange={e=>setConfig({...config,max_report_candidates:Number(e.target.value)})} />
-    </label>
-    <p className="hint">Configure AI providers under “AI helpers.” Weekends and NSE holidays do not trigger a new market-day review.</p>
+    </label>}
+    <p className="hint">AI is not required for rules-based Swing/Positional screening.
+      Historical scans require completed, verified data. NSE holidays and weekends do not produce
+      a new after-close review. Existing staged BUY intentions require their separate cancellation controls.</p>
     <button className="button primary" disabled={busy} onClick={()=>void save()}>
       Save overnight settings</button>
   </section>;

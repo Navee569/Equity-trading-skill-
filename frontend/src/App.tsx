@@ -18,7 +18,7 @@ type Tab = 'dashboard' | 'scanner' | 'debate' | 'trading' | 'swing' | 'positiona
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
   { id: 'scanner', label: 'Scanner', icon: '⌁' },
-  { id: 'debate', label: 'AI Debate', icon: '✦' },
+  { id: 'debate', label: 'AI Studio', icon: '✦' },
   { id: 'trading', label: 'Trading', icon: '▣' },
   { id: 'swing', label: 'Swing', icon: '↗' },
   { id: 'positional', label: 'Positional', icon: '◈' },
@@ -54,6 +54,44 @@ function Empty({ title, text }: { title: string; text: string }) {
 
 function Metric({ label, value, note, accent }: { label: string; value: string; note: string; accent?: string }) {
   return <div className={`metric ${accent || ''}`}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>;
+}
+
+function LivePnLStrip({ data, compact = false }: { data: Snapshot; compact?: boolean }) {
+  const strategies = [
+    { id: 'intraday', label: 'Intraday', accent: 'cyan', icon: '⌁' },
+    { id: 'swing', label: 'Swing', accent: 'mint', icon: '↗' },
+    { id: 'positional', label: 'Positional', accent: 'violet', icon: '◈' }
+  ] as const;
+  return <section className={`live-pnl-strip ${compact ? 'compact' : ''}`}
+    aria-label="Fresh live mark to market profit and loss across three paper strategies">
+    <div className="live-pnl-title"><div><span className="eyebrow">READ-ONLY PAPER MARKS</span>
+      <h2>Live valuation <span>· 3 strategies</span></h2></div>
+      <span className="live-pnl-indicator">● BROKER-VERIFIED ONLY</span></div>
+    <div className="live-pnl-grid">
+      {strategies.map(({id,label,accent,icon})=>{
+        const mark=data.live_pnl?.[id];
+        const marked=mark?.status === 'FRESH_INDICATIVE_MARK' ||
+          mark?.status === 'NO_OPEN_POSITIONS';
+        return <article className={`live-pnl-tile ${accent}`} key={id}>
+          <div className="live-pnl-tile-top"><span className="live-pnl-symbol" aria-hidden="true">{icon}</span>
+            <span>{label}</span><span className={`live-pnl-dot ${marked ? 'ready' : ''}`}>●</span></div>
+          <div className="live-pnl-amount" title="Indicative unrealized P&L, not executable proceeds">
+            {marked ? signed(mark?.unrealized_inr) : '—'}</div>
+          <div className="live-pnl-caption">Unrealized · indicative</div>
+          <div className="live-pnl-row"><span>Realized</span>
+            <strong>{signed(mark?.realized_inr)}</strong></div>
+          <div className="live-pnl-row"><span>Marked equity</span>
+            <strong>{marked ? inr(mark?.marked_equity_inr) : '—'}</strong></div>
+          <div className="live-pnl-row"><span>Fresh coverage</span>
+            <strong>{mark ? `${mark.positions_with_fresh_quotes} / ${mark.positions_total}` : '—'}</strong></div>
+          <div className="live-pnl-state">{mark?.status.replaceAll('_',' ') || 'UNAVAILABLE'}</div>
+        </article>;
+      })}
+    </div>
+    <p className="live-pnl-disclaimer">Updates as verified Full-depth broker quotes arrive and the dashboard refreshes.
+      Missing or stale quotes show no live P&L. Indicative marks are NOT guaranteed SELL prices
+      and exclude potential future exit charges. Existing paper ledgers remain authoritative.</p>
+  </section>;
 }
 
 function SectionTitle({ eyebrow, title, right }: { eyebrow: string; title: string; right?: string }) {
@@ -216,17 +254,73 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
   </section>;
 }
 
-function Dashboard({ data }: { data: Snapshot }) {
+function Dashboard({ data, onNavigate }: { data: Snapshot; onNavigate: (tab: Tab) => void }) {
   const latestDecisions = new Map(data.committee.decisions.map((item) => [item.ticker, item]));
+  const rotation = data.providers.full_rotation;
+  const overnight = data.settings.overnight;
+  const active = data.market.status === 'OPEN';
+  const progress = rotation?.requested
+    ? Math.max(0, Math.min(100, rotation.observed / rotation.requested * 100)) : 0;
   return <>
-    <section className="hero card"><div><span className="eyebrow">YOUR PAPER DESK</span>
-      <h1>A clear view of every paper decision.</h1>
-      <p>Track market coverage, AI review, and simulated positions in one place. Figures are hypothetical.</p>
-      <div className="hero-tags"><Pill value={data.market.status} label={`NSE ${data.market.status}`} />
-        <span className="hero-tag">Paper trading only</span><span className="hero-tag">Asia/Kolkata</span>
-        <span className="hero-tag">AI Debate {data.settings.paper?.ai_debate_enabled === false ? 'optional for buys' : 'required for buys'}</span>
-        {data.entry_control.halted && <Pill value="BLOCKED" label="New entries stopped" />}</div>
-    </div><div className="hero-orbit" aria-hidden="true"><div className="orbit-ring"><span>₹</span></div></div></section>
+    <section className="hero card command-hero" aria-label="Paper trading command center">
+      <div className="command-hero-copy">
+        <div className="command-kicker"><span className="command-beacon" aria-hidden="true" />
+          MARKET INTELLIGENCE <span className="command-separator">/</span> PAPER SIMULATION</div>
+        <h1>The market,<span> decoded.</span></h1>
+        <p>One private command center for the full NSE universe, research signals,
+          protected paper positions and your next market session.</p>
+        <div className="hero-tags">
+          <Pill value={data.market.status} label={`NSE ${data.market.status}`} />
+          <span className="hero-tag">FULL mode · rotating universe</span>
+          <span className="hero-tag">AI {data.settings.paper?.ai_debate_enabled === false ? 'OFF' : 'ON'}</span>
+          <span className="hero-tag">PAPER ONLY</span>
+          {data.entry_control.halted && <Pill value="BLOCKED" label="Entry halt active" />}
+        </div>
+        <div className="command-actions">
+          <button className="command-primary" onClick={() => onNavigate('scanner')}>Explore scanner <span aria-hidden="true">↗</span></button>
+          <button className="command-secondary" onClick={() => onNavigate('trading')}>Paper positions <span aria-hidden="true">→</span></button>
+        </div>
+      </div>
+      <div className="command-telemetry" aria-label="Full mode market data coverage">
+        <div className="command-telemetry-top"><span>UNIVERSE / LIVE COVERAGE</span>
+          <span className={active ? 'command-status online' : 'command-status'}>
+            {active ? 'SESSION ACTIVE' : 'MARKET CLOSED'}</span></div>
+        <strong>{num(rotation?.universe)}</strong>
+        <small>Verified NSE equity instruments in the loaded master</small>
+        <div className="command-progress-heading"><span>Current Full-mode slice</span>
+          <span>{num(rotation?.observed)} / {num(rotation?.requested)} observed</span></div>
+        <div className="command-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+          aria-valuenow={progress} aria-label="Current Full-mode slice quote coverage">
+          <span style={{width: `${progress}%`}} /></div>
+        <div className="command-telemetry-bottom">
+          <span><b>{rotation ? `${rotation.page} / ${rotation.pages}` : '—'}</b> Rotation slice</span>
+          <span><b>{num(rotation?.protected)}</b> FIFO protected</span>
+        </div>
+        <small className="command-telemetry-note">{rotation?.status || 'Awaiting live socket'} ·
+          Live coverage is unavailable while the market is closed.</small>
+      </div>
+    </section>
+    <section className="strategy-lanes" aria-label="Trading strategy workspaces">
+      <button className="strategy-lane intraday" onClick={() => onNavigate('trading')}>
+        <span className="strategy-lane-icon">⌁</span><span className="strategy-lane-body">
+          <small>01 / MARKET SESSION</small><strong>Intraday</strong>
+          <em>{data.settings.paper?.ai_debate_enabled === false ? 'Rules + risk, no AI' : 'AI-assisted paper review'}</em>
+        </span><span className="strategy-arrow" aria-hidden="true">↗</span>
+      </button>
+      <button className="strategy-lane swing" onClick={() => onNavigate('swing')}>
+        <span className="strategy-lane-icon">↗</span><span className="strategy-lane-body">
+          <small>02 / MULTI-DAY</small><strong>Swing</strong>
+          <em>{overnight?.swing.enabled && overnight.automation_enabled ? 'Automatic EOD research enabled' : 'Research paused'}</em>
+        </span><span className="strategy-arrow" aria-hidden="true">↗</span>
+      </button>
+      <button className="strategy-lane positional" onClick={() => onNavigate('positional')}>
+        <span className="strategy-lane-icon">◈</span><span className="strategy-lane-body">
+          <small>03 / LONGER HORIZON</small><strong>Positional</strong>
+          <em>{overnight?.positional.enabled && overnight.automation_enabled ? 'Weekly research enabled' : 'Research paused'}</em>
+        </span><span className="strategy-arrow" aria-hidden="true">↗</span>
+      </button>
+    </section>
+    <LivePnLStrip data={data} />
     <div className="metric-grid">
       <Metric label="Portfolio value" value={inr(data.summary.portfolio_value_inr)}
         note={data.summary.ledger_started ? (data.summary.portfolio_value_inr == null ? 'Fresh quote needed' : 'Marked paper account') : 'Paper ledger not started'} accent="teal" />
@@ -238,7 +332,9 @@ function Dashboard({ data }: { data: Snapshot }) {
       <section className="card panel"><SectionTitle eyebrow="SYSTEM PULSE" title="What’s running" right={when(data.as_of)} />
         <div className="health-grid"><div><span>Market scanner</span><Pill value={data.health.scanner} /></div>
           <div><span>Event controller</span><Pill value={data.health.orchestrator} /></div>
-          <div><span>AI committee</span><Pill value={data.health.committee} /></div>
+          <div><span>AI committee</span>{data.settings.paper?.ai_debate_enabled === false ?
+              <Pill value="DISABLED" label="OFF · NO MODEL CALLS" /> :
+              <Pill value={data.health.committee} />}</div>
           <div><span>Paper monitor</span><Pill value={data.health.paper} /></div>
           <div><span>Market socket</span><Pill value={data.providers.stream_status}
             label={data.providers.stream_status === 'CONNECTED'
@@ -258,7 +354,7 @@ function Dashboard({ data }: { data: Snapshot }) {
     <section className="card panel"><SectionTitle eyebrow="MARKET WATCH" title="Latest candidates" right={`${data.scanner.coverage.candidate_pool ?? data.scanner.candidates.length} in pool`} />
       {data.scanner.candidates.length ? data.scanner.candidates.slice(0, 4).map((row) =>
         <CandidateRow key={row.ticker} row={row} data={data} decision={data.settings.paper?.ai_debate_enabled === false ? undefined : latestDecisions.get(row.ticker)} />) :
-        <Empty title="Waiting for a normal market session" text="The scanner will show candidates when it is running and a source supplies usable data." />}
+        <Empty title="Awaiting broker-verified candidates" text="Candidates appear only after completed-candle and risk checks during a verified NSE cash session. Full-mode snapshots alone cannot authorize a paper buy." />}
     </section>
   </>;
 }
@@ -368,11 +464,16 @@ function Trading({ data }: { data: Snapshot }) {
   const history = data.trading.decision_history || [];
   return <>
     <SectionTitle eyebrow="PAPER TRADING" title="Portfolio and activity" right="Local simulation only" />
+    <LivePnLStrip data={data} compact />
     <div className="metric-grid compact">
       <Metric label="Cash" value={inr(balance?.cash_inr)} note="Paper balance" accent="teal" />
       <Metric label="Available" value={inr(balance?.available_cash_inr)} note="After pending reservations" />
       <Metric label="Reserved" value={inr(balance?.reserved_inr)} note="Pending paper buys" />
-      <Metric label="Unrealized" value={signed(data.summary.unrealized_pnl_inr)} note={data.summary.unrealized_status.replaceAll('_', ' ').toLowerCase()} />
+      <Metric label="Live unrealized" value={
+        data.live_pnl?.intraday?.status === 'FRESH_INDICATIVE_MARK'
+          || data.live_pnl?.intraday?.status === 'NO_OPEN_POSITIONS'
+          ? signed(data.live_pnl.intraday.unrealized_inr) : '—'}
+        note={data.live_pnl?.intraday?.status.replaceAll('_',' ') || 'Awaiting verified Full broker marks'} />
     </div>
     <section className="card panel"><SectionTitle eyebrow="OPEN PAPER POSITIONS" title="What is being monitored" />
       {data.trading.positions.length ? <div className="position-grid">{data.trading.positions.map((p) => <PositionCard key={p.ticker} position={p} />)}</div> :
@@ -415,8 +516,6 @@ function Trading({ data }: { data: Snapshot }) {
 }
 
 const fieldHelp: Record<string, string> = {
-  'Broad symbols per batch': 'How many companies get a quick first look in each scanner cycle.',
-  'Detailed checks per cycle': 'How many promising companies get a closer check each cycle.',
   'Candidate pool limit': 'Maximum names kept on the watchlist; this does not buy them.',
   'Maximum spread %': 'Rejects expensive buy/sell quotes above this gap. A lower value is stricter.',
   'Minimum turnover ₹': 'Rejects shares with too little money traded today. A higher value is stricter.',
@@ -738,10 +837,22 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
           {credentialInfo?.fyers.ui_managed && <button className="button" disabled={credentialBusy} onClick={() => void clearCredential('fyers')}>Remove saved FYERS access</button>}</div></div></div>
       <p className="hint">Existing server secret files take priority over dashboard values. Removing dashboard values does not remove external credentials. Fresh candles, quotes, and market-status checks are still required before a paper entry.</p>
     </section>
-    {market && <section className="card panel settings-data"><SectionTitle eyebrow="FINDING IDEAS" title="How the scanner narrows the market" />
-      <div className="form-grid"><NumberField label="Broad symbols per batch" value={market.broad_batch_size} min={1} max={100} onChange={(value) => setMarket({ ...market, broad_batch_size: value })} />
-        <NumberField label="Detailed checks per cycle" value={market.detailed_batch_size} min={1} max={10} onChange={(value) => setMarket({ ...market, detailed_batch_size: value })} />
-        <NumberField label="Candidate pool limit" value={market.max_candidates} min={1} max={50} onChange={(value) => setMarket({ ...market, max_candidates: value })} />
+    {market && <section className="card panel settings-data"><SectionTitle eyebrow="UNIVERSE ENGINE" title="Full NSE coverage, without manual batch sizing" />
+      <div className="engine-profile">
+        <div className="engine-orbit" aria-hidden="true">⌁</div>
+        <div><span className="eyebrow">UPSTOX V3 · FULL MODE</span>
+          <h3>Automatic universe rotation</h3>
+          <p>The current NSE stock count comes from the refreshed verified master.
+            The stream automatically rotates the available Full-mode capacity (up to 2,000 simultaneous subscriptions),
+            keeping FIFO-protected holdings pinned. There is no fixed stock-count setting.</p></div>
+        <div className="engine-stats"><span><strong>{num(data.providers.full_rotation?.universe)}</strong>Total equities</span>
+          <span><strong>{data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Current slice</span>
+          <span><strong>{num(data.providers.full_rotation?.protected)}</strong>Protected</span></div>
+      </div>
+      <p className="hint">The historical-candle scanner still uses internal API request budgets to verify Intraday ideas.
+        Those budgets do not alter the Upstox Full-mode rotation or authorize trades from incomplete data.
+        No manual batch-size controls are needed here.</p>
+      <div className="form-grid"><NumberField label="Candidate pool limit" value={market.max_candidates} min={1} max={50} onChange={(value) => setMarket({ ...market, max_candidates: value })} />
         <NumberField label="Maximum spread %" value={market.max_spread_pct} min={0.01} max={1} step={0.01} onChange={(value) => setMarket({ ...market, max_spread_pct: value })} />
         <NumberField label="Minimum turnover ₹" value={market.min_turnover_inr} min={0} step={100000} onChange={(value) => setMarket({ ...market, min_turnover_inr: value })} />
         <NumberField label="Candidate expiry minutes" value={market.candidate_ttl_minutes} min={1} max={120} onChange={(value) => setMarket({ ...market, candidate_ttl_minutes: value })} /></div>
@@ -925,8 +1036,8 @@ export default function App() {
   }, [token]);
 
   if (!token || !data) return <div className="login-shell"><div className="login-glow" /><div className="login-card card">
-    <div className="brand-mark">₹<span className="brand-pulse" /></div><span className="eyebrow">DAY TRADER INDIA</span>
-    <h1>Your private paper desk.</h1><p>See what the market scanner, AI committee, and virtual portfolio are doing—without placing a real trade.</p>
+    <div className="brand-mark">₹<span className="brand-pulse" /></div><span className="eyebrow">NSE INTELLIGENCE · PAPER ONLY</span>
+    <h1>Private market command.</h1><p>Explore Full-mode NSE coverage, automated Swing and Positional research, and risk-controlled paper positions. AI is optional and disabled by default.</p>
     <form onSubmit={signIn}><label className="field"><span>Dashboard access key</span><input type="password" autoComplete="off" value={access}
       onChange={(event) => setAccess(event.target.value)} placeholder="Paste the key from your computer" required /></label>
       {loginError && <div className="alert-box" role="alert">{loginError}</div>}
@@ -934,9 +1045,12 @@ export default function App() {
     <small>Find the key at trader/state/ui-access-token.txt on the computer running the dashboard. It stays in this browser tab’s memory only.</small>
   </div></div>;
 
-  const currentTab = tabs.find((item) => item.id === tab)!;
+  const visibleTabs = data.settings.paper?.ai_debate_enabled === false
+    ? tabs.filter((item) => item.id !== 'debate') : tabs;
+  const activeTab: Tab = visibleTabs.some(item => item.id === tab) ? tab : 'dashboard';
+  const currentTab = visibleTabs.find((item) => item.id === activeTab)!;
   return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">₹<span className="brand-pulse" /></span><div><strong>Day Trader India</strong><small>PAPER DESK</small></div></div>
-    <nav aria-label="Primary navigation">{tabs.map((item) => <button key={item.id} className={`nav-item ${tab === item.id ? 'active' : ''}`}
+    <nav aria-label="Primary navigation">{visibleTabs.map((item) => <button key={item.id} className={`nav-item ${tab === item.id ? 'active' : ''}`}
       aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}><span>{item.icon}</span>{item.label}</button>)}</nav>
     <div className="sidebar-foot"><span className="sidebar-dot" />Local paper simulation<br /><small>No real order connection</small></div></aside>
     <div className="main-shell"><header className="topbar"><div className="mobile-brand"><span className="brand-mark">₹</span><strong>Day Trader India</strong></div>
@@ -948,16 +1062,16 @@ export default function App() {
       <main className="content"><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
         <h1>{currentTab.label}</h1></div><div className="asof">Updated {when(data.as_of)}</div></div>
         <NextNseSession token={token} />
-        {tab === 'dashboard' && <Dashboard data={data} />}
-        {tab === 'scanner' && <Scanner data={data} />}
-        {tab === 'debate' && <Debate data={data} />}
-        {tab === 'trading' && <Trading data={data} />}
-        {tab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
-        {tab === 'positional' && <OvernightDesk data={data} strategy="positional" token={token} />}
-        {tab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
+        {activeTab === 'dashboard' && <Dashboard data={data} onNavigate={setTab} />}
+        {activeTab === 'scanner' && <Scanner data={data} />}
+        {activeTab === 'debate' && <Debate data={data} />}
+        {activeTab === 'trading' && <Trading data={data} />}
+        {activeTab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
+        {activeTab === 'positional' && <OvernightDesk data={data} strategy="positional" token={token} />}
+        {activeTab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
-    <nav className="bottom-nav" aria-label="Mobile navigation">{tabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}
+    <nav className="bottom-nav" aria-label="Mobile navigation">{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}
       aria-label={item.label} aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}><span>{item.icon}</span><small>{item.label}</small></button>)}</nav>
   </div>;
 }

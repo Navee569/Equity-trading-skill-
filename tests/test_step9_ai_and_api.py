@@ -205,7 +205,11 @@ class AIAndWebStep9(unittest.TestCase):
     def test_13_dashboard_includes_overnight_setting_defaults_and_two_modes(self):
         doc=snapshot(self.root,SIGNAL_TIME)
         self.assertEqual(set(doc["overnight"]),{"swing","positional"})
-        self.assertFalse(doc["settings"]["overnight"]["automation_enabled"])
+        self.assertTrue(doc["settings"]["overnight"]["automation_enabled"])
+        self.assertTrue(doc["settings"]["overnight"]["universe_enabled"])
+        self.assertTrue(doc["settings"]["overnight"]["swing"]["enabled"])
+        self.assertTrue(doc["settings"]["overnight"]["positional"]["enabled"])
+        self.assertFalse(doc["settings"]["overnight"]["ai_veto_enabled"])
         self.assertEqual(doc["overnight"]["swing"]["backtest"]["status"],"NOT_VERIFIED")
         self.assertFalse(doc["overnight"]["positional"]["orders_possible"])
 

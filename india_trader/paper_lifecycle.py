@@ -91,7 +91,7 @@ def load_config(path=None):
     if not wanted - {"ai_debate_enabled", "max_sector_exposure_pct", "tick_size_assumed_inr"} <= set(cfg) <= wanted or \
             cfg["mode"] != "PAPER_ONLY":
         raise LifecycleError("paper-only lifecycle config schema required")
-    cfg.setdefault("ai_debate_enabled", True)
+    cfg.setdefault("ai_debate_enabled", False)
     if type(cfg["ai_debate_enabled"]) is not bool:
         raise LifecycleError("ai_debate_enabled must be true or false")
     cfg.setdefault("max_sector_exposure_pct", 30)

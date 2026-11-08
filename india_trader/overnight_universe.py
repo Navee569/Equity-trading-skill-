@@ -246,7 +246,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m india_trader overnight-universe')
     parser.add_argument('command', choices=('once', 'run'))
     parser.add_argument('--root', default='.')
-    parser.add_argument('--batch-size', type=int, default=50)
+    parser.add_argument('--batch-size', type=int, default=None,
+                        help='Optional manual once/checkpoint test limit; unattended run always processes the complete remaining universe sequentially')
     parser.add_argument('--research-only', action='store_true',
                         help='save reports without staging paper orders')
     parser.add_argument('--swing-only', action='store_true',
@@ -270,7 +271,12 @@ def main(argv=None):
             due = (last_blocked_day != day or last_blocked_retry is None or
                    now - last_blocked_retry >= timedelta(minutes=15))
             if last_day != day and due:
-                result = once(args.root, now=now, max_symbols=args.batch_size,
+                # Unattended after-close research walks EVERY ticker in the
+                # current verified NSE master in one sequential, checkpointed
+                # pass. This is not a configurable ticker batch and does not
+                # limit the universe to 50 (or another fixed count). On a
+                # restart, one-by-one progress resumes from the manifest.
+                result = once(args.root, now=now, max_symbols=None,
                               research_only=args.research_only,
                               swing_only=args.swing_only, as_of=args.as_of)
                 print(json.dumps(result), flush=True)

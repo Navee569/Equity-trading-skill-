@@ -50,6 +50,9 @@ export default function OvernightDesk({data,strategy,token}:{
   },[]);
   const view=data.overnight?.[strategy];
   const account=view?.account;
+  const liveMark=data.live_pnl?.[strategy];
+  const liveMarkReady=liveMark?.status==='FRESH_INDICATIVE_MARK' ||
+    liveMark?.status==='NO_OPEN_POSITIONS';
   const research=view?.research;
   const config=data.settings.overnight;
   const automated=Boolean(config?.automation_enabled && config[strategy].enabled);
@@ -143,6 +146,23 @@ export default function OvernightDesk({data,strategy,token}:{
         <div className="metric"><span>Last EOD equity</span><strong>{money(account.eod_marked_equity_inr)}</strong>
           <small>{account.valuation_status.replaceAll('_',' ')}</small></div>
       </div>
+      <section className="card panel overnight-live-valuation"
+        aria-label={strategy+' live marked paper profit and loss'}>
+        <div className="overnight-live-header"><div>
+          <span className="eyebrow">BROKER-VERIFIED / READ-ONLY</span>
+          <h2>{strategy==='swing'?'Swing':'Positional'} live paper valuation</h2></div>
+          <span className={`live-pnl-dot ${liveMarkReady?'ready':''}`}>● {liveMarkReady?'FRESH':'NOT LIVE'}</span></div>
+        <div className="overnight-live-grid">
+          <div><span>Unrealized P&amp;L</span><strong>{liveMarkReady?signed(liveMark?.unrealized_inr):'—'}</strong></div>
+          <div><span>Realized P&amp;L</span><strong>{signed(liveMark?.realized_inr)}</strong></div>
+          <div><span>Marked equity</span><strong>{liveMarkReady?money(liveMark?.marked_equity_inr):'—'}</strong></div>
+          <div><span>Fresh holdings</span><strong>{liveMark?`${liveMark.positions_with_fresh_quotes} / ${liveMark.positions_total}`:'—'}</strong></div>
+        </div>
+        <p className="hint">Status: {liveMark?.status.replaceAll('_',' ')||'Unavailable'}.
+          Indicative live mark from the pinned Upstox Full-depth feed, before possible
+          future SELL charges. Missing or stale quotes never count as zero P&amp;L.
+          Historical EOD valuation above stays separately labeled.</p>
+      </section>
       {<section className="card panel" aria-label={strategy+' protective monitoring'}>
         <h2>Market-hours paper protection</h2>
         {(monitorReadiness==='DEGRADED' || monitorReadiness==='STALE_OR_UNKNOWN') &&

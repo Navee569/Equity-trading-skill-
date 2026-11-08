@@ -449,6 +449,14 @@ export interface Snapshot {
     archived: { id: string; archived_at: string; initial_capital_inr: number;
       order_count: number; trade_count: number }[] };
   market: { status: string; reason?: string | null; timezone: string; session: string };
+  live_pnl?: Record<'intraday' | 'swing' | 'positional', {
+    strategy: 'intraday' | 'swing' | 'positional';
+    status: string; unrealized_inr: number | null;
+    marked_equity_inr: number | null; realized_inr: number | null;
+    positions_total: number; positions_with_fresh_quotes: number;
+    as_of: string; source: string;
+    paper_only: true; orders_possible: false; mark_is_executable: false;
+  }>;
   summary: {
     portfolio_value_inr: number | null;
     ledger_started: boolean;

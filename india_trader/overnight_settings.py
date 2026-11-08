@@ -1,6 +1,8 @@
-"""Validated opt-in configuration of the existing overnight worker + React UI.
+"""Verified paper-only Swing / Positional defaults for the overnight worker.
 
-Enabling automation never initializes capital or opens a live account.
+New installations use automatic after-close whole-NSE research with NO AI.
+Enabling automation never creates paper accounts or opens live orders.
+Existing persisted user choices remain authoritative.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -12,10 +14,10 @@ class OvernightSettingsError(ValueError):
 
 DEFAULT={
  "mode":"PAPER_ONLY",
- "automation_enabled":False,
- "universe_enabled":False,
- "swing":{"enabled":False,"symbols":["RELIANCE.NS","TCS.NS"]},
- "positional":{"enabled":False,"symbols":["RELIANCE.NS","TCS.NS"],
+ "automation_enabled":True,
+ "universe_enabled":True,
+ "swing":{"enabled":True,"symbols":["RELIANCE.NS","TCS.NS"]},
+ "positional":{"enabled":True,"symbols":["RELIANCE.NS","TCS.NS"],
                "review_weekday":4},
  "ai_veto_enabled":False,
  "monitor_stops":True,

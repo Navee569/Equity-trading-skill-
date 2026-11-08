@@ -246,12 +246,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result["fills"], [])
         chart.assert_not_called()
 
-    def test_ai_debate_setting_defaults_on_and_rejects_non_boolean(self):
+    def test_ai_debate_setting_defaults_off_and_rejects_non_boolean(self):
         path = Path(self.temp.name) / "config.json"
         base = json.loads(Path("examples/paper_lifecycle_config.json").read_text(encoding="utf-8"))
         base.pop("ai_debate_enabled")
         path.write_text(json.dumps(base), encoding="utf-8")
-        self.assertTrue(load_config(path)["ai_debate_enabled"])
+        self.assertFalse(load_config(path)["ai_debate_enabled"])
         base["ai_debate_enabled"] = "false"
         path.write_text(json.dumps(base), encoding="utf-8")
         with self.assertRaises(ValueError):

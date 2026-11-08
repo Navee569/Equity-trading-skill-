@@ -52,12 +52,19 @@ class Step9Automation(unittest.TestCase):
     def _batches(self,mode="swing"):
         return account._load(account._path(self.root,mode),mode)["overnight_batches"]
 
-    def test_01_default_off_and_auto_settings_not_persisted_implicitly(self):
+    def test_01_default_swing_positional_auto_and_ai_off_without_implicit_persistence(self):
         loaded=settings.load(self.root)
-        self.assertFalse(loaded["automation_enabled"])
+        self.assertTrue(loaded["automation_enabled"])
+        self.assertTrue(loaded["universe_enabled"])
+        self.assertTrue(loaded["swing"]["enabled"])
+        self.assertTrue(loaded["positional"]["enabled"])
         self.assertFalse(loaded["ai_veto_enabled"])
         self.assertTrue(loaded["monitor_stops"])
+        # Turning scanning on by default must NEVER manufacture accounts,
+        # staged orders or simulated BUY fills.
         self.assertFalse((self.root/"trader/settings/overnight_automation.json").exists())
+        self.assertFalse(account._path(self.root,"swing").exists())
+        self.assertFalse(account._path(self.root,"positional").exists())
 
     def test_02_settings_validate_canonical_names_unique_and_bounded(self):
         settings.validate(self.cfg)

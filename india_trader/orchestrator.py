@@ -130,7 +130,9 @@ def step(root, now=None):
     has_accounts = any(
         (root / "trader/state/overnight" / strat / "ledger.json").is_file()
         for strat in ("swing", "positional"))
-    if overnight["automation_enabled"] or (overnight["monitor_stops"] and has_accounts):
+    # Default-enabled research is dormant until the user explicitly creates
+    # at least one isolated paper account; avoid endless unnecessary EOD jobs.
+    if has_accounts and (overnight["automation_enabled"] or overnight["monitor_stops"]):
         # Reuse existing queue/lease/retry DB, not an independent scheduler.
         intervals["overnight"] = 900
     queued = routed = 0

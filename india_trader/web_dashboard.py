@@ -12,6 +12,7 @@ from .paper_accounting import report as paper_report
 from .paper_lifecycle import _state as read_paper_state, load_config as load_paper_config
 from .entry_control import control_path, read_control
 from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
+from .live_pnl import project as live_pnl_project
 from .stream_latency import read_latency
 from .full_rotation_cache import read_rotation_snapshot
 from .nse_universe_refresh import read_refresh_status
@@ -338,7 +339,32 @@ def snapshot(root, now=None):
                 "status":"LEDGER_UNAVAILABLE","strategy":strategy,
                 "paper_only":True,"orders_possible":False,
                 "account":None,"research":None,"backtest":{"status":"NOT_VERIFIED"}}
+    # One read-only snapshot covers ALL three separate paper portfolios;
+    # only actual Full-depth quotes fresh in this verified NSE session count.
+    # Never save these marks to an order ledger or imply an executable sell.
+    live_pnl = {
+        "intraday": live_pnl_project(
+            "intraday", paper.get("positions") or [],
+            cash=paper.get("cash_inr"),
+            realized=paper.get("realized_pnl_inr"),
+            cache_path=stream_path, cache=stream, now=now,
+            market_open=market_open, initialized=ledger_started,
+            max_quote_age_seconds=(config.get("max_quote_age_seconds", 30)
+                                   if isinstance(config, dict) else 30)),
+    }
+    for strategy in ("swing", "positional"):
+        view = overnight_projection[strategy]
+        details = (view.get("account") or {}).get("accounting") or {}
+        balance = details.get("balance") or {}
+        live_pnl[strategy] = live_pnl_project(
+            strategy, details.get("open_positions", []),
+            cash=balance.get("cash_inr"),
+            realized=details.get("realized_pnl_inr"),
+            cache_path=stream_path, cache=stream, now=now,
+            market_open=market_open,
+            initialized=view.get("status") == "ACTIVE")
     return {"as_of": now.isoformat(), "paper_only": True,
+            "live_pnl": live_pnl,
             "overnight": overnight_projection,
             "overnight_automation": (last_overnight or {}).get("last_cycle"),
             "market": {"status": market_status, "reason": calendar_reason if not open_day else None,

@@ -1,6 +1,6 @@
 {
   "mode": "PAPER_ONLY",
-  "ai_debate_enabled": true,
+  "ai_debate_enabled": false,
   "initial_capital_inr": 100000,
   "max_open_positions": 3,
   "max_portfolio_exposure_pct": 50,
