@@ -5,7 +5,7 @@ This module has no network client or live broker adapter.
 """
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 from datetime import datetime, time
 
 
@@ -13,7 +13,13 @@ CENT = Decimal("0.01")
 
 
 def dec(value):
-    result = Decimal(str(value))
+    # Decimal('bad') raises InvalidOperation, not ValueError. Convert it so
+    # corrupt broker/state input cannot escape the paper worker's fail-closed
+    # data-validation handlers.
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError("invalid decimal money value") from exc
     if not result.is_finite():
         raise ValueError("nonfinite money value")
     return result
@@ -123,6 +129,18 @@ class LocalPaperBroker:
         return cancelled
 
     def submit(self, order, now):
+        # Local paper orders always use whole shares and finite,
+        # non-negative reservations. Never let a malformed BUY reservation
+        # inflate available cash for a later independent entry.
+        if (order.get("side") not in ("BUY", "SELL") or
+                type(order.get("quantity")) is not int or order["quantity"] < 1):
+            raise ValueError("unsupported paper order")
+        try:
+            reservation = dec(order["reserved_inr"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ValueError("invalid paper order reservation") from exc
+        if reservation < 0:
+            raise ValueError("negative paper order reservation")
         if order["side"] == "BUY" and self.state.get("account_kind") == "OVERNIGHT_PAPER":
             from .overnight_eod_guard import blocks_new_buy
             if blocks_new_buy(self.state, order.get("ticker")):
@@ -132,16 +150,24 @@ class LocalPaperBroker:
             raise ValueError("overnight entry invalidated by terminal protective exit")
         if order["id"] in {o["id"] for o in self.state["orders"]}:
             raise ValueError("duplicate paper order ID")
-        if order["side"] not in ("BUY", "SELL") or order["quantity"] < 1:
-            raise ValueError("unsupported paper order")
-        if order["side"] == "BUY" and dec(order["reserved_inr"]) > self.available_cash():
+        if order["side"] == "BUY" and reservation > self.available_cash():
             raise ValueError("insufficient available paper cash")
         if order["side"] == "SELL" and (not self.position(order["ticker"]) or
                                         self.position(order["ticker"])["quantity"] < order["quantity"]):
             raise ValueError("paper exit exceeds holding")
-        if (order["side"] == "SELL" and self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD") and
-                self.pending(order["ticker"], "SELL")):
-            raise ValueError("another protective paper SELL is already pending")
+        if order["side"] == "SELL":
+            # Partial SELL orders cannot collectively overcommit the same
+            # holding, even in the non-strict overnight accounting model.
+            held = self.position(order["ticker"])["quantity"]
+            pending_exit = sum(
+                existing["quantity"] - existing["filled_quantity"]
+                for existing in self.pending(order["ticker"], "SELL"))
+            if pending_exit + order["quantity"] > held:
+                raise ValueError("pending paper SELL quantity exceeds available holding")
+            if (self.settings.get("intraday_book_required",
+                                 self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD") and
+                    self.pending(order["ticker"], "SELL")):
+                raise ValueError("another protective paper SELL is already pending")
         order = {**order, "filled_quantity": 0, "status": "PENDING",
                  "submitted_at": now.isoformat(), "paper_only": True}
         self.state["orders"].append(order)
@@ -287,6 +313,14 @@ class LocalPaperBroker:
             if cumulative_risk > dec(order["risk_cap_inr"]):
                 self.cancel(order, now, "ENTRY_RISK_INCREASED")
                 return None
+            # Source-T1 must be valid BEFORE mutating cash, positions or
+            # risk fields; otherwise a malformed plan could leave an
+            # unjournaled partial fill on exception.
+            swing_t1 = None
+            if order.get("source_strategy") == "swing" and order.get("t1_inr") is not None:
+                swing_t1 = dec(order["t1_inr"])
+                if not stop < swing_t1 < target:
+                    raise ValueError("invalid source Swing T1")
             self.state["cash_inr"] = float(money(dec(self.state["cash_inr"]) - gross - fee))
             if position is None:
                 position = {"ticker": order["ticker"], "instrument_id": order["instrument_id"],
@@ -306,11 +340,8 @@ class LocalPaperBroker:
                 dec(position["cost_basis_inr"]) / (previous + qty)))
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) + fee))
             position["quantity"] += qty
-            if order.get("source_strategy") == "swing" and order.get("t1_inr") is not None:
-                t1 = dec(order["t1_inr"])
-                if not stop < t1 < target:
-                    raise ValueError("invalid source Swing T1")
-                position["t1_inr"] = float(t1)
+            if swing_t1 is not None:
+                position["t1_inr"] = float(swing_t1)
                 position["swing_entry_total_quantity"] = (
                     position.get("swing_entry_total_quantity", 0) + qty)
                 position["t1_plan_quantity"] = (

@@ -737,17 +737,31 @@ class MarketDataManager:
                     try:
                         self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE",
                                                  require_open=True)
+                        # A fresh snapshot timestamp alone is insufficient:
+                        # trade evidence from pre-open auctions is ineligible.
+                        from .market_scanner import session as nse_session
+                        checked_at = _clock(self.now)
+                        trade_at = datetime.fromisoformat(streamed["time"]).astimezone(IST)
+                        received_at = datetime.fromisoformat(streamed["stream_received_at"])
+                        bounds = (nse_session(checked_at.date(), now=checked_at,
+                                              root=self.root)
+                                  if ticker.endswith(".NS") else (OPEN, CLOSE))
+                        trade_age = (checked_at - trade_at).total_seconds()
+                        receipt_age = (checked_at - received_at).total_seconds()
+                        if (not bounds or trade_at.date() != checked_at.date() or
+                                not bounds[0] <= trade_at.time() < bounds[1] or
+                                not bounds[0] <= checked_at.time() < bounds[1] or
+                                not 0 <= trade_age <= max_age_seconds or
+                                not 0 <= receipt_age <= max_age_seconds):
+                            raise DataError("stream quote stale or outside continuous session")
+                        # Mark provider healthy only AFTER the final quote
+                        # check, not merely after successful market-status IO.
                         self.quote_health.record(provider, "OK", now)
                         self._selected(ticker, provider, now, capability="quotes")
                         self._audit({"at": now.isoformat(), "kind": "stream_quote_used",
                                      "ticker": ticker, "provider": provider,
                                      "trade_at": streamed["time"],
                                      "received_at": streamed["stream_received_at"]})
-                        checked_at = _clock(self.now)
-                        trade_age = (checked_at - datetime.fromisoformat(streamed["time"])).total_seconds()
-                        receipt_age = (checked_at - datetime.fromisoformat(streamed["stream_received_at"])).total_seconds()
-                        if not 0 <= trade_age <= max_age_seconds or not 0 <= receipt_age <= max_age_seconds:
-                            raise DataError("stream quote expired during status verification")
                         return {**streamed, "age_seconds": round(trade_age, 1),
                             "broker_quote_fresh": True, "entry_ready": True,
                             "attempts": attempts, "quote_transport": "WEBSOCKET"}
@@ -824,12 +838,28 @@ class MarketDataManager:
                     provider in ("UPSTOX", "FYERS") and
                     0 <= age <= max_age_seconds and
                     stamp.astimezone(IST).date() == validated_at.date() and
-                    bounds and bounds[0] <= validated_at.time() < bounds[1])
+                    bounds and bounds[0] <= validated_at.time() < bounds[1] and
+                    bounds[0] <= stamp.astimezone(IST).time() < bounds[1])
                 if require_fresh and not broker_quote_fresh:
                     raise DataError("quote is stale or not eligible for fresh paper research")
                 if require_fresh:
                     self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE",
                                              require_open=True)
+                    # Authentication/status fetch may consume the last seconds
+                    # of a quote's TTL or cross the continuous-session close.
+                    verified_at = _clock(self.now)
+                    verified_age = (verified_at - stamp.astimezone(IST)).total_seconds()
+                    refreshed_bounds = (nse_session(verified_at.date(), now=verified_at,
+                                                    root=self.root)
+                                        if ticker.endswith(".NS") else (OPEN, CLOSE))
+                    if (not refreshed_bounds or
+                            stamp.astimezone(IST).date() != verified_at.date() or
+                            not refreshed_bounds[0] <= verified_at.time() < refreshed_bounds[1] or
+                            not refreshed_bounds[0] <= stamp.astimezone(IST).time() <
+                                refreshed_bounds[1] or
+                            not 0 <= verified_age <= max_age_seconds):
+                        raise DataError("quote expired during market-status verification")
+                    age = verified_age
                 self.quote_health.record(provider, "OK", now)
                 self._selected(ticker, provider, now, capability="quotes")
                 return {**quote, "provider": provider, "age_seconds": round(age, 1),
