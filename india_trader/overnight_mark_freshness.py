@@ -24,7 +24,13 @@ def display_mark(mark, position, now, *, max_age_seconds=DEFAULT_MAX_AGE_SECONDS
     """
     result = {"status": "NO_LIVE_MARK", "price": None, "at": None,
               "provider": None, "age_seconds": None, "max_age_seconds": max_age_seconds}
-    if not isinstance(mark, dict) or not isinstance(position, dict):
+    if not isinstance(position, dict):
+        return {**result, "status": "UNVERIFIED"}
+    if mark is None:
+        # No quote has been received: missing information is not the same
+        # as a malformed or untrustworthy quote. Neither can justify a fill.
+        return result
+    if not isinstance(mark, dict):
         return {**result, "status": "UNVERIFIED"}
     if mark.get("mark_kind") != "LIVE_INTRADAY_BROKER":
         return {**result, "status": ("EOD_ONLY" if mark.get("mark_kind") ==

@@ -62,6 +62,17 @@ class F05DisplayQuoteFreshness(TestCase):
         self.assertEqual(fixture.path.read_bytes(), state_before)  # read-only
         self.assertEqual(reconcile(fixture._state())["status"], "BALANCED")
 
+    def test_absent_quote_is_no_live_mark_not_malformed_provider_data(self):
+        fixture = self.live_swing()
+        state = fixture._state()
+        state["last_marks"].pop(NAME, None)
+        ov._save(fixture.path, state)
+        observed = ov.overview(fixture.root, "swing", now=NOW)
+        row = observed["swing_protected_positions"][0]
+        self.assertEqual(row["market_mark_status"], "NO_LIVE_MARK")
+        self.assertIsNone(row["market_price_inr"])
+        self.assertIsNone(row["unrealized_mark_pnl_inr"])
+
     def test_future_dated_quote_unverified_and_unusable(self):
         fixture = self.live_swing()
         state = fixture._state()

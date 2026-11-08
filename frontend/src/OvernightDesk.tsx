@@ -192,7 +192,14 @@ export default function OvernightDesk({data,strategy,token}:{
               <td>{fresh?money(p.market_price_inr):'—'} ·
                 {fresh?'FRESH':'STALE / NOT LIVE'} ·
                 {p.market_price_provider||'—'} · {stamp(p.market_price_at)}
-                <small> ({fresh?'validated quote':(p.market_mark_status||'UNVERIFIED').replaceAll('_',' ')})</small></td>
+                <small> ({fresh?'validated quote':({
+                  NO_LIVE_MARK:'No live broker quote observed',
+                  EOD_ONLY:'Completed historical EOD mark only',
+                  STALE:'Last quote is older than the safety limit',
+                  OFF_SESSION:'Outside the independently verified NSE session',
+                  UNVERIFIED:'Broker mark identity, time or price failed validation',
+                } as Record<string,string>)[p.market_mark_status||'NO_LIVE_MARK'] ||
+                'Broker mark unavailable'})</small></td>
               <td>{fresh?money(p.unrealized_mark_pnl_inr):'—'}
                 <small>{fresh?'(before potential exit fees)':' (no verified live mark)'}</small></td>
               <td>{p.pending_exit_quantity>0?p.pending_exit_quantity+' pending ('+(p.pending_exit_reason||'SELL')+')':'No pending exit'}</td>
