@@ -84,7 +84,15 @@ class R01DurableTrailingHighTests(TestCase):
     def test_symlinked_peak_file_fails_closed(self):
         target = self.state / "target.txt"
         target.write_text("safe")
-        (self.state / "overnight-stream-peaks.json").symlink_to(target)
+        try:
+            (self.state / "overnight-stream-peaks.json").symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            # Windows without Developer Mode or the symlink privilege cannot
+            # construct this fixture; other peak-persistence tests still run.
+            if isinstance(exc, NotImplementedError) or (
+                    getattr(exc, "winerror", None) == 1314):
+                self.skipTest("symlink creation unavailable: " + str(exc))
+            raise
         at = START + timedelta(seconds=2)
         with self.assertRaises(JournalError):
             capture_crossings(self.state, self.quote(at, 119.95), at)

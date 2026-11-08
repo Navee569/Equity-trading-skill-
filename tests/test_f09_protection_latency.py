@@ -248,7 +248,16 @@ class LatencyF09Tests(TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         sentinel = f.root / "untouched.txt"
         sentinel.write_text("unmodified", encoding="utf-8")
-        path.symlink_to(sentinel)
+        try:
+            path.symlink_to(sentinel)
+        except (OSError, NotImplementedError) as exc:
+            # Unprivileged Windows accounts may lack symlink creation
+            # permission (WinError 1314); do not require administrator rights
+            # to run the rest of the protective-fill regression suite.
+            if isinstance(exc, NotImplementedError) or (
+                    getattr(exc, "winerror", None) == 1314):
+                self.skipTest("symlink creation unavailable: " + str(exc))
+            raise
         clock = VirtualMonotonic()
         result = swing_protection.once(
             f.root, now=NOW, manager=DelayedFeed(
