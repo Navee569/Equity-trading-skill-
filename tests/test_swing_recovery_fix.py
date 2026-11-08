@@ -41,6 +41,14 @@ class SwingRecoveryRegressionTests(unittest.TestCase):
                     'status': 'COMPLETE', 'staging': {'swing': 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'},
                     'orders_possible': False}
         manifest_path.write_text(json.dumps(manifest))
+        # A completed ticker checkpoint must have a saved history artifact.
+        # The benchmark itself is mocked independently in these recovery tests.
+        bar = {'date': day, 'open': 100, 'high': 101, 'low': 99,
+               'close': 100, 'volume': 100000}
+        saved = {'ticker': 'TEST.NS', 'date': day, 'primary': {
+                 'provider': 'UPSTOX', 'entry_ready': False,
+                 'orders_possible': False, 'bars': [bar]}, 'history': [bar]}
+        (manifest_path.parent / 'TEST_NS.json').write_text(json.dumps(saved))
         return root, at, manifest_path
 
     def _screen(self, as_of, status='SCANNED'):
