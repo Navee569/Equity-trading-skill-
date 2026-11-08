@@ -115,7 +115,10 @@ class Step11Preflight(unittest.TestCase):
         self.assertIn("swing_research", result["failed_areas"])
 
     def test_08_valid_research_remains_read_only_and_uncertified(self):
+        # Both are enabled by default; initialize both to test a COMPLETE
+        # operational preflight, not missing-account readiness.
         self.account("swing")
+        self.account("positional")
         target = self.report_path("swing", "research")
         target.write_text(json.dumps(swing_report(), allow_nan=False))
         result = audit.inspect(self.root)
@@ -125,7 +128,10 @@ class Step11Preflight(unittest.TestCase):
         self.assertEqual(observed["status"], "UNCERTIFIED_PAPER_RESEARCH")
 
     def test_09_forged_accepted_backtest_blocks_preflight(self):
+        # Both are enabled by default; initialize both to test a COMPLETE
+        # operational preflight, not missing-account readiness.
         self.account("swing")
+        self.account("positional")
         content = {"schema":1, "strategy":"swing",
             "status":"REPLAY_COMPLETE_UNCERTIFIED",
             "acceptance":"NOT_ACCEPTED", "backtest_ready":False,
@@ -165,7 +171,10 @@ class Step11Preflight(unittest.TestCase):
         self.assertNotIn("a-private-secret", json.dumps(output))
 
     def test_12_no_provider_AI_broker_or_network_calls_and_no_artifact_writes(self):
+        # Both are enabled by default; initialize both to test a COMPLETE
+        # operational preflight, not missing-account readiness.
         self.account("swing")
+        self.account("positional")
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         with patch("india_trader.market_data_manager.MarketDataManager",
                    side_effect=AssertionError("broker provider invoked")), \

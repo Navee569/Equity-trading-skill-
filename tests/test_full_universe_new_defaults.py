@@ -48,6 +48,25 @@ class SafeStrategyDefaults(unittest.TestCase):
             self.assertFalse(observed["positional"]["enabled"])
             self.assertFalse(observed["universe_enabled"])
 
+    def test_preflight_distinguishes_new_default_from_explicit_user_request(self):
+        from india_trader.step11_audit import inspect
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fresh = inspect(root)
+            self.assertEqual(fresh["status"], "SAFE_NOT_CONFIGURED")
+            self.assertEqual(fresh["accounts_present"], 0)
+            self.assertEqual(fresh["failed_areas"], [])
+            # Explicitly saving enablement without initializing accounts
+            # must trigger attention, not false operational readiness.
+            p = root / "trader/settings/overnight_automation.json"
+            p.parent.mkdir(parents=True)
+            p.write_text(json.dumps(DEFAULT))
+            unready = inspect(root)
+            self.assertEqual(unready["status"], "ATTENTION_REQUIRED")
+            self.assertIn("swing_ledger", unready["failed_areas"])
+            self.assertIn("positional_ledger", unready["failed_areas"])
+            self.assertFalse(unready["orders_possible"])
+
     def test_unattended_full_pass_never_uses_manual_batch_size(self):
         timestamp = datetime(2026, 11, 9, 1, 30, tzinfo=IST)
         class Clock:

@@ -23,6 +23,31 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     } catch(error){setMessage(error instanceof Error?error.message:'Settings unavailable');}
     finally {setBusy(false);}
   }
+  async function applyPreferredProfile(){
+    if(!config || !data.settings.paper){
+      setMessage('Paper settings are unavailable; no strategy settings were changed.');
+      return;
+    }
+    if(!window.confirm('Apply the requested paper-only profile: disable Intraday AI, disable overnight AI, enable full-NSE sequential Swing/Positional research and stop monitoring? This permits FUTURE paper scans and never creates accounts, fills or resurrects cancelled orders.'))return;
+    const preferred:OvernightAutomationConfig={
+      ...config,automation_enabled:true,universe_enabled:true,
+      ai_veto_enabled:false,monitor_stops:true,
+      swing:{...config.swing,enabled:true},
+      positional:{...config.positional,enabled:true}
+    };
+    setBusy(true);setMessage('');
+    try{
+      // Disable model calls FIRST. Partial failure never leaves the AI
+      // committee unexpectedly enabled by this action.
+      await saveSettings(token,'paper',{
+        ...data.settings.paper,ai_debate_enabled:false});
+      await saveSettings(token,'overnight',preferred);
+      setConfig(preferred);
+      setMessage('Preferred profile saved: AI off; full NSE Swing and Positional research on. Paper account initialization remains an explicit separate step.');
+    }catch(error){
+      setMessage('Profile only partially applied or failed; inspect saved settings before running. '+(error instanceof Error?error.message:'API unavailable'));
+    }finally{setBusy(false);}
+  }
   async function initialize(mode:OvernightKind){
     setBusy(true);setMessage('');
     try{
@@ -54,6 +79,11 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
       <div><small>AI REVIEWS</small><strong>{config.ai_veto_enabled ? 'Optional · On' : 'Disabled'}</strong>
         <span>Cannot authorize an unsafe entry</span></div>
     </div>
+    <div className="profile-action"><button type="button" className="button primary"
+      disabled={busy || !data.settings.paper} onClick={()=>void applyPreferredProfile()}>
+      Apply my full-NSE / AI-OFF profile</button>
+      <small>Also updates previously saved local settings. Changes only paper preferences;
+        never creates accounts or real orders.</small></div>
     {(['swing','positional'] as OvernightKind[]).some(mode =>
       data.overnight?.[mode]?.status !== 'ACTIVE') &&
       <div className="overnight-setup-warning" role="status">Research is enabled by default,

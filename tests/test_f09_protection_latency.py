@@ -7,7 +7,7 @@ All accounts remain reconciled local PAPER portfolios; no broker orders.
 from __future__ import annotations
 
 import copy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -285,7 +285,17 @@ class LatencyF09Tests(TestCase):
         self.assertEqual(rc, 0)
         result = json.loads(output.getvalue())
         self.assertEqual(result["portfolio"], "positional")
-        self.assertEqual(result["synthetic_replay_measurements"], 1)
+        # Historical replay is dated 05-Nov-2026. A real CLI report must
+        # exclude it once its requested 3-day window expires. Prove the
+        # sample is durable using a deterministic replay-clock report, then
+        # assert the CLI's actual *current-time* lookback semantics.
+        stable = report(f.root, now=NOW + timedelta(hours=1), days=3)
+        self.assertEqual(stable["samples"], 1)
+        age = (datetime.now(timezone.utc) -
+               NOW.astimezone(timezone.utc)).total_seconds()
+        within_window = 0 <= age <= 3 * 86400
+        self.assertEqual(result["synthetic_replay_measurements"],
+                         int(within_window))
         self.assertFalse(result["orders_possible"] if "orders_possible" in result
                          else False)
         # Verify the documented combined top-level command as well.
@@ -295,7 +305,8 @@ class LatencyF09Tests(TestCase):
             code = top_level_main([
                 "protection-latency", "--root", str(f.root), "--days", "3"])
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(combined.getvalue())["samples"], 1)
+        self.assertEqual(json.loads(combined.getvalue())["samples"],
+                         int(within_window))
 
     def test_failover_classification_requires_attempt_evidence(self):
         self.assertEqual(provider_failover("FYERS", [
