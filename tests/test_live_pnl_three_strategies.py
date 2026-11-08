@@ -48,6 +48,16 @@ class AllStrategyLivePnLTests(unittest.TestCase):
             self.assertFalse(mark["orders_possible"])
             self.assertFalse(mark["mark_is_executable"])
 
+    def test_unrealized_deducts_booked_entry_fees_not_unknown_exit_fees(self):
+        mark = project("intraday", [
+            {"ticker": TICKER, "quantity": 5,
+             "cost_basis_inr": 500, "entry_fees_inr": 3.50}],
+            cash=1000, realized=18, cache_path=self.path,
+            cache=self.stream, now=NOW, market_open=True)
+        self.assertEqual(mark["status"], "FRESH_INDICATIVE_MARK")
+        self.assertEqual(mark["unrealized_inr"], 46.50)
+        self.assertEqual(mark["marked_equity_inr"], 1550.0)
+
     def test_stale_stream_or_closed_session_does_not_invent_valuation(self):
         for now, open_now in ((NOW + timedelta(seconds=32), True),
                               (NOW, False)):

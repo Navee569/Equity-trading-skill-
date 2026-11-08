@@ -72,7 +72,8 @@ def project(strategy, positions, *, cash, realized, cache_path, cache, now,
             avg = _money(item.get("average_cost_inr"))
             historical_basis = avg * qty if avg is not None else None
         basis = _money(historical_basis)
-        if basis is None or basis < 0:
+        entry_fees = _money(item.get("entry_fees_inr", 0))
+        if basis is None or basis < 0 or entry_fees is None or entry_fees < 0:
             return {**base, "status": "LEDGER_UNAVAILABLE"}
         mark = fresh_quote(cache_path, ticker, now,
                            max_age_seconds=max_quote_age_seconds,
@@ -84,7 +85,10 @@ def project(strategy, positions, *, cash, realized, cache_path, cache, now,
             continue
         base["positions_with_fresh_quotes"] += 1
         market_value += qty * px
-        basis_value += basis
+        # Include already-booked entry fees in outstanding cost basis so
+        # the unrealized figure reconciles with remaining paper capital.
+        # Future SELL charges remain unknown and are NOT subtracted.
+        basis_value += basis + entry_fees
     if base["positions_with_fresh_quotes"] != base["positions_total"]:
         return {**base, "status": "PARTIAL_LIVE_COVERAGE"}
     return {**base, "status": "FRESH_INDICATIVE_MARK",
