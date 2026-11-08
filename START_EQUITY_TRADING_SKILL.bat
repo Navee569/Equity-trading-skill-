@@ -145,6 +145,14 @@ if errorlevel 1 (
 )
 
 echo [4/5] Starting paper-only services in minimized windows...
+rem Independent session status is required before paper fills. All five
+rem missing services must start even while the NSE exchange is closed.
+echo  - NSE live-session watcher
+start "Equity - NSE Session" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader session-runtime run --interval 15"
+echo  - Verified official NSE EQ master refresh
+start "Equity - NSE Master" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.nse_universe_refresh run --interval 3600"
+echo  - Upstox Full-mode rotating market-data feed
+start "Equity - Full Rotation" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.full_rotation_bridge run --dwell 30"
 echo  - Database heartbeat
 start "Equity - DB" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy database"
 echo  - Durable job orchestrator
@@ -155,6 +163,10 @@ echo  - AI committee (uses configured settings / budget)
 start "Equity - AI Committee" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy worker committee --event-driven"
 echo  - Intraday paper trading monitor
 start "Equity - Intraday Paper" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy worker paper --event-driven"
+echo  - Independent Swing market-hours paper protection
+start "Equity - Swing Protection" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader swing-protection run --interval 15"
+echo  - Independent Positional market-hours paper protection
+start "Equity - Positional Protection" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader positional-protection run --interval 15"
 echo  - Swing and positional overnight paper trading
 start "Equity - Overnight" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy worker overnight --event-driven"
 echo  - Midnight full-universe overnight research
@@ -175,6 +187,9 @@ start "" "http://127.0.0.1:8765"
 echo.
 echo SUCCESS: Dashboard opened at http://127.0.0.1:8765
 echo All paper services were launched; individual workers still need to be healthy.
+echo Official NSE EQ refresh is independent of cash market hours.
+echo Check minimized NSE Master, NSE Session, Full Rotation, Swing Protection,
+echo and Positional Protection windows if their health remains unavailable.
 echo Configure Swing / Positional accounts and EOD automation in Settings.
 echo Local access key location: trader\state\ui-access-token.txt
 echo Keep the minimized service windows running to continue background work.

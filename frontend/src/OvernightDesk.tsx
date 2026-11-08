@@ -77,6 +77,8 @@ export default function OvernightDesk({data,strategy,token}:{
   const monitorReadiness = (Number.isFinite(monitorAgeMs) &&
     monitorAgeMs >= -30000 && monitorAgeMs <= 180000)
     ? protection?.readiness||'NOT_VERIFIED' : 'STALE_OR_UNKNOWN';
+  const holdingsRequireProtection = (protectedPositions?.length ?? 0) > 0 ||
+    (protection?.pending_exits?.length ?? 0) > 0;
   async function revokeBuys(){
     const approved=window.confirm('Cancel all currently pending '+strategy.toUpperCase()+
       ' PAPER BUY orders and remaining staged BUY instructions? This cannot undo past fills. '+
@@ -166,12 +168,16 @@ export default function OvernightDesk({data,strategy,token}:{
       {<section className="card panel" aria-label={strategy+' protective monitoring'}>
         <h2>Market-hours paper protection</h2>
         {(monitorReadiness==='DEGRADED' || monitorReadiness==='STALE_OR_UNKNOWN') &&
+          holdingsRequireProtection &&
           <div className="notice" role="alert">
           Protective monitor not ready: {monitorReadiness==='STALE_OR_UNKNOWN'
             ? 'HEARTBEAT STALE OR MISSING'
             : protection?.readiness_reason?.replaceAll('_',' ')||'unverified'}.
           Unfilled protective SELLs may remain at risk; review the ledger and provider health.
         </div>}
+        {!holdingsRequireProtection && monitorReadiness==='STALE_OR_UNKNOWN' &&
+          <p className="hint" role="status">No open {strategy} holdings require protective SELLs,
+            but the monitor heartbeat is missing or stale. Verify the worker before new positions open.</p>}
         <p className="hint">Last monitor: {stamp(protection?.at)} · Status: {protection?.status||'NOT_RUN'} ·
           Readiness: {monitorReadiness}.
           {strategy==='positional'?' Weekly Clenow rankings continue after EOD; protective stops run independently.':' Swing signals still use the original EOD rules.'}

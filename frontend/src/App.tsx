@@ -170,6 +170,15 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
   const info = data.providers.stream_latency;
   const rotation = data.providers.full_rotation;
   const nseSource = data.providers.nse_universe_source;
+  // Official NSE verification is independent of whether streaming is live.
+  // An idle worker is observable, while stale/missing heartbeat is not healthy.
+  const verifiedUniverseCount = nseSource?.last_success_at ? nseSource.count : undefined;
+  // A cached rotation count without a successful official refresh is not
+  // a verified NSE master; never present it as verified coverage.
+  const offSession = data.market.status !== 'OPEN';
+  const rotationHealth = rotation?.status ?? 'WORKER_HEARTBEAT_MISSING';
+  const telemetryHealth = offSession && rotation?.status === 'MARKET_CLOSED'
+    ? 'NO_LIVE_MEASUREMENTS_OFF_SESSION' : info?.status ?? 'UNAVAILABLE';
   const live = info?.status === 'OBSERVING' && rotation?.status === 'CONNECTED';
   const metrics = info?.metrics;
   const value = (v?: number | null) => live && v != null && Number.isFinite(v)
@@ -187,12 +196,15 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
     <SectionTitle eyebrow="UPSTOX FULL STREAM • MEASURED" title="Rotation and latency"
       right={`Last switch: ${when(rotation?.last_switch_at)}`} />
     <div className="metric-grid compact">
-      <Metric label="NSE equity universe" value={num(rotation?.universe)}
-        note="Dynamic count from the currently loaded official NSE EQ master" />
+      <Metric label="NSE equity universe" value={num(verifiedUniverseCount)}
+        note={nseSource?.status === 'CURRENT' ? 'Latest successfully verified official NSE EQ master'
+          : verifiedUniverseCount != null ? 'Last verified NSE EQ master; current refresh not confirmed'
+          : 'Awaiting successful official NSE EQ refresh'} />
       <Metric label="Current Full slice" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
         note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
-      <Metric label="FIFO protected holdings" value={num(rotation?.protected)}
-        note={rotation ? `${num(rotation.protected_live_depth)} with fresh Full depth; subscribed is not the same as receiving` : 'Awaiting live broker'}
+      <Metric label="FIFO protected holdings" value={offSession ? '—' : num(rotation?.protected)}
+        note={offSession ? 'No current live depth; existing holdings remain in their paper ledgers'
+          : rotation ? `${num(rotation.protected_live_depth)} with fresh Full depth; subscribed is not the same as receiving` : 'Awaiting live broker'}
         accent="teal" />
       <Metric label="Protected overflow" value={num(rotation?.protected_overflow)}
         note="Additional holdings rotate; not continuously protected"
@@ -229,9 +241,9 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
         <Pill value={nseSource?.status || 'NOT_VERIFIED'} /></div>
       <div><span>Latest official refresh</span>
         <strong>{when(nseSource?.last_success_at)}</strong></div>
-      <div><span>Rotation health</span><Pill value={rotation?.status || 'UNAVAILABLE'} /></div>
-      <div><span>Measured telemetry</span><Pill value={info?.status || 'UNAVAILABLE'} /></div>
-      <div><span>Rotating Full slots</span><strong>{num(rotation?.rotating_capacity)}</strong></div>
+      <div><span>Rotation health</span><Pill value={rotationHealth} /></div>
+      <div><span>Measured telemetry</span><Pill value={telemetryHealth} /></div>
+      <div><span>Rotating Full slots</span><strong>{offSession && rotation?.status === 'MARKET_CLOSED' ? 'Idle' : num(rotation?.rotating_capacity)}</strong></div>
       <div><span>Awaiting initial Full quotes</span><strong>{live ? num(info?.pending_full) : '—'}</strong></div>
     </div>
     {rotation && rotation.protected > rotation.protected_live_depth &&
@@ -811,9 +823,12 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
           <p>The current NSE stock count comes from the refreshed verified master.
             The stream automatically rotates the available Full-mode capacity (up to 2,000 simultaneous subscriptions),
             keeping FIFO-protected holdings pinned. There is no fixed stock-count setting.</p></div>
-        <div className="engine-stats"><span><strong>{num(data.providers.full_rotation?.universe)}</strong>Total equities</span>
-          <span><strong>{data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Current slice</span>
-          <span><strong>{num(data.providers.full_rotation?.protected)}</strong>Protected</span></div>
+        <div className="engine-stats"><span><strong>{num(data.providers.nse_universe_source?.last_success_at
+            ? data.providers.nse_universe_source.count : undefined)}</strong>Verified equities</span>
+          <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? 'Idle' :
+            data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Current slice</span>
+          <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? '—' :
+            num(data.providers.full_rotation?.protected)}</strong>Protected</span></div>
       </div>
       <p className="hint">The historical-candle scanner still uses internal API request budgets to verify Intraday ideas.
         Those budgets do not alter the Upstox Full-mode rotation or authorize trades from incomplete data.

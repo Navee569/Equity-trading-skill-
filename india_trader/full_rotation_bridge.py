@@ -185,6 +185,7 @@ class FullRotationBridge:
         self._active_signature = None
         self._pinned = ()
         self._last_idle = None
+        self._last_idle_heartbeat = None
 
     def _master_map(self):
         path = self.root / "trader/universe.txt"
@@ -240,11 +241,19 @@ class FullRotationBridge:
     def _idle(self, reason):
         if not self._stop():
             reason = "UNAVAILABLE"
-        if reason != self._last_idle:
+        # The dashboard requires a recent process heartbeat even when closed.
+        # Refresh status without reconnecting or creating fictitious quotes.
+        # A 30s heartbeat stays below the 90s snapshot freshness threshold.
+        tick = time.monotonic()
+        heartbeat_due = (self._last_idle_heartbeat is None or
+                         tick - self._last_idle_heartbeat >= 30)
+        if reason != self._last_idle or heartbeat_due:
             self.full_cache.set_status(reason)
-            self.depth_cache.reset(status=reason)
-            self.latency.on_status({"provider": "ALL", "status": "DISCONNECTED"})
+            if reason != self._last_idle:
+                self.depth_cache.reset(status=reason)
+                self.latency.on_status({"provider": "ALL", "status": "DISCONNECTED"})
             self._last_idle = reason
+            self._last_idle_heartbeat = tick
 
     def sync(self):
         now = self.now().astimezone(IST)
@@ -254,6 +263,7 @@ class FullRotationBridge:
             self._idle("MARKET_CLOSED")
             return
         self._last_idle = None
+        self._last_idle_heartbeat = None
         if self.dynamic_credentials:
             self.credentials = resolve_credentials(
                 root=self.root, compose_dir="/run/secrets", now=now)
@@ -320,9 +330,13 @@ def main(argv=None):
         # Socket health is operational liveness. A portfolio beyond the
         # protected FIFO capacity is a separate *protection* warning and
         # must never cause the still-running 1,000 pinned stocks to drop.
-        ready = (not live or bool(snap and snap["status"] == "CONNECTED" and
-                                 snap["provider"] == "UPSTOX" and
-                                 snap["received_this_page"] > 0))
+        # A closed exchange is not evidence that this worker is alive.
+        # Require a recently written worker snapshot even off-session;
+        # only then does an idle MARKET_CLOSED state count as healthy.
+        ready = bool(snap) and (not live or bool(
+            snap["status"] == "CONNECTED" and
+            snap["provider"] == "UPSTOX" and
+            snap["received_this_page"] > 0))
         depth_path = root / "trader/state/market-stream-quotes.json"
         depth = read_depth_snapshot(depth_path) if live else None
         pinned_protected = (snap["pinned"][:snap["protected"]]
