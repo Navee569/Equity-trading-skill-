@@ -108,6 +108,14 @@ def save_settings(root, kind, payload):
             _validate(kind, payload, temporary)
         except InvalidOperation as exc:
             raise SettingsError("invalid numeric settings") from exc
+        except ValueError as exc:
+            # The paper-only Decimal helper now normalizes malformed
+            # numeric text into ValueError rather than allowing the raw
+            # decimal.InvalidOperation to escape. Preserve the UI's
+            # established, stable error message for this one case.
+            if str(exc) == "invalid decimal money value":
+                raise SettingsError("invalid numeric settings") from exc
+            raise
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)

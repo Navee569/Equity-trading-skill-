@@ -156,18 +156,19 @@ class LocalPaperBroker:
                                         self.position(order["ticker"])["quantity"] < order["quantity"]):
             raise ValueError("paper exit exceeds holding")
         if order["side"] == "SELL":
-            # Partial SELL orders cannot collectively overcommit the same
-            # holding, even in the non-strict overnight accounting model.
+            # Preserve the strict intraday "one protective SELL at a time"
+            # contract. Overnight additionally enforces aggregate pending
+            # remainders <= held quantity.
+            if (self.settings.get("intraday_book_required",
+                                 self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD") and
+                    self.pending(order["ticker"], "SELL")):
+                raise ValueError("another protective paper SELL is already pending")
             held = self.position(order["ticker"])["quantity"]
             pending_exit = sum(
                 existing["quantity"] - existing["filled_quantity"]
                 for existing in self.pending(order["ticker"], "SELL"))
             if pending_exit + order["quantity"] > held:
                 raise ValueError("pending paper SELL quantity exceeds available holding")
-            if (self.settings.get("intraday_book_required",
-                                 self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD") and
-                    self.pending(order["ticker"], "SELL")):
-                raise ValueError("another protective paper SELL is already pending")
         order = {**order, "filled_quantity": 0, "status": "PENDING",
                  "submitted_at": now.isoformat(), "paper_only": True}
         self.state["orders"].append(order)
