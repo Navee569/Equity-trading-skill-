@@ -138,7 +138,11 @@ class StreamQuoteCache:
             provider = event.get("provider")
             status = event.get("status")
             if provider in ("UPSTOX", "FYERS") and status in ("CONNECTING", "CONNECTED"):
-                if provider != self.doc["provider"]:
+                # A reconnect can occur without a preceding DISCONNECTED event.
+                # Previous-session/same-provider quotes are never valid on a
+                # newly opened socket until independently observed again.
+                if (status == "CONNECTING" or provider != self.doc["provider"] or
+                        self.doc["status"] != "CONNECTING"):
                     self.doc["quotes"] = {}
                 self.doc["provider"] = provider
                 self.doc["status"] = status

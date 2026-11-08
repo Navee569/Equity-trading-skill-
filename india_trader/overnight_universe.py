@@ -30,6 +30,13 @@ RETRYABLE_STAGING = frozenset({
     'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS',
     'SCREEN_BLOCKED',
     'SCREEN_NO_ELIGIBLE_HISTORY',
+    # A saved history pass does not mean a subsequent eligible staging
+    # attempt happened. Reuse cache and reconsider without rescanning.
+    'RESEARCH_ONLY_NO_PAPER_ORDERS',
+    'HISTORICAL_RESEARCH_ONLY_NO_PAPER_ORDERS',
+    'GLOBAL_ENTRY_HALT',
+    'AI_UNAVAILABLE_NO_NEW_BUYS',
+    'AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS',
 })
 _CREDENTIAL_NAMES = {name for fields in FIELDS.values() for name in fields} | set(EXPIRY_FIELDS.values())
 _BASE_CREDENTIAL_ENV = {name: os.environ[name] for name in _CREDENTIAL_NAMES if name in os.environ}
@@ -105,9 +112,23 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
             if manifest.get('date') != day.isoformat() or manifest.get('universe_sha256') != fingerprint:
                 raise ValueError('UNIVERSE_CHANGED_DURING_PASS')
-            if manifest.get('status') == 'COMPLETE' and not any(
-                    value in RETRYABLE_STAGING
-                    for value in manifest.get('staging', {}).values()):
+            # A previously completed scan may predate account initialization,
+            # a newly enabled strategy or an earlier --swing-only pass.
+            # Reuse the completed symbol cache rather than silently skipping
+            # the newly eligible strategy's paper/research step.
+            requested = ('swing',) if swing_only else ('swing', 'positional')
+            eligible = {strategy for strategy in requested
+                        if cfg['automation_enabled'] and cfg[strategy]['enabled']
+                        and _path(root, strategy).is_file()
+                        and (strategy != 'positional' or day.weekday() ==
+                             cfg['positional']['review_weekday'])}
+            staged_before = manifest.get('staging', {})
+            if (manifest.get('status') == 'COMPLETE' and
+                    isinstance(staged_before, dict) and
+                    eligible.issubset(staged_before) and not any(
+                        isinstance(value, str) and
+                        (value in RETRYABLE_STAGING or value.startswith('BLOCKED_'))
+                        for value in staged_before.values())):
                 return {'status': 'COMPLETE', 'date': day.isoformat(),
                         'total': len(members), 'completed': len(manifest['completed']),
                         'excluded': len(manifest['excluded']),
@@ -223,16 +244,26 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 continue
             if report['status'] in (('SCANNED',) if strategy == 'swing' else ('SCANNED', 'RISK_OFF')):
                 try:
-                    staged[strategy] = stage(root, strategy, report, now=now)['status']
+                    stage_status = stage(root, strategy, report, now=now)['status']
+                    # A successful SELL-only staging pass does not lift an
+                    # emergency BUY halt or retroactively authorize rejected
+                    # AI BUYs. Keep the gate visible and retry when resolved.
+                    if staged.get(strategy) not in (
+                            'GLOBAL_ENTRY_HALT', 'AI_UNAVAILABLE_NO_NEW_BUYS',
+                            'AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS'):
+                        staged[strategy] = stage_status
                 except Exception as exc:
                     staged[strategy] = 'BLOCKED_' + type(exc).__name__
             else:
                 staged[strategy] = 'SCREEN_' + report['status']
         manifest['staging'] = staged
-        if any(value in RETRYABLE_STAGING for value in staged.values()):
-            manifest['status'] = 'SCREEN_BLOCKED'
-        elif any(value.startswith('BLOCKED_') for value in staged.values()):
+        if any(value.startswith('BLOCKED_') for value in staged.values()):
             manifest['status'] = 'STAGE_BLOCKED'
+        elif any(value in RETRYABLE_STAGING - {
+                'RESEARCH_ONLY_NO_PAPER_ORDERS',
+                'HISTORICAL_RESEARCH_ONLY_NO_PAPER_ORDERS'}
+                 for value in staged.values()):
+            manifest['status'] = 'SCREEN_BLOCKED'
         else:
             manifest['status'] = 'COMPLETE'
         _save(manifest_path, manifest)
@@ -280,7 +311,7 @@ def main(argv=None):
                               research_only=args.research_only,
                               swing_only=args.swing_only, as_of=args.as_of)
                 print(json.dumps(result), flush=True)
-                if result['status'] == 'SCREEN_BLOCKED':
+                if result['status'] in ('SCREEN_BLOCKED', 'STAGE_BLOCKED'):
                     last_blocked_day, last_blocked_retry = day, now
                 elif result['status'] != 'SCANNING':
                     last_day = day
