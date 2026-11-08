@@ -46,3 +46,68 @@ jobs:
         env:
           DAY_TRADER_POSTGRES_PASSWORD: ci-config-only-placeholder
         run: docker compose -f compose.yaml -f compose.postgres.yaml config -q
+
+  windows-compatibility:
+    name: Windows Python + React compatibility
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install production and test Python dependencies
+        run: python -m pip install -r requirements-web.txt -r requirements-market-data.txt -r requirements-postgres.txt -r requirements-swing.txt -r requirements-positional.txt PyYAML
+      - name: Run all 1400+ Python regressions on Windows
+        run: python -m unittest discover -s tests -v
+      - name: Compile all trading modules and report paper-only status
+        run: |
+          python -m compileall -q india_trader
+          python -m india_trader doctor
+      - name: Install React workspace
+        working-directory: frontend
+        run: npm ci
+      - name: Build Windows-compatible dashboard
+        working-directory: frontend
+        run: npm run build
+
+  chromium-responsive-smoke:
+    name: Chromium responsive UI smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install server dependencies
+        run: python -m pip install -r requirements-web.txt -r requirements-market-data.txt -r requirements-postgres.txt -r requirements-swing.txt -r requirements-positional.txt PyYAML
+      - name: Install frontend and pinned browser-test runner
+        working-directory: frontend
+        run: |
+          npm ci
+          npm install --no-save --no-package-lock @playwright/test@1.57.0
+      - name: Build React dashboard
+        working-directory: frontend
+        run: npm run build
+      - name: Install Chromium dependencies
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Test authenticated dashboard across desktop and mobile viewports
+        working-directory: frontend
+        run: npx playwright test --config playwright.config.mjs
+      - name: Upload responsive smoke evidence when tests fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: responsive-smoke-failure
+          path: frontend/test-results/
+          if-no-files-found: ignore

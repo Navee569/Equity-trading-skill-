@@ -266,9 +266,9 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
       <div className="command-hero-copy">
         <div className="command-kicker"><span className="command-beacon" aria-hidden="true" />
           MARKET INTELLIGENCE <span className="command-separator">/</span> PAPER SIMULATION</div>
-        <h1>The market,<span> decoded.</span></h1>
-        <p>One private command center for the full NSE universe, research signals,
-          protected paper positions and your next market session.</p>
+        <h1>Every signal.<span> One clear view.</span></h1>
+        <p>One focused paper-trading desk for NSE data, risk-controlled positions,
+          overnight research and your next verified market session.</p>
         <div className="hero-tags">
           <Pill value={data.market.status} label={`NSE ${data.market.status}`} />
           <span className="hero-tag">FULL mode · rotating universe</span>
@@ -959,10 +959,21 @@ export default function App() {
   const [token, setToken] = useState('');
   const [data, setData] = useState<Snapshot | null>(null);
   const [tab, setTab] = useState<Tab>('dashboard');
+  const [moreOpen, setMoreOpen] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [live, setLive] = useState('Connecting');
   const lastFillAt = useRef<string | null>(null);
+
+  // Close the mobile More menu with Escape without disrupting dashboard streams.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [moreOpen]);
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setConnecting(true); setLoginError('');
@@ -1015,17 +1026,18 @@ export default function App() {
     ? tabs.filter((item) => item.id !== 'debate') : tabs;
   const activeTab: Tab = visibleTabs.some(item => item.id === tab) ? tab : 'dashboard';
   const currentTab = visibleTabs.find((item) => item.id === activeTab)!;
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">₹<span className="brand-pulse" /></span><div><strong>Day Trader India</strong><small>PAPER DESK</small></div></div>
-    <nav aria-label="Primary navigation">{visibleTabs.map((item) => <button key={item.id} className={`nav-item ${tab === item.id ? 'active' : ''}`}
-      aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}><span>{item.icon}</span>{item.label}</button>)}</nav>
+  return <div className="app-shell"><a className="skip-link" href="#main-content">Skip to content</a><aside className="sidebar"><div className="brand"><span className="brand-mark">₹<span className="brand-pulse" /></span><div><strong>Day Trader India</strong><small>PAPER DESK</small></div></div>
+    <nav aria-label="Primary navigation">{visibleTabs.map((item) => <button key={item.id} className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
+      aria-current={activeTab === item.id ? 'page' : undefined} onClick={() => { setTab(item.id); setMoreOpen(false); }}><span aria-hidden="true">{item.icon}</span>{item.label}</button>)}</nav>
     <div className="sidebar-foot"><span className="sidebar-dot" />Local paper simulation<br /><small>No real order connection</small></div></aside>
     <div className="main-shell"><header className="topbar"><div className="mobile-brand"><span className="brand-mark">₹</span><strong>Day Trader India</strong></div>
       <div className="breadcrumb">WORKSPACE <span>/</span> {currentTab.label.toUpperCase()}</div><div className="top-actions">
+         <span className="topbar-market" title="Market status is read-only; not execution authorization">{data.market.status === 'OPEN' ? '● NSE SESSION' : '○ NSE ' + data.market.status}</span>
         <span className={`live-indicator ${live === 'Dashboard connected' ? '' : 'offline'}`}
           title="Dashboard connection only; paper simulation has no broker order connection"><i />{live}</span>
         <button className="lock-button" aria-label="Lock dashboard" title="Lock dashboard" onClick={() => { setToken(''); setData(null); }}>Lock</button>
       </div></header>
-      <main className="content"><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
+      <main id="main-content" className="content" tabIndex={-1}><div className="page-intro"><div><span className="eyebrow">NSE CASH EQUITIES · PAPER ONLY</span>
         <h1>{currentTab.label}</h1></div><div className="asof">Updated {when(data.as_of)}</div></div>
         {activeTab === 'dashboard' && <Dashboard data={data} onNavigate={setTab} token={token} />}
         {activeTab === 'debate' && <Debate data={data} />}
@@ -1035,7 +1047,42 @@ export default function App() {
         {activeTab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
-    <nav className={`bottom-nav ${data.settings.paper?.ai_debate_enabled === false ? 'ai-hidden' : ''}`} aria-label="Mobile navigation">{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? 'active' : ''}
-      aria-label={item.label} aria-current={tab === item.id ? 'page' : undefined} onClick={() => setTab(item.id)}><span>{item.icon}</span><small>{item.label}</small></button>)}</nav>
+    <nav className="bottom-nav" aria-label="Mobile primary navigation">
+      {visibleTabs.filter((item) => ['dashboard', 'trading', 'swing', 'positional'].includes(item.id)).map((item) =>
+        <button key={item.id} className={activeTab === item.id ? 'active' : ''}
+          aria-label={item.label} aria-current={activeTab === item.id ? 'page' : undefined}
+          onClick={() => { setTab(item.id); setMoreOpen(false); }}>
+          <span aria-hidden="true">{item.icon}</span><small>{item.label}</small>
+        </button>)}
+      <button type="button" className={moreOpen || activeTab === 'settings' || activeTab === 'debate' ? 'active' : ''}
+        aria-label="More workspaces" aria-expanded={moreOpen} aria-controls="mobile-more-menu"
+        onClick={() => setMoreOpen((value) => !value)}>
+        <span aria-hidden="true">☷</span><small>More</small>
+      </button>
+    </nav>
+    {moreOpen && <>
+      <button type="button" className="mobile-more-scrim" aria-label="Close more workspaces"
+        onClick={() => setMoreOpen(false)} />
+      <section id="mobile-more-menu" className="mobile-more-sheet" aria-label="Additional workspaces" role="region">
+        <div className="mobile-more-head"><div><span className="eyebrow">WORKSPACES</span>
+          <h2>Navigate your desk</h2></div>
+          <button type="button" className="mobile-more-close" aria-label="Close more workspaces"
+            onClick={() => setMoreOpen(false)}>×</button>
+        </div>
+        <nav aria-label="Additional workspaces">
+          {visibleTabs.filter((item) => ['settings', 'debate'].includes(item.id)).map((item) =>
+            <button type="button" key={item.id}
+              className={activeTab === item.id ? 'selected' : ''}
+              aria-current={activeTab === item.id ? 'page' : undefined}
+              onClick={() => { setTab(item.id); setMoreOpen(false); }}>
+              <span aria-hidden="true">{item.icon}</span>
+              <span>{item.label}<small>{item.id === 'settings' ? 'Accounts, sources and preferences' : 'Optional AI research controls'}</small></span>
+              <span className="mobile-more-arrow" aria-hidden="true">↗</span>
+            </button>)}
+        </nav>
+        <p>Paper simulation only · No real broker orders</p>
+      </section>
+    </>}
+
   </div>;
 }
