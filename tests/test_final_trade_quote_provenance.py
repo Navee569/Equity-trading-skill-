@@ -160,13 +160,14 @@ class PaperQuoteProvenanceTests(TestCase):
     def test_verified_special_session_uses_actual_special_window_for_quote(self):
         special = datetime(2026, 11, 8, 14, 20, 5, tzinfo=IST)
         self.manager.now = special
-        self.session.stop()
-        self.session = patch("india_trader.market_scanner.session",
-                             return_value=(time(14, 20), time(15, 15)))
-        self.session.start()
         quote = rest_quote(special - timedelta(seconds=7))
-        with patch("india_trader.intraday_sources.upstox_quote",
-                   return_value=quote), patch.object(
+        # Scope the special-session override to this test only. An earlier
+        # version started a replacement patcher but never registered its
+        # cleanup, contaminating every later session-dependent regression.
+        with patch("india_trader.market_scanner.session",
+                   return_value=(time(14, 20), time(15, 15))), patch(
+                       "india_trader.intraday_sources.upstox_quote",
+                       return_value=quote), patch.object(
                        self.manager, "fetch_market_status", return_value={"entry_ready": True}):
             with self.assertRaises(FeedUnavailable):
                 self.manager.fetch_quote(SYMBOL, require_fresh=True)
