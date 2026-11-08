@@ -184,7 +184,10 @@ class NextNseSessionTests(TestCase):
                                  "NOT_AUTHORIZED_BY_CALENDAR")
                 self.assertFalse(result.json()["execution_authorization"]
                                  ["paper_execution_granted_by_calendar"])
-            query.assert_called_once_with(self.root, refresh=False)
+            # create_app canonicalizes its root; Windows can supply the same
+            # directory under an 8.3 short path (RUNNER~1) or its long path.
+            # Compare the canonical root while keeping the exact call count.
+            query.assert_called_once_with(self.root.resolve(), refresh=False)
 
 
 if __name__ == "__main__":
