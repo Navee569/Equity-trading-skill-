@@ -320,6 +320,15 @@ def stage(root, strategy, report, *, now=None):
     with _state_lock(path):
         state = _load(path, strategy)
         session, source_created, actions = _report_actions(report, strategy, state, clock)
+        if any(item["side"] == "BUY" for item in actions):
+            from .nifty500_universe import current_nifty500_master
+            try:
+                approved = current_nifty500_master(root, now=clock)
+            except (ValueError, OSError, TypeError) as exc:
+                raise OvernightError("NIFTY500_CURRENT_MEMBERSHIP_UNAVAILABLE") from exc
+            if any(item["ticker"] not in approved for item in actions
+                   if item["side"] == "BUY"):
+                raise OvernightError("NIFTY500_MEMBERSHIP_REQUIRED")
         review_only = strategy == "positional" and not actions
         if not actions and not review_only:
             return {"status": "NO_ACTIONS", "strategy": strategy, "orders_possible": False}
@@ -584,6 +593,20 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         if len(staged) != 1:
             raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
         batch = staged[0]
+        # Recheck current membership at execution; an old staged BUY cannot
+        # buy a name dropped from the index overnight. SELL protection survives.
+        if any(item["side"] == "BUY" for item in batch["actions"]):
+            from .nifty500_universe import current_nifty500_master
+            try:
+                approved = current_nifty500_master(root, now=clock)
+            except (OSError, ValueError, TypeError):
+                approved = {}
+            if any(item["ticker"] not in approved for item in batch["actions"]
+                   if item["side"] == "BUY"):
+                return {"status": "BLOCKED", "strategy": strategy,
+                        "reason": "NIFTY500_MEMBERSHIP_REQUIRED",
+                        "batch_id": batch["id"], "orders_possible": False,
+                        "paper_only": True}
         if batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
             return {"status": ("WAIT_INTRADAY_SWING_ENTRY" if strategy == "swing"
                                else "WAIT_INTRADAY_POSITIONAL_REBALANCE"),

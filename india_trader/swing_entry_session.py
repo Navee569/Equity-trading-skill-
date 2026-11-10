@@ -173,6 +173,20 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
         if order is not None and order["status"] in ("FILLED", "REJECTED", "CANCELLED"):
             outcomes.append({"ticker": ticker, "status": order["status"]})
             continue
+        from .nifty500_universe import current_nifty500_master
+        try:
+            approved = current_nifty500_master(
+                _application_root(root), now=real_clock().astimezone(IST))
+            eligible_member = ticker in approved
+        except (OSError, TypeError, ValueError):
+            eligible_member = False
+        if not eligible_member:
+            if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                broker.cancel(order, real_clock().astimezone(IST),
+                              "NIFTY500_MEMBERSHIP_REQUIRED")
+                _save(root, state)
+            outcomes.append({"ticker": ticker, "status": "NIFTY500_MEMBERSHIP_REQUIRED"})
+            continue
         from .overnight_eod_guard import blocks_new_buy
         if blocks_new_buy(state, ticker):
             if order is not None and order["status"] in ("PENDING", "PARTIAL"):

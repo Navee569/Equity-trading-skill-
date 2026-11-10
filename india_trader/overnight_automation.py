@@ -66,14 +66,21 @@ def _persist_report(root,strategy,report):
 
 def _scan(root,strategy,config,now,manager=None,history_fetcher=None):
     held=snapshot(root,strategy)
+    # Legacy per-strategy symbol settings are only sublists of the current
+    # index; never let manual configuration widen new EOD BUY selection.
+    from .nifty500_universe import current_nifty500_master
+    members = current_nifty500_master(root, now=now)
+    eligible = [ticker for ticker in config["symbols"] if ticker in members]
+    if not eligible:
+        raise OvernightError("NIFTY500_MEMBERSHIP_REQUIRED")
     common={"now":now,"manager":manager,"history_fetcher":history_fetcher}
     if strategy=="swing":
         return swing_scan.screen_swing(
-            config["symbols"],capital=held["initial_capital_inr"],
+            eligible,capital=held["initial_capital_inr"],
             held_tickers=list(held["positions"]),
             max_signals=5,**common)
     return positional_scan.screen_positional(
-        config["symbols"],capital=held["initial_capital_inr"],
+        eligible,capital=held["initial_capital_inr"],
         paper_snapshot=held,**common)
 
 

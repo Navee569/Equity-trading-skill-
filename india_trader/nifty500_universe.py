@@ -156,6 +156,23 @@ def load_nifty500_master(root, *, now=None, fetcher=None):
         return constituents
     raise DataError("fresh official NIFTY 500 constituents unavailable; no broad NSE fallback")
 
+def current_nifty500_master(root=".", *, now=None):
+    """Read the verified, same-IST-day local cache without any network call.
+
+    Safety-critical paper BUY authorization must not hang on public endpoints.
+    Only the independent refresh job performs downloads. An absent/stale list
+    always blocks new entries rather than falling back to all NSE equities.
+    """
+    at = datetime.now(IST) if now is None else now
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+        raise DataError("NIFTY 500 authorization clock must be aware")
+    at = at.astimezone(IST)
+    members = _read_today(Path(root) / STATE_PATH, at)
+    if members is None:
+        raise DataError("NIFTY500_CURRENT_MEMBERSHIP_UNAVAILABLE")
+    return members
+
+
 def nifty500_status(root=".", *, now=None):
     """Read-only health of the *current* verified list; never download on status."""
     at = datetime.now(IST) if now is None else now

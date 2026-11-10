@@ -8,7 +8,8 @@ from .data import fetch_bars
 from .backtest import backtest_orb
 from .scan import scan_csv_folder, scan_watchlist
 from .paper_cycle import paper_cycle
-from .universe import load_nse_equities, write_universe
+from .universe import write_universe
+from .nifty500_universe import load_nifty500_master
 from .nse_sources import bhavcopy_day, cm_live_quote
 from .daily_scan import scan_nse_daily
 from .intraday_sources import fetch_preferred
@@ -210,9 +211,9 @@ def main(argv=None):
     pc.add_argument("--slippage-bps", default="10")
     pc.add_argument("--fee-buffer", default="50")
     pc.add_argument("--out")
-    u = sub.add_parser("universe", help="Download NSE EQ symbol universe from the official public CSV")
-    u.add_argument("--csv", help="Use a saved NSE equity-list CSV instead of network")
-    u.add_argument("--out", default="trader/universe.txt")
+    u = sub.add_parser("universe", help="Export official NIFTY 500 constituents only")
+    u.add_argument("--csv", help="Use a saved official NIFTY 500 constituent CSV")
+    u.add_argument("--out", default="trader/nifty500-universe.txt")
     nb = sub.add_parser("nse-bhavcopy", help="Official NSE final daily CM OHLCV, paper research only")
     nb.add_argument("--date", required=True, help="Trading date YYYY-MM-DD")
     nb.add_argument("--symbol", help="Optional NSE EQ symbol, e.g. RELIANCE")
@@ -310,8 +311,11 @@ def main(argv=None):
                                  args.risk_pct, args.max_alloc_pct, args.slippage_bps,
                                  args.fee_buffer)
         elif args.cmd == "universe":
-            rows, origin = load_nse_equities(args.csv)
-            result = write_universe(args.out, rows, origin)
+            fetch = (lambda _url: Path(args.csv).read_bytes()) if args.csv else None
+            members = load_nifty500_master(".", fetcher=fetch)
+            rows = [{"ticker": ticker, "name": ticker[:-3], "isin": isin}
+                    for ticker, isin in sorted(members.items())]
+            result = write_universe(args.out, rows, "Official NIFTY 500")
         elif args.cmd == "nse-bhavcopy":
             result = bhavcopy_day(args.date, args.symbol)
         elif args.cmd == "nse-live":

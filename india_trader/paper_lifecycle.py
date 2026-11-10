@@ -35,6 +35,7 @@ from .exit_planner import calculate as calculate_exit_plan, ExitError
 from .sector_risk import SectorResolver, SectorError
 from .time_machine import fetch_chart, normalize_plan, run_machine, MachineError
 from .intraday_decisions import append as append_decision, path_for as decision_path
+from .nifty500_universe import current_nifty500_master
 
 
 DEFAULT_CONFIG = Path("examples/paper_lifecycle_config.json")
@@ -935,6 +936,16 @@ class PaperLifecycle:
             report["exit_data_unavailable"] = [{"ticker": p["ticker"],
                                                  "reason": "MARKET_CLOSED_POSITION_OPEN"}
                                                 for p in state["positions"]]
+        # Exit protection above is independent of index membership. Every
+        # NEW or pending paper BUY below requires current official NIFTY 500
+        # membership; no broad NSE master, stale file or network fallback.
+        try:
+            approved = current_nifty500_master(
+                self.state_path.parent.parent.parent, now=now)
+        except (ValueError, TypeError, OSError):
+            approved = {}
+            report["entry_blocked"].append(
+                {"reason": "NIFTY500_CURRENT_MEMBERSHIP_UNAVAILABLE"})
         control = read_control(control_path(self.state_path))
         report["entry_control"] = control
         provider_gate = (self.manager.entry_provider_status(now)
@@ -952,6 +963,12 @@ class PaperLifecycle:
                 self._record_order_decision(order, now, "ORDER_CANCELLED", "EMERGENCY_ENTRY_HALT")
             _save(self.state_path, state)
         for order in list(broker.pending(side="BUY")):
+            if order["ticker"] not in approved:
+                broker.cancel(order, now, "NIFTY500_MEMBERSHIP_REQUIRED")
+                self._record_order_decision(
+                    order, now, "ORDER_CANCELLED", "NIFTY500_MEMBERSHIP_REQUIRED")
+                _save(self.state_path, state)
+                continue
             if broker.pending(order["ticker"], "SELL"):
                 broker.cancel(order, now, "PROTECTIVE_SELL_HAS_PRIORITY")
                 _save(self.state_path, state)
@@ -1028,6 +1045,11 @@ class PaperLifecycle:
                                        key=lambda d: d.get("rank", 999))
                     for decision in decisions:
                         sid = decision.get("signal_id")
+                        if decision.get("ticker") not in approved:
+                            report["entry_blocked"].append(
+                                {"ticker": decision.get("ticker"),
+                                 "reason": "NIFTY500_MEMBERSHIP_REQUIRED"})
+                            continue
                         if not isinstance(sid, str) or sid in state["seen_signals"] or \
                                 sid in state.get("blocked_signal_ids", []) or \
                                 broker.pending(decision.get("ticker"), "BUY") or \
@@ -1058,6 +1080,11 @@ class PaperLifecycle:
                         if not isinstance(raw, dict):
                             continue
                         sid = raw.get("id")
+                        if raw.get("ticker") not in approved:
+                            report["entry_blocked"].append(
+                                {"ticker": raw.get("ticker"),
+                                 "reason": "NIFTY500_MEMBERSHIP_REQUIRED"})
+                            continue
                         if not isinstance(sid, str) or sid in state["seen_signals"] or \
                                 sid in state.get("blocked_signal_ids", []):
                             continue
