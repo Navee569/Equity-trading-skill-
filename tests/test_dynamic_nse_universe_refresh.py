@@ -134,15 +134,29 @@ class LiveMasterResizingBridgeTests(unittest.TestCase):
             def stop(self):
                 self.closed.set()
 
+        day = [0]
         bridge = FullRotationBridge(
-            root, now=lambda: NOW, credentials={"UPSTOX_ANALYTICS_TOKEN": "offline"},
+            root, now=lambda: NOW + timedelta(days=day[0]),
+            credentials={"UPSTOX_ANALYTICS_TOKEN": "offline"},
             supervisor_factory=FakeSocket)
         def verified(_day, **kwargs):
             return datetime.min.time(), datetime.max.time()
 
-        with patch("india_trader.full_rotation_bridge.nse_session", side_effect=verified):
+        # Changing the broad NSE EQ source does not expand Upstox coverage.
+        # The independently verified NIFTY 500 fixture changes composition
+        # daily to check that real index changes reconnect the one-page feed.
+        def nifty500_only(_root, *, now):
+            entries = list(read_master(root / MASTER_REL).items())
+            offset = (day[0] * 317) % (len(entries) - 500)
+            return dict(entries[offset:offset + 500])
+
+        with (patch("india_trader.full_rotation_bridge.nse_session",
+                    side_effect=verified),
+              patch("india_trader.full_rotation_bridge.load_nifty500_master",
+                    side_effect=nifty500_only)):
             try:
                 for index, count in enumerate((1511, 2673, 5031, 3978, 2870, 2050, 1978)):
+                    day[0] = index
                     result = once(root, now=NOW+timedelta(days=index),
                                   fetcher=lambda n=count: (rows(n), "NSE_TEST"),
                                   force=True)
@@ -150,11 +164,10 @@ class LiveMasterResizingBridgeTests(unittest.TestCase):
                     bridge.sync()
                     self.assertEqual(len(made), index+1)
                     current = made[-1]
-                    self.assertEqual(len(current.names), count)
-                    self.assertEqual(len(current.pages), (count + 1999)//2000)
-                    self.assertEqual(set().union(*(set(p) for p in current.pages)),
-                                     set(current.names))
-                    self.assertEqual(bridge.full_cache.doc["universe"], count)
+                    self.assertEqual(len(current.names), 500)
+                    self.assertEqual(len(current.pages), 1)
+                    self.assertEqual(set(current.pages[0]), set(current.names))
+                    self.assertEqual(bridge.full_cache.doc["universe"], 500)
             finally:
                 bridge.stop()
 

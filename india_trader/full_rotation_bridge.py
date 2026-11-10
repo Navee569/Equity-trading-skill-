@@ -1,13 +1,9 @@
-"""Single Upstox Full-only NSE equity rotation service (PAPER DATA ONLY).
+"""Single Upstox Full-only NIFTY 500 data feed (PAPER DATA ONLY).
 
-The rotating pool covers the *entire* verified NSE EQ ISIN master in pages of
-up to 2,000 simultaneously subscribed Full-mode instruments. Up to 1,000
-distinct held tickers / pending protective exits stay pinned, ordered by the
-earliest original paper BUY fill (first bought -> first protected). Approved
-entry watches are pinned opportunistically with the remaining slots.
-
-Swing and positional selection remain historical. All three strategies share
-one Full-depth quote transport, but never share paper portfolios or orders.
+Subscribe to the verified official NIFTY 500 constituents on ONE Full-mode
+page, without rotating through the broader NSE EQ master. Protection priority,
+paper portfolios and strategy selection are otherwise unchanged. A missing or
+stale official index list fails closed rather than subscribing to all NSE.
 """
 from __future__ import annotations
 
@@ -31,7 +27,8 @@ from .stream_cache import (
     StreamQuoteCache, read_snapshot as read_depth_snapshot,
     fresh_quote as fresh_depth_quote)
 from .stream_latency import StreamLatencyTelemetry, read_latency
-from .nse_universe_refresh import read_master, read_refresh_status
+from .nse_universe_refresh import read_refresh_status
+from .nifty500_universe import load_nifty500_master
 
 PROTECTED_CAPACITY = 1000
 ENTRY_WATCH_CAPACITY = 64
@@ -182,28 +179,38 @@ class FullRotationBridge:
         self.thread = None
         self._master_signature = None
         self._master = {}
+        self._master_day = None
+        self._next_source_retry = 0.0
         self._active_signature = None
         self._pinned = ()
         self._last_idle = None
         self._last_idle_heartbeat = None
 
     def _master_map(self):
-        path = self.root / "trader/universe.txt"
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
-            raise DataError("NSE EQ universe master with verified ISINs unavailable")
-        stat = (path.stat().st_ino, path.stat().st_mtime_ns, path.stat().st_size)
-        if stat == self._master_signature:
+        # The broad NSE master belongs to research; it must not enter this
+        # Upstox socket. Fetch and validate today's official NIFTY 500 list.
+        today = self.now().astimezone(IST)
+        if self._master_day == today.date() and self._master:
             return self._master
-        # Every refresh is validated in full: never cap, slice or guess the
-        # eligible NSE universe size from an old configuration constant.
-        parsed = read_master(path)
-        make_pages(parsed)  # Reject incomplete/invalid/empty master.
-        self._master_signature, self._master = stat, parsed
+        if time.monotonic() < self._next_source_retry:
+            raise DataError("NIFTY 500 source retry backoff active")
+        try:
+            parsed = load_nifty500_master(self.root, now=today)
+            if len(make_pages(parsed).pages) != 1:
+                raise DataError("NIFTY 500 must fit in one Full-mode subscription")
+        except (OSError, DataError, ValueError, TypeError):
+            self._next_source_retry = time.monotonic() + 300
+            raise
+        signature = hashlib.sha256(
+            json.dumps(parsed, sort_keys=True).encode("utf-8")).hexdigest()
+        self._master_signature, self._master = signature, parsed
+        self._master_day = today.date()
+        self._next_source_retry = 0.0
         return parsed
 
     def _quote(self, quote):
         # CRITICAL SAFETY: persist protective position book/depth triggers
-        # BEFORE any optional research or UI telemetry cache. Full-universe
+        # BEFORE any optional research or UI telemetry cache. NIFTY 500
         # snapshot I/O failure must never suppress a valid protective quote.
         if quote.get("bid") is not None and quote.get("ask") is not None:
             self.depth_cache.on_quote(quote)
@@ -311,7 +318,7 @@ class FullRotationBridge:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Read-only Upstox Full 2,000-key rotation across NSE EQ")
+        description="Read-only single-page Upstox Full stream for official NIFTY 500")
     parser.add_argument("command", choices=("run", "once", "status", "health"))
     parser.add_argument("--root", default=".")
     parser.add_argument("--interval", type=float, default=2)

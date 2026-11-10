@@ -151,7 +151,7 @@ echo  - NSE live-session watcher
 start "Equity - NSE Session" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader session-runtime run --interval 15"
 echo  - Verified official NSE EQ master refresh
 start "Equity - NSE Master" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.nse_universe_refresh run --interval 3600"
-echo  - Upstox Full-mode rotating market-data feed
+echo  - Upstox NIFTY 500 single-page Full-mode feed
 start "Equity - Full Rotation" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.full_rotation_bridge run --dwell 30"
 echo  - Database heartbeat
 start "Equity - DB" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy database"

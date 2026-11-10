@@ -493,11 +493,14 @@ class RotationBridgeTests(unittest.TestCase):
         bridge = FullRotationBridge(root, now=lambda: clock,
             credentials={"UPSTOX_ANALYTICS_TOKEN": "synthetic-only"},
             supervisor_factory=FakeSupervisor)
-        with patch("india_trader.full_rotation_bridge.nse_session", side_effect=special):
+        with (patch("india_trader.full_rotation_bridge.nse_session",
+                    side_effect=special),
+              patch("india_trader.full_rotation_bridge.load_nifty500_master",
+                    return_value=universe(500))):
             try:
                 bridge.sync()
                 self.assertEqual(len(made), 1)
-                self.assertEqual(len(made[0].master), 5000)
+                self.assertEqual(len(made[0].master), 500)
                 self.assertEqual(made[0].pinned, (sym(0),))
                 ledger_file.write_text(json.dumps(ledger(position(1, 8))))
                 bridge.sync()

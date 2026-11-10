@@ -1,0 +1,154 @@
+"""Official NIFTY 500 constituents for the single Upstox Full-mode data feed.
+
+This is deliberately separate from the full NSE EQ master used by historical
+research. Never substitute the full master if the index source is unavailable.
+Only a complete, validated, same-IST-day official constituent list is usable.
+"""
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import re
+import urllib.request
+from uuid import uuid4
+
+from .core import DataError, IST, symbol
+
+OFFICIAL_URLS = (
+    "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+    "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv",
+)
+STATE_PATH = Path("trader/state/nifty500-constituents.json")
+MAX_CSV_BYTES = 256_000
+MAX_CACHE_BYTES = 100_000
+# The index comprises 500 companies; multiple share classes can create a few
+# extra constituent rows. Reject truncated or accidentally broad source files.
+MIN_CONSTITUENTS = 500
+MAX_CONSTITUENTS = 510
+
+
+def _validate(master):
+    if (not isinstance(master, dict) or
+            not MIN_CONSTITUENTS <= len(master) <= MAX_CONSTITUENTS):
+        raise DataError("NIFTY 500 source is incomplete or unexpectedly large")
+    unique_isins = set()
+    for ticker, isin in master.items():
+        try:
+            valid = symbol(ticker, "NSE") == ticker
+        except ValueError:
+            valid = False
+        if (not valid or not isinstance(isin, str) or
+                not re.fullmatch(r"IN[A-Z0-9]{10}", isin) or
+                isin in unique_isins):
+            raise DataError("NIFTY 500 contains an invalid or repeated NSE instrument")
+        unique_isins.add(isin)
+    return master
+
+
+def parse_constituents(raw: bytes) -> dict[str, str]:
+    """Parse and validate the official NIFTY 500 CSV without partial acceptance."""
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_CSV_BYTES:
+        raise DataError("NIFTY 500 CSV missing or exceeds size limit")
+    try:
+        csv_text = raw.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(csv_text))
+        columns = {k.strip() for k in (reader.fieldnames or [])}
+        if not {"Company Name", "Symbol", "Series", "ISIN Code"} <= columns:
+            raise DataError("unexpected official NIFTY 500 CSV headers")
+        constituents = {}
+        for row in reader:
+            if None in row:
+                raise DataError("malformed NIFTY 500 CSV row")
+            data = {str(k).strip(): (v or "").strip() for k, v in row.items()}
+            if not any(data.values()):
+                continue
+            if data["Series"] != "EQ" or not data["Company Name"]:
+                raise DataError("NIFTY 500 contains an unsupported NSE security")
+            ticker = symbol(data["Symbol"], "NSE")
+            isin = data["ISIN Code"].upper()
+            if ticker in constituents:
+                raise DataError("duplicate NIFTY 500 constituent")
+            constituents[ticker] = isin
+    except (UnicodeError, csv.Error, TypeError, KeyError, ValueError) as exc:
+        raise DataError("invalid official NIFTY 500 constituent CSV") from exc
+    return _validate(constituents)
+
+
+def _download(url):
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return response.read(MAX_CSV_BYTES + 1)
+
+
+def _read_today(path, at):
+    if path.is_symlink():
+        raise DataError("NIFTY 500 cache must not be a symlink")
+    if not path.is_file() or path.stat().st_size > MAX_CACHE_BYTES:
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        stamp = datetime.fromisoformat(doc["fetched_at"])
+        if (doc["version"] != 1 or doc["source"] not in OFFICIAL_URLS or
+                stamp.tzinfo is None or stamp.utcoffset() is None or
+                stamp.astimezone(IST).date() != at.date() or
+                stamp.astimezone(IST) > at or
+                doc["count"] != len(doc["constituents"])):
+            return None
+        return _validate(doc["constituents"])
+    except (OSError, TypeError, ValueError, KeyError, UnicodeError, OverflowError):
+        return None
+
+
+def _atomic_write(path, data):
+    if path.is_symlink():
+        raise DataError("refusing a symlinked NIFTY 500 cache target")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with temporary.open("xb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise DataError("NIFTY 500 cache target changed to a symlink")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_nifty500_master(root, *, now=None, fetcher=None):
+    """Return only official index instruments; fail closed on missing freshness.
+
+    A fresh verified file survives a process restart. On the next IST day a
+    new official CSV is required; old constituents are never treated as current.
+    The caller applies retry backoff when both official endpoints are blocked.
+    """
+    at = datetime.now(IST) if now is None else now
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+        raise DataError("NIFTY 500 refresh requires an aware clock")
+    at = at.astimezone(IST)
+    path = Path(root) / STATE_PATH
+    cached = _read_today(path, at)
+    if cached is not None:
+        return cached
+    fetch = fetcher or _download
+    for url in OFFICIAL_URLS:
+        try:
+            constituents = parse_constituents(fetch(url))
+        except (OSError, DataError, UnicodeError, ValueError, TypeError):
+            continue
+        document = {"version": 1, "source": url,
+                    "fetched_at": at.isoformat(),
+                    "count": len(constituents), "constituents": constituents}
+        data = (json.dumps(document, sort_keys=True, separators=(",", ":"),
+                           allow_nan=False) + "\n").encode("utf-8")
+        if len(data) > MAX_CACHE_BYTES:
+            raise DataError("NIFTY 500 cache exceeds size limit")
+        _atomic_write(path, data)
+        return constituents
+    raise DataError("fresh official NIFTY 500 constituents unavailable; no broad NSE fallback")

@@ -1,0 +1,164 @@
+"""Offline NIFTY 500-only Upstox source and single-page subscription regressions."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, time
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from india_trader.core import DataError, IST
+from india_trader.full_rotation_bridge import FullRotationBridge
+from india_trader.full_rotation_plan import make_pages
+from india_trader.full_rotation_stream import FullRotationSupervisor
+from india_trader.nifty500_universe import (
+    OFFICIAL_URLS, STATE_PATH, load_nifty500_master, parse_constituents)
+
+NOW = datetime(2026, 11, 10, 10, 30, tzinfo=IST)
+
+
+def csv_rows(count=500, *, series="EQ"):
+    lines = ["Company Name,Industry,Symbol,Series,ISIN Code"]
+    lines.extend(
+        f"Example Company {index},Services,STK{index:04d},{series},IN{index:010d}"
+        for index in range(count))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def mapped(count=500):
+    return {f"STK{index:04d}.NS": f"IN{index:010d}" for index in range(count)}
+
+
+class OfficialNifty500SourceTests(unittest.TestCase):
+    def test_complete_list_is_valid_and_single_full_page(self):
+        for count in (500, 501):
+            with self.subTest(count=count):
+                result = parse_constituents(csv_rows(count))
+                self.assertEqual(len(result), count)
+                self.assertEqual(result["STK0000.NS"], "IN0000000000")
+                plan = make_pages(result)
+                self.assertEqual(len(plan.pages), 1)
+                self.assertEqual(set(plan.pages[0]), set(result))
+                self.assertLessEqual(len(plan.pages[0]), 2000)
+
+    def test_rejects_missing_malformed_or_non_index_like_csv(self):
+        bad = [
+            csv_rows(499), csv_rows(511), csv_rows(500, series="BE"),
+            b"<html>Access denied</html>",
+            csv_rows(500).replace(b"STK0001", b"STK0000"),
+            csv_rows(500).replace(b"IN0000000001", b"IN0000000000"),
+            csv_rows(500).replace(b"IN0000000001", b"XX0000000001"),
+        ]
+        for index, raw in enumerate(bad):
+            with self.subTest(index=index), self.assertRaises(DataError):
+                parse_constituents(raw)
+
+    def test_daily_verified_cache_and_source_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requests = []
+            def first_fails(url):
+                requests.append(url)
+                if url == OFFICIAL_URLS[0]:
+                    raise OSError("NSE archive unavailable")
+                return csv_rows()
+            first = load_nifty500_master(root, now=NOW, fetcher=first_fails)
+            self.assertEqual(len(first), 500)
+            self.assertEqual(requests, list(OFFICIAL_URLS))
+            record = json.loads((root / STATE_PATH).read_text())
+            self.assertEqual(record["source"], OFFICIAL_URLS[1])
+            self.assertEqual(record["count"], 500)
+            # No second HTTP request for a new process on the same IST day.
+            cached = load_nifty500_master(
+                root, now=NOW + timedelta(minutes=1),
+                fetcher=lambda _: (_ for _ in ()).throw(
+                    AssertionError("today's verified list must be reused")))
+            self.assertEqual(cached, first)
+
+    def test_yesterday_cache_never_subscribes_or_replaces_on_outage(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            load_nifty500_master(root, now=NOW, fetcher=lambda _: csv_rows())
+            previous = (root / STATE_PATH).read_bytes()
+            with self.assertRaisesRegex(DataError, "no broad NSE fallback"):
+                load_nifty500_master(
+                    root, now=NOW + timedelta(days=1),
+                    fetcher=lambda _: (_ for _ in ()).throw(OSError("blocked")))
+            self.assertEqual((root / STATE_PATH).read_bytes(), previous)
+
+    def test_broad_nse_master_does_not_replace_missing_index_list(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            whole = root / "trader/universe.txt"
+            whole.parent.mkdir(parents=True)
+            whole.write_text("DUMMY.NS|Unrelated NSE security|INE000000001\n")
+            with self.assertRaises(DataError):
+                load_nifty500_master(
+                    root, now=NOW,
+                    fetcher=lambda _: (_ for _ in ()).throw(OSError("blocked")))
+            self.assertFalse((root / STATE_PATH).exists())
+
+    def test_refuse_symlinked_cache(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / STATE_PATH
+            path.parent.mkdir(parents=True)
+            target = path.parent / "outside.json"
+            target.write_text("{}")
+            try:
+                path.symlink_to(target)
+            except (NotImplementedError, OSError):
+                self.skipTest("filesystem does not permit creating a symlink")
+            with self.assertRaises(DataError):
+                load_nifty500_master(root, now=NOW, fetcher=lambda _: csv_rows())
+
+
+class SingleNifty500SocketTests(unittest.TestCase):
+    def test_no_subscription_rotation_even_after_multiple_dwell_periods(self):
+        master = mapped(500)
+        supervisor = FullRotationSupervisor(
+            master, [], lambda quote: None, dwell_seconds=5,
+            credentials={"UPSTOX_ANALYTICS_TOKEN": "synthetic"})
+        commands = []
+        class Socket:
+            def unsubscribe(self, keys):
+                commands.append(("unsub", tuple(keys)))
+            def subscribe(self, keys, mode):
+                commands.append(("sub", tuple(keys), mode))
+        supervisor._socket = Socket()
+        supervisor._active_provider = "UPSTOX"
+        supervisor._connected.set()
+        for _ in range(4):
+            supervisor._last_rotation -= 60
+            supervisor._sync_subscriptions()
+        self.assertEqual(commands, [])
+        self.assertEqual(len(supervisor.plan.pages), 1)
+        self.assertEqual(len(supervisor._active_identities), 500)
+
+    def test_off_index_open_paper_position_cannot_expand_subscription(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "trader/state/paper-lifecycle.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({
+                "mode": "PAPER_ONLY", "orders_possible": False,
+                "positions": [{"ticker": "OFFINDEX.NS", "quantity": 1,
+                               "opened_at": NOW.isoformat()}],
+                "orders": []}))
+            started = []
+            bridge = FullRotationBridge(
+                root, now=lambda: NOW,
+                credentials={"UPSTOX_ANALYTICS_TOKEN": "synthetic"},
+                supervisor_factory=lambda *args, **kwargs: started.append(True))
+            with (patch("india_trader.full_rotation_bridge.nse_session",
+                        return_value=(time(9, 15), time(15, 30))),
+                  patch("india_trader.full_rotation_bridge.load_nifty500_master",
+                        return_value=mapped(500))):
+                bridge.sync()
+            self.assertEqual(started, [])
+            self.assertEqual(bridge.full_cache.doc["status"], "UNAVAILABLE")
+
+
+if __name__ == "__main__":
+    unittest.main()
