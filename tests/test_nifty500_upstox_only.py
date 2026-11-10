@@ -136,6 +136,34 @@ class SingleNifty500SocketTests(unittest.TestCase):
         self.assertEqual(len(supervisor.plan.pages), 1)
         self.assertEqual(len(supervisor._active_identities), 500)
 
+    def test_pin_priority_change_does_not_fake_new_subscription_or_lose_coverage(self):
+        master = mapped(500)
+        rotation_events = []
+        supervisor = FullRotationSupervisor(
+            master, [], lambda quote: None,
+            on_rotation=rotation_events.append, dwell_seconds=5,
+            credentials={"UPSTOX_ANALYTICS_TOKEN": "synthetic"})
+        commands = []
+
+        class Socket:
+            def unsubscribe(self, keys):
+                commands.append(("unsub", tuple(keys)))
+
+            def subscribe(self, keys, mode):
+                commands.append(("sub", tuple(keys), mode))
+
+        supervisor._socket = Socket()
+        supervisor._active_provider = "UPSTOX"
+        supervisor._connected.set()
+        old_identities = dict(supervisor._active_identities)
+        self.assertTrue(supervisor.set_pinned(("STK0001.NS",)))
+        supervisor._sync_subscriptions()
+        self.assertEqual(commands, [])
+        self.assertEqual(rotation_events, [])
+        self.assertEqual(supervisor._active_identities, old_identities)
+        self.assertEqual(supervisor.plan.pinned, ("STK0001.NS",))
+        self.assertFalse(supervisor._dirty_priority)
+
     def test_off_index_holding_does_not_stop_in_index_coverage(self):
         from threading import Event
         with TemporaryDirectory() as tmp:

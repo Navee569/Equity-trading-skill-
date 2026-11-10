@@ -163,6 +163,14 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
             remove, add = transition(old_symbols, wanted, self.master)
             self._page = next_page
             self._dirty_priority = False
+            if not remove and not add:
+                # A protected-slot priority change on the single NIFTY 500
+                # page only reorders names; its subscribed identities stay
+                # identical. Do not emit a phantom rotation or reset observed
+                # first-quote counts/latency while the socket is still live.
+                self._active_symbols = wanted
+                self._last_rotation = time.monotonic()
+                return
             # Invalidate removed keys *before* unsubscribing, so late packets
             # cannot be treated as observations of the next slice.
             allowed = self._identity_map(wanted)
