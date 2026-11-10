@@ -6,6 +6,7 @@ No network, brokerage orders, or genuine market credentials are involved.
 from contextlib import redirect_stderr
 from datetime import datetime
 from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -79,6 +80,42 @@ class Nifty500OnlyPolicy(TestCase):
             self.assertEqual(result["status"], "BLOCKED")
             self.assertEqual(result["reason"], "NIFTY500_MEMBERSHIP_REQUIRED")
             self.assertEqual(ledger.read_bytes(), before)
+
+    def test_removed_index_buy_does_not_block_protective_batch_sell(self):
+        from tests.test_step8_overnight import NextDayFeed, SETTLE_TIME
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ov.initialize(root, "swing", 500000, now=SIGNAL_TIME)
+            with patch("india_trader.nifty500_universe.current_nifty500_master",
+                       return_value={NAME: "INE002A01018"}):
+                result = ov.stage(root, "swing", swing_report(), now=SIGNAL_TIME)
+                self.assertEqual(result["status"], "STAGED")
+            ledger = root / "trader/state/overnight/swing/ledger.json"
+            state = json.loads(ledger.read_text())
+            batch = next(b for b in state["overnight_batches"]
+                         if b["status"] == "STAGED")
+            self.assertEqual(len(batch["actions"]), 1)
+            bought = batch["actions"][0]
+            batch["actions"].append({**bought, "side": "SELL",
+                                     "source_action": "EOD_PROTECTIVE_REMAINDER"})
+            ledger.write_text(json.dumps(state))
+            seen = []
+            def mock_model(_working, _broker, action, _quote, *_args):
+                seen.append(action["side"])
+            with (patch("india_trader.nifty500_universe.current_nifty500_master",
+                        return_value={}),
+                  patch("india_trader.overnight_paper._model_one",
+                        side_effect=mock_model)):
+                settled = ov.settle(root, "swing", now=SETTLE_TIME,
+                                    manager=NextDayFeed())
+            self.assertEqual(settled["status"], "SETTLED")
+            self.assertEqual(seen, ["SELL"])
+            self.assertEqual(
+                [(item["ticker"], item["reason"]) for item in settled["skipped"]],
+                [(NAME, "NIFTY500_MEMBERSHIP_REQUIRED")])
+            final = json.loads(ledger.read_text())
+            self.assertEqual(final["positions"], [])
+            self.assertEqual(final["overnight_batches"][0]["status"], "SETTLED")
 
     def test_production_workers_do_not_bootstrap_full_nse_master(self):
         root = Path(__file__).resolve().parents[1]

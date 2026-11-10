@@ -593,8 +593,12 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         if len(staged) != 1:
             raise OvernightError("MULTIPLE_PENDING_OVERNIGHT_BATCHES")
         batch = staged[0]
-        # Recheck current membership at execution; an old staged BUY cannot
-        # buy a name dropped from the index overnight. SELL protection survives.
+        # Recheck membership at settlement. When a previous-day basket
+        # contains an ineligible BUY, fail closed for ALL its BUYs but keep
+        # independent protective SELL actions executable. Never turn a
+        # cancelled new entry into a blocker for an existing paper exit.
+        eligible_actions = batch["actions"]
+        skipped_buys = []
         if any(item["side"] == "BUY" for item in batch["actions"]):
             from .nifty500_universe import current_nifty500_master
             try:
@@ -603,10 +607,17 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
                 approved = {}
             if any(item["ticker"] not in approved for item in batch["actions"]
                    if item["side"] == "BUY"):
-                return {"status": "BLOCKED", "strategy": strategy,
-                        "reason": "NIFTY500_MEMBERSHIP_REQUIRED",
-                        "batch_id": batch["id"], "orders_possible": False,
-                        "paper_only": True}
+                skipped_buys = [
+                    {"ticker": item["ticker"], "side": "BUY",
+                     "reason": "NIFTY500_MEMBERSHIP_REQUIRED"}
+                    for item in batch["actions"] if item["side"] == "BUY"]
+                eligible_actions = [
+                    item for item in batch["actions"] if item["side"] != "BUY"]
+                if not eligible_actions:
+                    return {"status": "BLOCKED", "strategy": strategy,
+                            "reason": "NIFTY500_MEMBERSHIP_REQUIRED",
+                            "batch_id": batch["id"], "orders_possible": False,
+                            "paper_only": True}
         if batch.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER":
             return {"status": ("WAIT_INTRADAY_SWING_ENTRY" if strategy == "swing"
                                else "WAIT_INTRADAY_POSITIONAL_REBALANCE"),
@@ -622,7 +633,7 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
                     "orders_possible": False, "paper_only": True}
         signal_session = _date(batch["source_date"])
         tickers = sorted(set(p["ticker"] for p in state["positions"]) |
-                         set(a["ticker"] for a in batch["actions"]))
+                         set(a["ticker"] for a in eligible_actions))
         feed = manager if manager is not None else MarketDataManager(now=clock)
         quotes = {}
         try:
@@ -655,7 +666,7 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
                     cursor+=timedelta(days=1)
             if intervening:
                 raise OvernightError("SKIPPED_AN_INTERVENING_TRADING_SESSION")
-            for action in batch["actions"]:
+            for action in eligible_actions:
                 later = [d for d in quotes[action["ticker"]]["dates"]
                          if d > signal_session]
                 if later != [session]:
@@ -666,14 +677,14 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
         working = copy.deepcopy(state)
         broker = LocalPaperBroker(working, _broker_settings(working))
         result = {"status": "SETTLED", "strategy": strategy, "batch_id": batch["id"],
-                  "session": session.isoformat(), "fills": [], "skipped": [],
+                  "session": session.isoformat(), "fills": [], "skipped": list(skipped_buys),
                   "sizing_reductions": [], "_protective_remainders": [],
                   "fill_model": "NEXT_COMPLETED_SESSION_CLOSE",
                   "execution_is_real": False, "orders_possible": False,
                   "paper_only": True, "_quotes": quotes,
                   "batch_staged_at": batch["staged_at"]}
         try:
-            for action in batch["actions"]:
+            for action in eligible_actions:
                 _model_one(working, broker, action, quotes[action["ticker"]],
                            clock, session, result)
             working["last_marks"] = {
