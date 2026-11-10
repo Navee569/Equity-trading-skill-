@@ -176,13 +176,13 @@ class EarningsTests(unittest.TestCase):
             self.assertFalse(doc["results"][0]["orders_possible"])
             self.assertEqual(len(doc["results"][0]["release_links"]), 1)
 
-    def test_isin_lookup_uses_saved_nse_universe(self):
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "universe.txt"
-            source.write_text("RELIANCE.NS|Reliance Industries|INE002A01018\n")
-            self.assertEqual(a._ticker_for_isin("INE002A01018", source), "RELIANCE.NS")
+    def test_isin_lookup_cannot_expand_beyond_official_nifty500(self):
+        from unittest.mock import patch
+        with patch("india_trader.earnings_analyst.load_nifty500_master",
+                   return_value={"RELIANCE.NS": "INE002A01018"}):
+            self.assertEqual(a._ticker_for_isin("INE002A01018"), "RELIANCE.NS")
             with self.assertRaises(a.EarningsError):
-                a._ticker_for_isin("INE002A01019", source)
+                a._ticker_for_isin("INE002A01019")
 
 
 if __name__ == "__main__":

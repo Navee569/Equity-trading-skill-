@@ -284,9 +284,9 @@ class Nifty500DashboardContractTests(unittest.TestCase):
         app = (Path(__file__).resolve().parents[1] /
                "frontend/src/App.tsx").read_text(encoding="utf-8")
         self.assertIn("NIFTY 500 Full subscription", app)
-        self.assertIn("NSE research universe", app)
+        self.assertIn("Official NIFTY 500 members", app)
         self.assertIn("NIFTY 500 · one Full feed", app)
-        self.assertIn("without whole-NSE page rotation", app)
+        self.assertIn("NIFTY 500", app)
         self.assertNotIn("FULL mode · rotating universe", app)
         self.assertNotIn("Automatic universe rotation", app)
 

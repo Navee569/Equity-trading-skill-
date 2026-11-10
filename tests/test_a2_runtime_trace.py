@@ -1,4 +1,5 @@
 """One offline autonomous paper cycle with runtime calls across the adapted skills."""
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -21,6 +22,9 @@ from tests.test_company_context import (NewsFixture, EarningsFixture, InsiderFix
 
 
 class RuntimeTraceTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def test_full_paper_cycle_calls_original_skill_implementations(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.core import IST
 from india_trader import overnight_automation as runner
 from india_trader import overnight_settings as settings
@@ -28,6 +29,7 @@ from tests.test_step6_positional import Manager as PosManager, historical_source
 
 class Step9Automation(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         tmp=tempfile.TemporaryDirectory(prefix="step9-",dir=Path.cwd())
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)

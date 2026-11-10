@@ -9,6 +9,7 @@ from unittest.mock import patch
 import shutil
 import pandas as pd
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.core import IST
 from india_trader.overnight_universe import once
 from india_trader.overnight_universe import _refresh_credentials
@@ -65,6 +66,9 @@ class Provider:
 
 
 class UniversePassTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self, overnight_members=True)
+
     def test_research_only_swing_pass_writes_report_without_paper_batch(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder)

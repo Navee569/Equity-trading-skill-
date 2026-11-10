@@ -542,8 +542,13 @@ class ContextCollector:
             return cached
         nse_tickers = [ticker for ticker in tickers if ticker.endswith(".NS")]
         # Corporate-news context must not consult the retired broad NSE EQ file.
-        from .nifty500_universe import load_nifty500_master
-        approved = load_nifty500_master(self.root, now=now)
+        from .nifty500_universe import current_nifty500_master
+        try:
+            approved = current_nifty500_master(self.root, now=now) if nse_tickers else {}
+        except (DataError, OSError, ValueError, TypeError):
+            # Company context is advisory only; missing index proof must not
+            # invent a verified company name or block independent exit checks.
+            approved = {}
         names = {ticker: ticker.removesuffix(".NS") for ticker in nse_tickers
                  if ticker in approved}
         watch = {ticker: names.get(ticker) for ticker in nse_tickers}

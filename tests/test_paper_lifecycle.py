@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.core import IST
 from india_trader.paper_lifecycle import PaperLifecycle, load_config, main, _blank
 from india_trader.budget_manager import size_trade
@@ -129,6 +130,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(observed, [True, False])
 
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)

@@ -252,19 +252,18 @@ class MarketScannerTests(unittest.TestCase):
             self.assertEqual(payload["status"], "OK")
             self.assertEqual(payload["clock_mode"], "HISTORICAL_REPLAY")
 
-    def test_offline_universe_uses_nse_eq_only(self):
-        content = ("SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET LOT,ISIN NUMBER,FACE VALUE\n"
-                   "RELIANCE,Reliance Industries,EQ,01-JAN-2000,10,1,INE002A01018,10\n"
-                   "RELIANCE,Reliance Industries,BE,01-JAN-2000,10,1,INE002A01018,10\n")
+    def test_offline_universe_exports_only_validated_nifty500(self):
+        from tests.test_nifty500_upstox_only import csv_rows
         with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "EQUITY_L.csv"
-            out = Path(tmp) / "universe.txt"
-            csv_path.write_text(content, encoding="utf-8")
+            csv_path = Path(tmp) / "ind_nifty500list.csv"
+            out = Path(tmp) / "nifty500-universe.txt"
+            csv_path.write_bytes(csv_rows())
             with contextlib.redirect_stdout(io.StringIO()):
-                code = m.main(["universe", "--offline", str(csv_path), "--out", str(out), "--json"])
+                code = m.main(["universe", "--offline", str(csv_path),
+                               "--out", str(out), "--json"])
             self.assertEqual(code, 0)
-            self.assertIn("RELIANCE.NS|", out.read_text(encoding="utf-8"))
-            self.assertEqual(len(out.read_text(encoding="utf-8").splitlines()), 1)
+            self.assertEqual(len(out.read_text(encoding="utf-8").splitlines()), 500)
+            self.assertIn("STK0000.NS|", out.read_text(encoding="utf-8"))
 
     def test_bse_universe_filters_cash_equity_and_duplicate_hash_symbol(self):
         csv_text = ("FinInstrmId,TckrSymb,SctySrs,FinInstrmNm,ISIN,NewBrdLotQty,SctyTpFlg,Sts\n"

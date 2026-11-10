@@ -1,7 +1,7 @@
 """Regression for Windows one-click missing worker services and honest off-session telemetry.
 
 This test never calls a broker, creates any exchange order, or requires the
-market to be open. The synthetic NSE master is supplied by an injected fetcher.
+market to be open. Official NIFTY 500 CSV bytes are supplied by a fixture.
 """
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ from unittest.mock import patch
 from india_trader.core import IST
 from india_trader.full_rotation_bridge import FullRotationBridge, main as rotation_main
 from india_trader.full_rotation_cache import read_rotation_snapshot
-from india_trader.nse_universe_refresh import once, read_refresh_status
+from india_trader.nifty500_universe import (
+    load_nifty500_master, nifty500_status, STATE_PATH)
 from india_trader.web_dashboard import snapshot as dashboard_snapshot
-from tests.test_dynamic_nse_universe_refresh import rows
+from tests.test_nifty500_upstox_only import csv_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "START_EQUITY_TRADING_SKILL.bat"
@@ -31,7 +32,7 @@ class WindowsLauncherCoverageTests(unittest.TestCase):
         script = LAUNCHER.read_text(encoding="utf-8")
         expected = (
             "session-runtime run --interval 15",
-            "india_trader.nse_universe_refresh run --interval 3600",
+            "india_trader.nifty500_universe run --interval 3600",
             "india_trader.full_rotation_bridge run --dwell 30",
             "swing-protection run --interval 15",
             "positional-protection run --interval 15",
@@ -48,7 +49,7 @@ class WindowsLauncherCoverageTests(unittest.TestCase):
             with self.subTest(worker=command):
                 self.assertEqual(script.count(command), 1, "missing/duplicate worker")
         self.assertLess(script.index("session-runtime run"), script.index("deploy worker scanner"))
-        self.assertLess(script.index("nse_universe_refresh run"),
+        self.assertLess(script.index("nifty500_universe run"),
                         script.index("full_rotation_bridge run"))
         self.assertLess(script.index("swing-protection run"), script.index("deploy worker overnight"))
         self.assertLess(script.index("positional-protection run"), script.index("deploy worker overnight"))
@@ -79,28 +80,29 @@ class OffSessionUniverseAndWorkerTests(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "trader/state").mkdir(parents=True)
 
-    def test_offhours_official_universe_refresh_is_real_and_dashboard_visible(self):
-        result = once(self.root, now=SATURDAY,
-                      fetcher=lambda: (rows(2341), "SYNTHETIC_NSE_TEST_SOURCE"))
-        self.assertEqual(result["status"], "CURRENT")
-        self.assertEqual(result["count"], 2341)
-        state = read_refresh_status(self.root, now=SATURDAY)
-        self.assertEqual(state["count"], 2341)
+    def test_offhours_verified_nifty500_is_visible(self):
+        members = load_nifty500_master(
+            self.root, now=SATURDAY, fetcher=lambda _: csv_rows())
+        self.assertEqual(len(members), 500)
+        status = nifty500_status(self.root, now=SATURDAY)
+        self.assertEqual(status["status"], "CURRENT")
+        self.assertEqual(status["count"], 500)
         view = dashboard_snapshot(self.root, now=SATURDAY)
         self.assertEqual(view["market"]["status"], "CLOSED")
         self.assertIsNone(view["providers"]["full_rotation"])
-        self.assertEqual(view["providers"]["nse_universe_source"]["count"], 2341)
-        self.assertEqual(view["providers"]["nse_universe_source"]["status"], "CURRENT")
-        self.assertTrue(view["providers"]["nse_universe_source"]["last_success_at"])
+        self.assertEqual(view["providers"]["nifty500_source"]["count"], 500)
+        self.assertEqual(view["providers"]["nifty500_source"]["status"], "CURRENT")
 
-    def test_offhours_fetch_failure_stays_explicit_and_never_fakes_verified_count(self):
-        failed = once(self.root, now=SATURDAY,
-                      fetcher=lambda: (_ for _ in ()).throw(OSError("NSE offline")))
-        self.assertEqual(failed["status"], "FETCH_FAILED")
+    def test_offhours_failed_index_fetch_never_claims_members(self):
+        from india_trader.core import DataError
+        with self.assertRaises(DataError):
+            load_nifty500_master(
+                self.root, now=SATURDAY,
+                fetcher=lambda _: (_ for _ in ()).throw(OSError("offline")))
         view = dashboard_snapshot(self.root, now=SATURDAY)
-        self.assertEqual(view["providers"]["nse_universe_source"]["status"], "FETCH_FAILED")
-        self.assertEqual(view["providers"]["nse_universe_source"]["count"], 0)
-        self.assertIsNone(view["providers"]["nse_universe_source"]["last_success_at"])
+        self.assertEqual(view["providers"]["nifty500_source"]["status"],
+                         "NO_CURRENT_INDEX")
+        self.assertEqual(view["providers"]["nifty500_source"]["count"], 0)
 
     def test_rotation_idle_heartbeat_remains_fresh_without_socket_or_quotes(self):
         at = [SATURDAY]
@@ -161,18 +163,21 @@ class OffSessionUniverseAndWorkerTests(unittest.TestCase):
         self.assertIsNone(read_rotation_snapshot(
             path, now=SATURDAY + timedelta(minutes=2)))
 
-    def test_existing_universe_is_preserved_when_offhours_refresh_fails(self):
-        once(self.root, now=SATURDAY,
-             fetcher=lambda: (rows(2310), "SYNTHETIC_VERIFIED"))
-        failure = once(self.root, now=SATURDAY + timedelta(days=1),
-                       fetcher=lambda: (_ for _ in ()).throw(OSError("offline")))
-        self.assertEqual(failure["status"], "FETCH_FAILED")
-        self.assertEqual(failure["count"], 2310)
+    def test_yesterday_index_cache_preserved_but_never_authorizes_today(self):
+        from india_trader.core import DataError
+        load_nifty500_master(self.root, now=SATURDAY,
+                             fetcher=lambda _: csv_rows())
+        file = self.root / STATE_PATH
+        before = file.read_bytes()
+        with self.assertRaises(DataError):
+            load_nifty500_master(
+                self.root, now=SATURDAY + timedelta(days=1),
+                fetcher=lambda _: (_ for _ in ()).throw(OSError("offline")))
+        self.assertEqual(file.read_bytes(), before)
         view = dashboard_snapshot(self.root, now=SATURDAY + timedelta(days=1))
-        last = view["providers"]["nse_universe_source"]
-        self.assertEqual(last["status"], "FETCH_FAILED")
-        self.assertEqual(last["count"], 2310)
-        self.assertEqual(last["source"], "SYNTHETIC_VERIFIED")
+        self.assertEqual(view["providers"]["nifty500_source"]["status"],
+                         "NO_CURRENT_INDEX")
+        self.assertEqual(view["providers"]["nifty500_source"]["count"], 0)
 
 
 class DashboardOffSessionPresentationContractTests(unittest.TestCase):

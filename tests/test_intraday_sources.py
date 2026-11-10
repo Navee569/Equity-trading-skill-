@@ -65,9 +65,9 @@ class IntradaySourcesTests(unittest.TestCase):
 
     @patch.dict(os.environ, {'UPSTOX_ANALYTICS_TOKEN': 'secret-for-test'})
     @patch('india_trader.intraday_sources.upstox_bars')
-    @patch('india_trader.intraday_sources.load_nse_equities')
+    @patch('india_trader.intraday_sources.load_nifty500_master')
     def test_prefers_read_only_upstox(self, universe, upstox):
-        universe.return_value = ([{'ticker': 'RELIANCE.NS', 'isin': 'INE002A01018'}], 'NSE')
+        universe.return_value = {'RELIANCE.NS': 'INE002A01018'}
         upstox.return_value = [ROW]
         result = fetch_preferred('RELIANCE.NS')
         self.assertIn('Upstox', result['source'])

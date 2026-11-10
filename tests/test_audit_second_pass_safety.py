@@ -3,6 +3,7 @@ and reuse of completed overnight universe research.
 
 Synthetic fixtures only: no broker calls, no real orders, no credentials.
 """
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from datetime import datetime, timedelta, time
 import json
 from pathlib import Path
@@ -127,6 +128,9 @@ class IntradayFillTimingSafetyTests(unittest.TestCase):
 
 
 class OvernightRecoverySafetyTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self, overnight_members=True)
+
     def setup_strategy(self, root):
         (root / "trader/settings").mkdir(parents=True)
         (root / "trader/universe.txt").write_text("TEST.NS\n", encoding="utf-8")

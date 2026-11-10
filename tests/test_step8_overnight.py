@@ -1,6 +1,7 @@
 """Step 8: isolated overnight paper ledger, actual existing broker, no live orders."""
 from __future__ import annotations
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 import copy
 from datetime import date, datetime, timedelta, time
 from decimal import Decimal
@@ -88,6 +89,7 @@ class NextDayFeed:
 
 class OvernightPaperTests(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root=Path(temp.name)

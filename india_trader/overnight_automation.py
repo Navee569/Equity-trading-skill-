@@ -14,7 +14,7 @@ from .core import IST
 from .market_scanner import trading_day
 from .overnight_settings import load as load_settings
 from .overnight_paper import (_path, _load, initialize, monitor_eod,
-                              overview, settle, snapshot, stage)
+                              overview, settle, snapshot, stage, OvernightError)
 from .paper_lifecycle import _read, _state_lock
 from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan

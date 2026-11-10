@@ -1,4 +1,5 @@
 """Offline automatic context checks; all network readers are replaced by fixtures."""
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
@@ -110,6 +111,13 @@ class IndexFixture:
 
 class ContextTests(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
+        from unittest.mock import patch as _patch
+        handle = _patch("india_trader.nifty500_universe.load_nifty500_master",
+                        return_value={"RELIANCE.NS": "INE002A01018", "TCS.NS": "INE467B01029"})
+        handle.start()
+        self.addCleanup(handle.stop)
+
         local_temp = Path.cwd() / "trader"
         local_temp.mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(prefix="context-test-", dir=local_temp)

@@ -1,5 +1,6 @@
 """Regression tests for the fail-closed swing-recovery and overnight-health patch.
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 Copy into your repo's tests/test_swing_recovery_fix.py and run:
 python -m unittest tests.test_swing_recovery_fix -v
 
@@ -21,6 +22,9 @@ from india_trader.overnight_universe import once, _members
 
 
 class SwingRecoveryRegressionTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self, overnight_members=True)
+
     def _fixture(self, day='2026-11-05'):
         td = tempfile.TemporaryDirectory(dir=Path.cwd())
         self.addCleanup(td.cleanup)
