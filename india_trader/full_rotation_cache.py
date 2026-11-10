@@ -157,10 +157,15 @@ class FullRotationCache:
                     len(selection["entry_watches"]),
                     2000 - len(selection["pins"]),
                     selection.get("unprotected_outside_index", 0))
+            pins = list(selection["pins"])
             if info == (self.doc["protected"], self.doc["protected_overflow"],
                         self.doc["entry_watches"], self.doc["rotating_capacity"],
-                        self.doc["unprotected_outside_index"]):
+                        self.doc["unprotected_outside_index"]) and self.doc["pinned"] == pins:
                 return
+            # Publish pin identities with the protection count atomically.
+            # A snapshot with protected > len(pinned) is invalid and would
+            # otherwise hide read-only protection health during startup.
+            self.doc["pinned"] = pins
             self.doc["protected"], self.doc["protected_overflow"], \
                 self.doc["entry_watches"], self.doc["rotating_capacity"], \
                 self.doc["unprotected_outside_index"] = info
