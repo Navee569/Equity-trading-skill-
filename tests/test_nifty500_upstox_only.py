@@ -208,6 +208,42 @@ class SingleNifty500SocketTests(unittest.TestCase):
             with self.assertRaises(DataError):
                 priority_from_portfolios(root, mapped(500), NOW, index_only=True)
 
+    def test_three_portfolios_keep_index_protection_and_flag_legacy_holdings(self):
+        from india_trader.full_rotation_bridge import priority_from_portfolios
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "trader/state"
+            state.mkdir(parents=True)
+            first = {"ticker": "STK0001.NS", "quantity": 2,
+                     "opened_at": (NOW - timedelta(hours=3)).isoformat()}
+            second = {"ticker": "STK0002.NS", "quantity": 3,
+                      "opened_at": (NOW - timedelta(hours=2)).isoformat()}
+            off_index = {"ticker": "REMOVED.NS", "quantity": 1,
+                         "opened_at": (NOW - timedelta(days=1)).isoformat()}
+            base = {"mode": "PAPER_ONLY", "orders_possible": False,
+                    "positions": [first], "orders": []}
+            (state / "paper-lifecycle.json").write_text(json.dumps(base))
+            for strategy, holdings in (("swing", [first, off_index]),
+                                       ("positional", [second, off_index])):
+                target = state / "overnight" / strategy / "ledger.json"
+                target.parent.mkdir(parents=True)
+                target.write_text(json.dumps({
+                    "mode": "PAPER_ONLY", "orders_possible": False,
+                    "portfolio_id": "overnight-" + strategy,
+                    "overnight_strategy": strategy,
+                    "account_kind": "OVERNIGHT_PAPER",
+                    "positions": holdings, "orders": []}))
+            selection = priority_from_portfolios(
+                root, mapped(500), NOW, index_only=True)
+            self.assertEqual(selection["protected"],
+                             ("STK0001.NS", "STK0002.NS"))
+            self.assertEqual(selection["unprotected_outside_index"], 1)
+            self.assertEqual(selection["held_tickers"], 3)
+            self.assertTrue(selection["protection_degraded"])
+            self.assertNotIn("REMOVED.NS", selection["ordered_master"])
+            self.assertEqual(len(make_pages(
+                selection["ordered_master"], selection["pins"]).pages), 1)
+
     def test_compose_upstox_profile_mounts_token_on_market_stream(self):
         config = (Path(__file__).resolve().parents[1] /
                   "compose.upstox.yaml").read_text(encoding="utf-8")
