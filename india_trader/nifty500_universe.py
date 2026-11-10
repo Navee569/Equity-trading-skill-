@@ -81,6 +81,29 @@ def parse_constituents(raw: bytes) -> dict[str, str]:
     return _validate(constituents)
 
 
+def _company_names(raw, constituents):
+    """Company labels come from the same official CSV; never from NSE EQ."""
+    try:
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        names = {}
+        for row in reader:
+            if not row or not any(row.values()):
+                continue
+            ticker = symbol(row["Symbol"].strip(), "NSE")
+            name = row["Company Name"].strip()
+            if (ticker not in constituents or ticker in names or
+                    not 1 <= len(name) <= 160 or
+                    any(ord(ch) < 32 for ch in name)):
+                raise DataError("unverifiable NIFTY 500 company label")
+            names[ticker] = name
+        if set(names) != set(constituents):
+            raise DataError("NIFTY 500 name list incomplete")
+        return names
+    except (KeyError, UnicodeError, ValueError, AttributeError, TypeError,
+            csv.Error) as exc:
+        raise DataError("NIFTY 500 company labels unavailable") from exc
+
+
 def _download(url):
     request = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"})
@@ -142,12 +165,15 @@ def load_nifty500_master(root, *, now=None, fetcher=None):
     fetch = fetcher or _download
     for url in OFFICIAL_URLS:
         try:
-            constituents = parse_constituents(fetch(url))
+            csv_bytes = fetch(url)
+            constituents = parse_constituents(csv_bytes)
+            company_names = _company_names(csv_bytes, constituents)
         except (OSError, DataError, UnicodeError, ValueError, TypeError):
             continue
         document = {"version": 1, "source": url,
                     "fetched_at": at.isoformat(),
-                    "count": len(constituents), "constituents": constituents}
+                    "count": len(constituents), "constituents": constituents,
+                    "company_names": company_names}
         data = (json.dumps(document, sort_keys=True, separators=(",", ":"),
                            allow_nan=False) + "\n").encode("utf-8")
         if len(data) > MAX_CACHE_BYTES:
@@ -173,6 +199,31 @@ def current_nifty500_master(root=".", *, now=None):
     return members
 
 
+def nifty500_company_names(root=".", *, now=None):
+    """Trusted advisory labels for research, not an authorization source."""
+    at = datetime.now(IST) if now is None else now
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+        return {}
+    at = at.astimezone(IST)
+    path = Path(root) / STATE_PATH
+    try:
+        members = _read_today(path, at)
+        if members is None:
+            return {}
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        saved = doc.get("company_names")
+        if (doc.get("count") != len(members) or
+                doc.get("source") not in OFFICIAL_URLS or
+                not isinstance(saved, dict) or set(saved) != set(members) or
+                any(not isinstance(name, str) or not 1 <= len(name) <= 160 or
+                    any(ord(ch) < 32 for ch in name)
+                    for name in saved.values())):
+            return {}
+        return saved
+    except (OSError, UnicodeError, ValueError, TypeError, KeyError, DataError):
+        return {}
+
+
 def nifty500_status(root=".", *, now=None):
     """Read-only health of the *current* verified list; never download on status."""
     at = datetime.now(IST) if now is None else now
@@ -182,16 +233,20 @@ def nifty500_status(root=".", *, now=None):
     path = Path(root) / STATE_PATH
     try:
         members = _read_today(path, at)
-    except (OSError, DataError):
-        members = None
-    if members is None:
-        return {"status": "NO_CURRENT_INDEX", "count": 0, "last_success_at": None,
-                "source": None, "paper_only": True, "orders_possible": False}
-    record = json.loads(path.read_text(encoding="utf-8"))
-    return {"status": "CURRENT", "count": len(members),
-            "last_success_at": record["fetched_at"],
-            "source": record["source"], "paper_only": True,
-            "orders_possible": False}
+        if members is not None:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if (record.get("count") == len(members) and
+                    record.get("source") in OFFICIAL_URLS):
+                return {"status": "CURRENT", "count": len(members),
+                        "last_success_at": record["fetched_at"],
+                        "source": record["source"], "paper_only": True,
+                        "orders_possible": False}
+    except (OSError, DataError, ValueError, TypeError, KeyError, UnicodeError):
+        pass
+    # Refresh can atomically replace or delete the cache between two reads.
+    # Status must never invent valid membership or crash the dashboard.
+    return {"status": "NO_CURRENT_INDEX", "count": 0, "last_success_at": None,
+            "source": None, "paper_only": True, "orders_possible": False}
 
 
 def nifty500_symbols(root=".", *, now=None):

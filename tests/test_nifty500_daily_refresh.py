@@ -11,7 +11,7 @@ from unittest.mock import patch
 from india_trader.core import IST, DataError
 from india_trader.nifty500_universe import (
     STATE_PATH, current_nifty500_master, load_nifty500_master,
-    nifty500_status, main)
+    nifty500_company_names, nifty500_status, main)
 from tests.test_nifty500_upstox_only import csv_rows
 
 DAY = datetime(2026, 11, 10, 17, 30, tzinfo=IST)
@@ -28,6 +28,23 @@ class OfficialIndexRefreshTests(unittest.TestCase):
             self.assertEqual(state["status"], "CURRENT")
             self.assertEqual(state["count"], 500)
             self.assertFalse(state["orders_possible"])
+
+    def test_company_labels_preserved_from_same_official_index_csv(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            load_nifty500_master(root, now=DAY, fetcher=lambda _: csv_rows())
+            names = nifty500_company_names(root, now=DAY)
+            self.assertEqual(len(names), 500)
+            self.assertEqual(names["STK0000.NS"], "Example Company 0")
+            self.assertEqual(nifty500_company_names(
+                root, now=DAY + timedelta(days=1)), {})
+            file = root / STATE_PATH
+            document = json.loads(file.read_text())
+            document["company_names"]["STK0000.NS"] = "Injected\\nInvalid"
+            file.write_text(json.dumps(document))
+            self.assertEqual(nifty500_company_names(root, now=DAY), {})
+            # Labels are advisory; the ISIN membership still validates.
+            self.assertEqual(len(current_nifty500_master(root, now=DAY)), 500)
 
     def test_next_day_membership_is_not_silently_reused(self):
         with TemporaryDirectory() as tmp:
