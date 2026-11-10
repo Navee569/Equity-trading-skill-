@@ -429,6 +429,8 @@ def snapshot(root, now=None):
                               "protected": rotation["protected"],
                               "protected_live_depth": protected_live_depth,
                               "protected_overflow": rotation["protected_overflow"],
+                              "unprotected_outside_index": rotation.get(
+                                  "unprotected_outside_index", 0),
                               "entry_watches": rotation["entry_watches"],
                               "rotating_capacity": rotation["rotating_capacity"],
                               "last_switch_at": rotation["last_switch_at"],

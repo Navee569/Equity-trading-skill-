@@ -16,7 +16,7 @@ import sys
 from threading import Thread
 import time
 
-from .core import IST, DataError
+from .core import IST, DataError, symbol
 from .market_engine import _read_state, EngineError
 from .market_scanner import session as nse_session
 from .provider_credentials import resolve_credentials
@@ -68,7 +68,8 @@ def _ledger(path, *, strategy=None):
     return doc
 
 
-def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAPACITY):
+def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAPACITY,
+                             index_only=False):
     """Recompute FIRST-BOUGHT/FIRST-PROTECTED FIFO across all three ledgers.
 
     Each ticker consumes one Full slot regardless of how many isolated paper
@@ -84,16 +85,37 @@ def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAP
                                strategy=strategy))
     earliest = {}
     pending_buy = []
+    outside_index = set()
+
+    def mapped(ticker, *, protective):
+        if not isinstance(ticker, str):
+            raise DataError("invalid paper ticker in protection ledger")
+        if ticker in master:
+            return True
+        if not index_only:
+            raise DataError("paper ticker missing from NSE master")
+        # Restrict this socket only; independent protective monitoring still
+        # evaluates legacy/off-index positions through fresh broker data.
+        try:
+            if symbol(ticker, "NSE") != ticker:
+                raise DataError("invalid off-index NSE paper ticker")
+        except ValueError as exc:
+            raise DataError("invalid off-index NSE paper ticker") from exc
+        if protective:
+            outside_index.add(ticker)
+        return False
     for ledger in ledgers:
         for position in ledger.get("positions", []):
             if not isinstance(position, dict):
                 raise DataError("invalid protected paper position")
             ticker = position.get("ticker")
-            if (not isinstance(ticker, str) or ticker not in master or
-                    type(position.get("quantity")) is not int or
+            if (type(position.get("quantity")) is not int or
                     position["quantity"] <= 0):
-                raise DataError("invalid held position or unmapped NSE ticker")
+                raise DataError("invalid held paper position quantity")
+            included = mapped(ticker, protective=True)
             stamp = _timestamp(position.get("opened_at"))
+            if not included:
+                continue
             earliest[ticker] = min(earliest.get(ticker, stamp), stamp)
         for order in ledger.get("orders", []):
             if not isinstance(order, dict):
@@ -101,8 +123,9 @@ def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAP
             if order.get("status") not in ("PENDING", "PARTIAL"):
                 continue
             ticker = order.get("ticker")
-            if not isinstance(ticker, str) or ticker not in master:
-                raise DataError("pending paper order missing from NSE master")
+            included = mapped(ticker, protective=order.get("side") == "SELL")
+            if not included:
+                continue
             if order.get("side") == "SELL":
                 # A partially filled exit remains protected even if its
                 # original position has just been reconciled to zero.
@@ -118,8 +141,8 @@ def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAP
                 for action in batch.get("actions", []):
                     if isinstance(action, dict) and action.get("side") == "BUY":
                         ticker = action.get("ticker")
-                        if not isinstance(ticker, str) or ticker not in master:
-                            raise DataError("staged BUY symbol missing NSE key")
+                        if not mapped(ticker, protective=False):
+                            continue
                         if ticker not in pending_buy:
                             pending_buy.append(ticker)
     first_bought = tuple(sorted(earliest, key=lambda x: (earliest[x], x)))
@@ -148,10 +171,11 @@ def priority_from_portfolios(root, master, now, *, protected_limit=PROTECTED_CAP
                       tuple(overflow) + tuple(master)}
     return {"pins": pins, "protected": tuple(protected),
             "overflow": tuple(overflow), "entry_watches": tuple(watches),
-            "held_tickers": len(first_bought),
+            "held_tickers": len(first_bought) + len(outside_index),
+            "unprotected_outside_index": len(outside_index),
             "ordered_master": ordered_master,
             "protected_capacity": protected_limit,
-            "protection_degraded": bool(overflow),
+            "protection_degraded": bool(overflow or outside_index),
             "orders_possible": False, "paper_only": True}
 
 
@@ -279,7 +303,8 @@ class FullRotationBridge:
             return
         try:
             master = self._master_map()
-            selection = priority_from_portfolios(self.root, master, now)
+            selection = priority_from_portfolios(
+                self.root, master, now, index_only=True)
             pins = selection["pins"]
             plan = make_pages(selection["ordered_master"], pins)
         except (OSError, DataError, ValueError, TypeError, KeyError):
@@ -353,6 +378,8 @@ def main(argv=None):
             for ticker in pinned_protected) if depth and live else 0
         protection_status = (
             "OFF_SESSION" if not live else
+            "DEGRADED_OUTSIDE_NIFTY500" if snap and
+            snap.get("unprotected_outside_index", 0) else
             "DEGRADED_FIFO_OVERFLOW" if snap and snap["protected_overflow"] else
             "DEGRADED_MISSING_FRESH_DEPTH" if
             protected_fresh < len(pinned_protected) else "OK")
@@ -369,6 +396,8 @@ def main(argv=None):
                   "protected_fresh_depth": protected_fresh,
                   "protection_status": protection_status,
                   "protected_overflow": snap.get("protected_overflow", 0) if snap else 0,
+                  "unprotected_outside_index": snap.get("unprotected_outside_index", 0)
+                  if snap else 0,
                   "latency_status": latency.get("status") if latency else "UNAVAILABLE",
                   "whole_universe_simultaneous": False,
                   "paper_only": True, "orders_possible": False}

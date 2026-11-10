@@ -55,6 +55,8 @@ def read_rotation_snapshot(path, *, now=None, max_age_seconds=90):
                 not 0 <= doc["protected"] <= 1000 or
                 type(doc.get("protected_overflow")) is not int or
                 not 0 <= doc["protected_overflow"] <= MAX_UNIVERSE or
+                type(doc.get("unprotected_outside_index", 0)) is not int or
+                not 0 <= doc.get("unprotected_outside_index", 0) <= MAX_UNIVERSE or
                 type(doc.get("entry_watches")) is not int or
                 not 0 <= doc["entry_watches"] <= 64 or
                 type(doc.get("rotating_capacity")) is not int or
@@ -119,6 +121,7 @@ class FullRotationCache:
                     "status": "NO_UNIVERSE", "provider": None, "universe": 0,
                     "pages": 0, "page": 0, "active": [], "pinned": [],
                     "protected": 0, "protected_overflow": 0,
+                    "unprotected_outside_index": 0,
                     "protection_degraded": False, "entry_watches": 0,
                     "rotating_capacity": 0, "received_this_page": 0,
                     "last_switch_at": None, "quotes": {},
@@ -152,13 +155,16 @@ class FullRotationCache:
         with self.lock:
             info = (len(selection["protected"]), len(selection["overflow"]),
                     len(selection["entry_watches"]),
-                    2000 - len(selection["pins"]))
+                    2000 - len(selection["pins"]),
+                    selection.get("unprotected_outside_index", 0))
             if info == (self.doc["protected"], self.doc["protected_overflow"],
-                        self.doc["entry_watches"], self.doc["rotating_capacity"]):
+                        self.doc["entry_watches"], self.doc["rotating_capacity"],
+                        self.doc["unprotected_outside_index"]):
                 return
             self.doc["protected"], self.doc["protected_overflow"], \
-                self.doc["entry_watches"], self.doc["rotating_capacity"] = info
-            self.doc["protection_degraded"] = info[1] > 0
+                self.doc["entry_watches"], self.doc["rotating_capacity"], \
+                self.doc["unprotected_outside_index"] = info
+            self.doc["protection_degraded"] = info[1] > 0 or info[4] > 0
             self._write()
 
     def _new_screen_day(self, day):

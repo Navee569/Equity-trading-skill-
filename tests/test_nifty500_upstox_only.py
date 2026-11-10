@@ -136,28 +136,77 @@ class SingleNifty500SocketTests(unittest.TestCase):
         self.assertEqual(len(supervisor.plan.pages), 1)
         self.assertEqual(len(supervisor._active_identities), 500)
 
-    def test_off_index_open_paper_position_cannot_expand_subscription(self):
+    def test_off_index_holding_does_not_stop_in_index_coverage(self):
+        from threading import Event
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "trader/state/paper-lifecycle.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({
                 "mode": "PAPER_ONLY", "orders_possible": False,
-                "positions": [{"ticker": "OFFINDEX.NS", "quantity": 1,
-                               "opened_at": NOW.isoformat()}],
-                "orders": []}))
+                "positions": [
+                    {"ticker": "OFFINDEX.NS", "quantity": 1,
+                     "opened_at": NOW.isoformat()},
+                    {"ticker": "STK0001.NS", "quantity": 1,
+                     "opened_at": NOW.isoformat()}],
+                "orders": [{"ticker": "OFFINDEX.NS", "side": "SELL",
+                            "status": "PENDING",
+                            "submitted_at": NOW.isoformat()}]}))
             started = []
+
+            class FakeSupervisor:
+                def __init__(self, master, pinned, on_quote, on_status, **kwargs):
+                    self.master = dict(master)
+                    self.pinned = tuple(pinned)
+                    self.halt = Event()
+                    started.append(self)
+
+                def run(self):
+                    self.halt.wait()
+
+                def stop(self):
+                    self.halt.set()
+
+                def set_pinned(self, pinned):
+                    self.pinned = tuple(pinned)
+
             bridge = FullRotationBridge(
                 root, now=lambda: NOW,
                 credentials={"UPSTOX_ANALYTICS_TOKEN": "synthetic"},
-                supervisor_factory=lambda *args, **kwargs: started.append(True))
+                supervisor_factory=FakeSupervisor)
             with (patch("india_trader.full_rotation_bridge.nse_session",
                         return_value=(time(9, 15), time(15, 30))),
                   patch("india_trader.full_rotation_bridge.load_nifty500_master",
                         return_value=mapped(500))):
-                bridge.sync()
-            self.assertEqual(started, [])
-            self.assertEqual(bridge.full_cache.doc["status"], "UNAVAILABLE")
+                try:
+                    bridge.sync()
+                    self.assertEqual(len(started), 1)
+                    self.assertEqual(len(started[0].master), 500)
+                    self.assertNotIn("OFFINDEX.NS", started[0].master)
+                    self.assertEqual(started[0].pinned, ("STK0001.NS",))
+                    self.assertEqual(
+                        bridge.full_cache.doc["unprotected_outside_index"], 1)
+                    self.assertTrue(bridge.full_cache.doc["protection_degraded"])
+                    self.assertEqual(bridge.full_cache.doc["universe"], 500)
+                    from india_trader.full_rotation_cache import read_rotation_snapshot
+                    saved = read_rotation_snapshot(
+                        root / "trader/state/market-full-rotation.json", now=NOW)
+                    self.assertEqual(saved["unprotected_outside_index"], 1)
+                finally:
+                    bridge.stop()
+
+    def test_invalid_off_index_symbol_remains_fail_closed(self):
+        from india_trader.full_rotation_bridge import priority_from_portfolios
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "trader/state/paper-lifecycle.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({
+                "mode": "PAPER_ONLY", "orders_possible": False,
+                "positions": [{"ticker": "BAD/INJECTION.NS", "quantity": 1,
+                               "opened_at": NOW.isoformat()}], "orders": []}))
+            with self.assertRaises(DataError):
+                priority_from_portfolios(root, mapped(500), NOW, index_only=True)
 
     def test_compose_upstox_profile_mounts_token_on_market_stream(self):
         config = (Path(__file__).resolve().parents[1] /

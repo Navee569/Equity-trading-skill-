@@ -252,6 +252,11 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       stocks currently have fresh verified executable depth. Streaming may be
       connected while individual securities are temporarily not receiving trades.
     </div> : null}
+    {(rotation?.unprotected_outside_index ?? 0) > 0 ? <div className="alert-box" role="alert">
+      {num(rotation?.unprotected_outside_index)} existing paper holdings or pending exits
+      are outside NIFTY 500 and do NOT have coverage from this Full-mode socket.
+      Independent protective checks require fresh verified broker data. Do not
+      assume continuous protection for these positions.</div> : null}
     {rotation?.protected_overflow ? <div className="alert-box" role="alert">
       {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
       Protection coverage is degraded; do not open new positions without verified protection.</div> : null}
