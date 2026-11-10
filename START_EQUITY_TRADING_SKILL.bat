@@ -50,6 +50,16 @@ if not errorlevel 1 (
     goto :done
 )
 
+rem Detect a surviving worker even when the dashboard has crashed.
+rem Port 8765 alone cannot prevent duplicate scanners/sockets after a UI outage.
+powershell -NoProfile -Command "$workers = @(Get-Process -Name cmd -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like 'Equity - *' }); if ($workers.Count -gt 0) { exit 0 } else { exit 1 }" >nul 2>&1
+if not errorlevel 1 (
+    echo Equity worker windows are already running, but the dashboard port is free.
+    echo Not starting duplicate workers or another Upstox data socket.
+    echo Close the old Equity worker windows before relaunching the complete stack.
+    goto :failed
+)
+
 rem A new commit changes the setup key so dependencies/build are refreshed.
 set "REV=unknown"
 for /f "delims=" %%H in ('git rev-parse HEAD 2^>nul') do set "REV=%%H"

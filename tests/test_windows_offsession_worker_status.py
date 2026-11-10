@@ -55,6 +55,12 @@ class WindowsLauncherCoverageTests(unittest.TestCase):
         self.assertIn("step11-preflight --root .", script)
         self.assertEqual(script.count("deploy database"), 2)  # one preflight + one worker
         self.assertIn("Not starting duplicate workers", script)
+        self.assertIn("Get-Process -Name cmd", script)
+        self.assertIn("MainWindowTitle -like 'Equity - *'", script)
+        self.assertLess(script.index("Get-Process -Name cmd"),
+                        script.index("step11-preflight --root ."))
+        self.assertLess(script.index("Get-Process -Name cmd"),
+                        script.index('start "Equity - DB"'))
         self.assertIn("PAPER TRADING ONLY", script)
         self.assertNotIn("real-money", script.lower())
 
