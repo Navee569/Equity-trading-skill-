@@ -1,4 +1,6 @@
 services:
+  market_stream:
+    secrets: [upstox_analytics_token]
   scanner:
     secrets: [upstox_analytics_token]
   paper:

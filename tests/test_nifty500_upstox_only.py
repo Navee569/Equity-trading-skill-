@@ -159,6 +159,12 @@ class SingleNifty500SocketTests(unittest.TestCase):
             self.assertEqual(started, [])
             self.assertEqual(bridge.full_cache.doc["status"], "UNAVAILABLE")
 
+    def test_compose_upstox_profile_mounts_token_on_market_stream(self):
+        config = (Path(__file__).resolve().parents[1] /
+                  "compose.upstox.yaml").read_text(encoding="utf-8")
+        self.assertIn(
+            "  market_stream:\n    secrets: [upstox_analytics_token]\n", config)
+
 
 if __name__ == "__main__":
     unittest.main()
