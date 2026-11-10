@@ -245,8 +245,6 @@ class AIAPITests(unittest.TestCase):
 class PaperPortfolioTests(unittest.TestCase):
     def setUp(self):
         allow_synthetic_nifty500(self)
-
-    def setUp(self):
         self.temp = test_directory()
         self.root = Path(self.temp.name)
         (self.root / "examples").mkdir()

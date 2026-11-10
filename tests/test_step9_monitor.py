@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import tempfile
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.core import IST
 from india_trader import overnight_paper as paper
 from india_trader.paper_accounting import reconcile
@@ -16,6 +17,7 @@ from tests.test_step8_overnight import (
 
 class Step9MonitorTests(TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)

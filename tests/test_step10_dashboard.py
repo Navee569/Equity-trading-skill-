@@ -20,8 +20,12 @@ from tests.test_step10_backtest import sample_tape
 class Step10DashboardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report=overnight_backtest.evaluate(
-            sample_tape(),"swing",folds=2,holdout_sessions=10)
+        from unittest.mock import patch
+        from tests.nifty500_fixture import SyntheticApproval
+        with patch("india_trader.nifty500_universe.current_nifty500_master",
+                   return_value=SyntheticApproval()):
+            cls.report=overnight_backtest.evaluate(
+                sample_tape(),"swing",folds=2,holdout_sessions=10)
 
     def setUp(self):
         allow_synthetic_nifty500(self)
