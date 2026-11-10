@@ -4,6 +4,14 @@ An **independent, defensive Python implementation** inspired by the [MIT-license
 
 **Safety:** paper-only; no broker order connector or autonomous trade execution. An optional locally entered Upstox Analytics Token is read-only market-data access. Do not use Yahoo quotes for live execution. No investment advice.
 
+### Current Upstox market-data scope (10 November 2026 audit branch)
+
+The read-only Upstox V3 **Full-mode WebSocket is scoped to the verified official NIFTY 500 index constituents**, on one page without rotating through the complete NSE EQ master. The official NIFTY 500 source is refreshed per IST day and fails closed when unavailable; a subscription request is not evidence that all constituents have delivered current quotes.
+
+The complete NSE EQ master remains available to separate historical-candle research. The continuous Intraday candle-confirmation scanner remains request-budgeted (10 symbols per five-minute broad cycle by default), so **full NSE research coverage in a single trading session is not guaranteed**. It must not be confused with continuous 500-symbol quote subscriptions.
+
+Existing paper holdings that have left NIFTY 500 are **not subscribed** by this socket. Their missing Full coverage is reported as degraded, while independent broker-backed protective monitors continue to require fresh verified quote/candle evidence. No exit fill or latency is guaranteed. See [the 10-Nov-2026 independent audit](docs/END_TO_END_AUDIT_2026-11-10.md) for tested coverage and remaining live acceptance gates.
+
 For the responsive local dashboard and private Linux Docker deployment, see [Stage 6 mobile frontend](STAGE6_MOBILE_FRONTEND.md) and [Stage 7 server deployment](STAGE7_SERVER_DEPLOYMENT.md). Use the [paper trading acceptance checklist](VALIDATION_CHECKLIST.md) to record each step of a full paper session. A durable event controller coordinates the deployed scanner, AI committee, paper monitor and notifications as an autonomous **simulation**; they never place live broker orders.
 
 For Gemini, GroqCloud and Mistral analyst setup, API key handling, usage limits and starting a new paper portfolio, see [AI providers and paper portfolios](AI_PROVIDERS_AND_PORTFOLIOS.md).
