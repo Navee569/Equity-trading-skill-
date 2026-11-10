@@ -132,7 +132,7 @@ def upstox_bars(ticker: str, isin: str, token: str, range_: str = "5d",
 
 # Every NSE REST instrument identity comes from the same verified NIFTY 500
 # source as the WebSocket, Intraday scanner and overnight history workers.
-# No old trader/universe.txt or NSE EQ master fallback is allowed.
+# No retired broad-index master or fallback is allowed.
 @lru_cache(maxsize=1)
 def _bse_instruments():
     rows = load_bse_equities()[0]
