@@ -173,8 +173,8 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
   // Official NSE verification is independent of whether streaming is live.
   // An idle worker is observable, while stale/missing heartbeat is not healthy.
   const verifiedUniverseCount = nseSource?.last_success_at ? nseSource.count : undefined;
-  // A cached rotation count without a successful official refresh is not
-  // a verified NSE master; never present it as verified coverage.
+  // The NSE research master and the live NIFTY 500 subscription are distinct;
+  // never imply that the larger research master is simultaneously streaming.
   const offSession = data.market.status !== 'OPEN';
   const rotationHealth = rotation?.status ?? 'WORKER_HEARTBEAT_MISSING';
   const telemetryHealth = offSession && rotation?.status === 'MARKET_CLOSED'
@@ -187,33 +187,33 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
     'switch_to_first_full_quote_ms'; description: string }[] = [
       { title: 'Trade timestamp → feed callback', key: 'trade_to_callback_ms',
         description: 'Includes broker/network/clock skew; not pure RTT' },
-      { title: 'Unsubscribe + subscribe commands', key: 'mode_command_ms',
-        description: 'SDK send duration only; not subscription acceptance' },
+      { title: 'Subscription commands', key: 'mode_command_ms',
+        description: 'SDK subscription-command duration only; not provider acceptance' },
       { title: 'Subscribe → first usable depth quote', key: 'switch_to_first_full_quote_ms',
         description: 'Per-stock first quote only; not all stocks acknowledged' }
     ];
-  return <section className="card panel" aria-label="Upstox Full-mode rotation and latency">
-    <SectionTitle eyebrow="UPSTOX FULL STREAM • MEASURED" title="Rotation and latency"
-      right={`Last switch: ${when(rotation?.last_switch_at)}`} />
+  return <section className="card panel" aria-label="Upstox NIFTY 500 Full-mode feed and latency">
+    <SectionTitle eyebrow="UPSTOX • NIFTY 500 • FULL MODE" title="Live feed and latency"
+      right={`Last subscription: ${when(rotation?.last_switch_at)}`} />
     <div className="metric-grid compact">
-      <Metric label="NSE equity universe" value={num(verifiedUniverseCount)}
+      <Metric label="NSE research universe" value={num(verifiedUniverseCount)}
         note={nseSource?.status === 'CURRENT' ? 'Latest successfully verified official NSE EQ master'
           : verifiedUniverseCount != null ? 'Last verified NSE EQ master; current refresh not confirmed'
           : 'Awaiting successful official NSE EQ refresh'} />
-      <Metric label="Current Full slice" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
+      <Metric label="NIFTY 500 Full subscription" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
         note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
       <Metric label="FIFO protected holdings" value={offSession ? '—' : num(rotation?.protected)}
         note={offSession ? 'No current live depth; existing holdings remain in their paper ledgers'
           : rotation ? `${num(rotation.protected_live_depth)} with fresh Full depth; subscribed is not the same as receiving` : 'Awaiting live broker'}
         accent="teal" />
       <Metric label="Protected overflow" value={num(rotation?.protected_overflow)}
-        note="Additional holdings rotate; not continuously protected"
+        note="Excess holdings cannot be continuously protected; an entry requires valid protection evidence"
         accent={rotation?.protected_overflow ? 'rose' : undefined} />
     </div>
     <div className="health-grid">
       <div><span>Intraday ticks pre-screened</span>
         <strong>{num(rotation?.screen?.events_checked)}</strong></div>
-      <div><span>Distinct NSE stocks pre-screened today</span>
+      <div><span>Distinct NIFTY 500 stocks pre-screened today</span>
         <strong>{num(rotation?.screen?.unique_tickers_checked)}</strong></div>
       <div><span>Preliminary price-movement hints</span>
         <strong>{num(rotation?.screen?.preliminary_price_hints)}</strong></div>
@@ -241,9 +241,9 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
         <Pill value={nseSource?.status || 'NOT_VERIFIED'} /></div>
       <div><span>Latest official refresh</span>
         <strong>{when(nseSource?.last_success_at)}</strong></div>
-      <div><span>Rotation health</span><Pill value={rotationHealth} /></div>
+      <div><span>NIFTY 500 feed health</span><Pill value={rotationHealth} /></div>
       <div><span>Measured telemetry</span><Pill value={telemetryHealth} /></div>
-      <div><span>Rotating Full slots</span><strong>{offSession && rotation?.status === 'MARKET_CLOSED' ? 'Idle' : num(rotation?.rotating_capacity)}</strong></div>
+      <div><span>Unused Full capacity</span><strong>{offSession && rotation?.status === 'MARKET_CLOSED' ? 'Idle' : num(rotation?.rotating_capacity)}</strong></div>
       <div><span>Awaiting initial Full quotes</span><strong>{live ? num(info?.pending_full) : '—'}</strong></div>
     </div>
     {rotation && rotation.protected > rotation.protected_live_depth &&
@@ -254,12 +254,12 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
     </div> : null}
     {rotation?.protected_overflow ? <div className="alert-box" role="alert">
       {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
-      They are observed only during rotation. Protection coverage is degraded.</div> : null}
-    <p className="hint">Universe size is loaded from the official NSE EQ master;
-      listings and removals change the total and rotation page count after
-      successful automatic refresh. The Full limit of 2,000 and your FIFO
-      protection policy are independent of the universe size. All subscribed
-      instruments use Full mode, but only the active slice is observed at once. Unsubscribed securities can move unseen.
+      Protection coverage is degraded; do not open new positions without verified protection.</div> : null}
+    <p className="hint">Only the verified official NIFTY 500 constituents are subscribed
+      over one Upstox Full-mode feed, without whole-NSE page rotation. The broader NSE EQ
+      research master remains separate and is not proof of live streaming coverage.
+      Index members can change after a verified daily refresh. Holdings outside the index
+      are not subscribed by this feed; protective monitoring must independently verify data.
       No latency values are invented when markets are closed, timestamps are stale,
       or the stream has not produced observations.</p>
   </section>;
@@ -283,7 +283,7 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
           overnight research and your next verified market session.</p>
         <div className="hero-tags">
           <Pill value={data.market.status} label={`NSE ${data.market.status}`} />
-          <span className="hero-tag">FULL mode · rotating universe</span>
+          <span className="hero-tag">NIFTY 500 · one Full feed</span>
           <span className="hero-tag">AI {data.settings.paper?.ai_debate_enabled === false ? 'OFF' : 'ON'}</span>
           <span className="hero-tag">PAPER ONLY</span>
           {data.entry_control.halted && <Pill value="BLOCKED" label="Entry halt active" />}
@@ -294,18 +294,18 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
         </div>
       </div>
       <div className="command-telemetry" aria-label="Full mode market data coverage">
-        <div className="command-telemetry-top"><span>UNIVERSE / LIVE COVERAGE</span>
+        <div className="command-telemetry-top"><span>NIFTY 500 FEED / LIVE COVERAGE</span>
           <span className={active ? 'command-status online' : 'command-status'}>
             {active ? 'SESSION ACTIVE' : 'MARKET CLOSED'}</span></div>
         <strong>{num(rotation?.universe)}</strong>
-        <small>Verified NSE equity instruments in the loaded master</small>
-        <div className="command-progress-heading"><span>Current Full-mode slice</span>
+        <small>Official index constituents in the loaded stream</small>
+        <div className="command-progress-heading"><span>NIFTY 500 Full quote observations</span>
           <span>{num(rotation?.observed)} / {num(rotation?.requested)} observed</span></div>
         <div className="command-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
-          aria-valuenow={progress} aria-label="Current Full-mode slice quote coverage">
+          aria-valuenow={progress} aria-label="NIFTY 500 Full-mode quote coverage">
           <span style={{width: `${progress}%`}} /></div>
         <div className="command-telemetry-bottom">
-          <span><b>{rotation ? `${rotation.page} / ${rotation.pages}` : '—'}</b> Rotation slice</span>
+          <span><b>{rotation ? `${rotation.page} / ${rotation.pages}` : '—'}</b> Subscription page</span>
           <span><b>{num(rotation?.protected)}</b> FIFO protected</span>
         </div>
         <small className="command-telemetry-note">{rotation?.status || 'Awaiting live socket'} ·
@@ -815,23 +815,23 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
           {credentialInfo?.fyers.ui_managed && <button className="button" disabled={credentialBusy} onClick={() => void clearCredential('fyers')}>Remove saved FYERS access</button>}</div></div></div>
       <p className="hint">Existing server secret files take priority over dashboard values. Removing dashboard values does not remove external credentials. Fresh candles, quotes, and market-status checks are still required before a paper entry.</p>
     </section>
-    {market && <section className="card panel settings-data"><SectionTitle eyebrow="UNIVERSE ENGINE" title="Full NSE coverage, without manual batch sizing" />
+    {market && <section className="card panel settings-data"><SectionTitle eyebrow="UNIVERSE ENGINE" title="NIFTY 500 streaming, separate NSE research" />
       <div className="engine-profile">
         <div className="engine-orbit" aria-hidden="true">⌁</div>
         <div><span className="eyebrow">UPSTOX V3 · FULL MODE</span>
-          <h3>Automatic universe rotation</h3>
-          <p>The current NSE stock count comes from the refreshed verified master.
-            The stream automatically rotates the available Full-mode capacity (up to 2,000 simultaneous subscriptions),
-            keeping FIFO-protected holdings pinned. There is no fixed stock-count setting.</p></div>
+          <h3>One NIFTY 500 Full-mode subscription</h3>
+          <p>The Upstox data socket subscribes only to the verified NIFTY 500 members
+            on a single Full-mode page (no whole-NSE rotation). The full NSE equity
+            master remains available for separate historical-candle research.</p></div>
         <div className="engine-stats"><span><strong>{num(data.providers.nse_universe_source?.last_success_at
-            ? data.providers.nse_universe_source.count : undefined)}</strong>Verified equities</span>
+            ? data.providers.nse_universe_source.count : undefined)}</strong>NSE research equities</span>
           <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? 'Idle' :
-            data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Current slice</span>
+            data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Full page</span>
           <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? '—' :
             num(data.providers.full_rotation?.protected)}</strong>Protected</span></div>
       </div>
       <p className="hint">The historical-candle scanner still uses internal API request budgets to verify Intraday ideas.
-        Those budgets do not alter the Upstox Full-mode rotation or authorize trades from incomplete data.
+        Those budgets do not expand the NIFTY 500 Upstox stream or authorize trades from incomplete data.
         No manual batch-size controls are needed here.</p>
       <div className="form-grid"><NumberField label="Candidate pool limit" value={market.max_candidates} min={1} max={50} onChange={(value) => setMarket({ ...market, max_candidates: value })} />
         <NumberField label="Maximum spread %" value={market.max_spread_pct} min={0.01} max={1} step={0.01} onChange={(value) => setMarket({ ...market, max_spread_pct: value })} />

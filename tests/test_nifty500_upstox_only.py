@@ -166,5 +166,17 @@ class SingleNifty500SocketTests(unittest.TestCase):
             "  market_stream:\n    secrets: [upstox_analytics_token]\n", config)
 
 
+class Nifty500DashboardContractTests(unittest.TestCase):
+    def test_live_feed_not_mislabeled_whole_nse_rotation(self):
+        app = (Path(__file__).resolve().parents[1] /
+               "frontend/src/App.tsx").read_text(encoding="utf-8")
+        self.assertIn("NIFTY 500 Full subscription", app)
+        self.assertIn("NSE research universe", app)
+        self.assertIn("NIFTY 500 · one Full feed", app)
+        self.assertIn("without whole-NSE page rotation", app)
+        self.assertNotIn("FULL mode · rotating universe", app)
+        self.assertNotIn("Automatic universe rotation", app)
+
+
 if __name__ == "__main__":
     unittest.main()
