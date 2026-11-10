@@ -1,6 +1,6 @@
 """Verified paper-only Swing / Positional defaults for the overnight worker.
 
-New installations use automatic after-close whole-NSE research with NO AI.
+New installations use automatic after-close NIFTY 500-only research with NO AI.
 Enabling automation never creates paper accounts or opens live orders.
 Existing persisted user choices remain authoritative.
 """

@@ -117,6 +117,15 @@ class Nifty500OnlyPolicy(TestCase):
             self.assertEqual(final["positions"], [])
             self.assertEqual(final["overnight_batches"][0]["status"], "SETTLED")
 
+    def test_overnight_settings_cannot_advertise_whole_nse_stock_selection(self):
+        ui = (Path(__file__).resolve().parents[1] /
+              "frontend/src/OvernightSettings.tsx").read_text(encoding="utf-8")
+        self.assertIn("NIFTY 500 members", ui)
+        self.assertIn("Official NIFTY 500 historical research", ui)
+        self.assertNotIn("full-NSE", ui)
+        self.assertNotIn("entire verified NSE equity universe", ui)
+        self.assertNotIn("NSE master dynamically", ui)
+
     def test_production_workers_do_not_bootstrap_full_nse_master(self):
         root = Path(__file__).resolve().parents[1]
         for relative in ("india_trader/deployment.py",

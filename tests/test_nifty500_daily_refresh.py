@@ -40,7 +40,7 @@ class OfficialIndexRefreshTests(unittest.TestCase):
                 root, now=DAY + timedelta(days=1)), {})
             file = root / STATE_PATH
             document = json.loads(file.read_text())
-            document["company_names"]["STK0000.NS"] = "Injected\\nInvalid"
+            document["company_names"]["STK0000.NS"] = "Injected\nInvalid"
             file.write_text(json.dumps(document))
             self.assertEqual(nifty500_company_names(root, now=DAY), {})
             # Labels are advisory; the ISIN membership still validates.

@@ -28,7 +28,7 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
       setMessage('Paper settings are unavailable; no strategy settings were changed.');
       return;
     }
-    if(!window.confirm('Apply the requested paper-only profile: disable Intraday AI, disable overnight AI, enable full-NSE sequential Swing/Positional research and stop monitoring? This permits FUTURE paper scans and never creates accounts, fills or resurrects cancelled orders.'))return;
+    if(!window.confirm('Apply the requested paper-only profile: disable Intraday AI, disable overnight AI, enable NIFTY 500-only sequential Swing/Positional research and stop monitoring? This permits FUTURE paper scans and never creates accounts, fills or resurrects cancelled orders.'))return;
     const preferred:OvernightAutomationConfig={
       ...config,automation_enabled:true,universe_enabled:true,
       ai_veto_enabled:false,monitor_stops:true,
@@ -43,7 +43,7 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
         ...data.settings.paper,ai_debate_enabled:false});
       await saveSettings(token,'overnight',preferred);
       setConfig(preferred);
-      setMessage('Preferred profile saved: AI off; full NSE Swing and Positional research on. Paper account initialization remains an explicit separate step.');
+      setMessage('Preferred profile saved: AI off; NIFTY 500 Swing and Positional research on. Paper account initialization remains an explicit separate step.');
     }catch(error){
       setMessage('Profile only partially applied or failed; inspect saved settings before running. '+(error instanceof Error?error.message:'API unavailable'));
     }finally{setBusy(false);}
@@ -66,7 +66,7 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     <div className="overnight-head">
       <div><span className="eyebrow">AUTOMATED STRATEGY LAB</span>
         <h2>Swing & Positional autopilot</h2>
-        <p className="hint">Full NSE equity research after market close, with separate risk-managed paper accounts.
+        <p className="hint">Official NIFTY 500 historical research after market close, with separate risk-managed paper accounts.
           Rules-based review is the default. AI reviews are optional and off.</p></div>
       <div className="overnight-profile-chip"><span aria-hidden="true">◈</span>
         <div><strong>NO REAL ORDERS</strong><small>Paper simulation only</small></div></div>
@@ -74,14 +74,14 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
     <div className="overnight-profile-grid">
       <div><small>AFTER-MARKET AUTOMATION</small><strong>{config.automation_enabled ? 'Enabled' : 'Paused'}</strong>
         <span>Only after verified completed sessions</span></div>
-      <div><small>STOCK UNIVERSE</small><strong>{config.universe_enabled ? 'All verified NSE EQ' : 'Selected watchlists'}</strong>
+      <div><small>STOCK UNIVERSE</small><strong>{config.universe_enabled ? 'NIFTY 500 members' : 'NIFTY 500 watchlist subset'}</strong>
         <span>Historical prices checked progressively</span></div>
       <div><small>AI REVIEWS</small><strong>{config.ai_veto_enabled ? 'Optional · On' : 'Disabled'}</strong>
         <span>Cannot authorize an unsafe entry</span></div>
     </div>
     <div className="profile-action"><button type="button" className="button primary"
       disabled={busy || !data.settings.paper} onClick={()=>void applyPreferredProfile()}>
-      Apply my full-NSE / AI-OFF profile</button>
+      Apply my NIFTY 500 / AI-OFF profile</button>
       <small>Also updates previously saved local settings. Changes only paper preferences;
         never creates accounts or real orders.</small></div>
     {(['swing','positional'] as OvernightKind[]).some(mode =>
@@ -100,9 +100,9 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
           Protective SELLs remain active.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.universe_enabled}
       onChange={e=>setConfig({...config,universe_enabled:e.target.checked})} />
-      <span><strong>Use the entire verified NSE equity universe</strong>
-        <small>Loads the current NSE master dynamically. Completed historical candles are checked progressively
-          with checkpoints; this is separate from the 2,000-slot Upstox live Full-mode rotation.</small></span></label>
+      <span><strong>Screen official NIFTY 500 constituents</strong>
+        <small>Uses only the current verified official NIFTY 500 index. Completed historical candles are checked
+          progressively with checkpoints, alongside a single-page Upstox Full-mode stream.</small></span></label>
     <label className="check-row"><input type="checkbox" checked={config.monitor_stops}
       onChange={e=>setConfig({...config,monitor_stops:e.target.checked})} />
       <span><strong>Check held stocks for exits after the market closes</strong>
@@ -124,10 +124,10 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
         <span><strong>Look for {mode} ideas</strong><small>Turning this OFF stops future scans only.
           Existing staged batch BUYs and pending BUY orders remain eligible until you explicitly
           cancel those BUYs or use the global emergency halt. SELL protection still runs.</small></span></label>
-      {!config.universe_enabled && <label className="field"><span>Fallback research watchlist (NSE cash)</span>
+      {!config.universe_enabled && <label className="field"><span>Optional NIFTY 500-only research watchlist</span>
         <input value={config[mode].symbols.join(', ')}
           onChange={e=>change(mode,'symbols',e.target.value.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean))} />
-        <small className="field-help">Use canonical tickers, for example RELIANCE.NS. Ignored during full-universe research.</small>
+        <small className="field-help">Use canonical tickers, for example RELIANCE.NS. Ignored when whole-index NIFTY 500 research is enabled. Off-index entries are excluded.</small>
       </label>}
       {mode==='swing'&&<label className="field">
         <span>Paper entry execution model for future Swing batches</span>
