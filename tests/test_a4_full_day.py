@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.ai_committee import AICommittee, load_config as ai_config
 from india_trader.company_context import ContextCollector
 from india_trader.market_engine import ContinuousMarketEngine
@@ -27,6 +28,9 @@ from tests.test_time_machine import fixture as history_fixture
                      importlib.util.find_spec("httpx"),
                      "dashboard API test needs requirements-web.txt")
 class FullDayIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def test_scanner_to_dashboard_after_simulated_exit(self):
         from fastapi.testclient import TestClient
         from india_trader.web_api import create_app

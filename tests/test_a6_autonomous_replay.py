@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.ai_committee import AICommittee, load_config as ai_config
 from india_trader.core import IST
 from india_trader.market_engine import ContinuousMarketEngine
@@ -81,6 +82,9 @@ def saved_history(session):
 
 
 class AutonomousReplayTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def test_three_saved_sessions_apply_as_of_gate_and_reconcile_net_pnl(self):
         archive = json.loads(DATA.read_text(encoding="utf-8"))
         self.assertEqual(archive["source"], "SYNTHETIC_OFFLINE_FIXTURE")

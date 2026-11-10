@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.intraday_decisions import append, path_for, recent
 from india_trader.paper_lifecycle import PaperLifecycle
 from india_trader.paper_accounting import reconcile
@@ -15,6 +16,7 @@ from tests.test_paper_lifecycle import DAY, FakeManager, FakeSectors, decision, 
 
 class DecisionAuditTests(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

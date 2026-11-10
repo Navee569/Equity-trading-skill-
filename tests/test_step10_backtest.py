@@ -1,6 +1,7 @@
 """Step 10: retrospective-only NSE cash research replay and walk-forward contracts."""
 from __future__ import annotations
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from copy import deepcopy
 from datetime import datetime, time, timedelta
 import json
@@ -203,6 +204,9 @@ class TapeValidationTests(unittest.TestCase):
 
 
 class ResearchReplayTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     @classmethod
     def setUpClass(cls):
         cls.record=sample_tape()
@@ -306,6 +310,9 @@ class ResearchReplayTests(unittest.TestCase):
 
 
 class CLIContractTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def test_26_local_json_report_file_and_no_live_ledger(self):
         with tempfile.TemporaryDirectory() as t:
             source=Path(t)/"prices.json"
@@ -330,6 +337,9 @@ if __name__=="__main__":
     unittest.main()
 
 class SafetyAndBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     @classmethod
     def setUpClass(cls):
         cls.record=sample_tape()
@@ -369,6 +379,9 @@ class SafetyAndBenchmarkTests(unittest.TestCase):
         self.assertEqual((RISK_POLICY,DELIVERY_SCHEDULE),before)
 
 class FillTimingAndCostsTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     @classmethod
     def setUpClass(cls):
         cls.raw=sample_tape()
@@ -420,6 +433,9 @@ class FillTimingAndCostsTests(unittest.TestCase):
                              main["metrics"]["return_pct"])
 
 class ProfitTargetDeferredExitTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def test_34_target_breach_stages_only_next_session_sell(self):
         from tests.test_step8_overnight import (
             swing_report,NAME,SIGNAL_TIME,SETTLE_TIME,SECOND_TIME,NextDayFeed,

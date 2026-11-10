@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.auto_paper_broker import LocalPaperBroker
 from india_trader.paper_accounting import AccountingError, reconcile, report
 from india_trader.paper_costs import fill_charges
@@ -14,6 +15,7 @@ from tests.test_paper_lifecycle import DAY, FakeManager, FakeSectors, decision, 
 
 class PaperAccountingTests(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.cfg = load_config(Path("examples/paper_lifecycle_config.json"))
         self.cfg["ai_debate_enabled"] = True  # Validate historical AI-selected fills.
         self.temp = tempfile.TemporaryDirectory()

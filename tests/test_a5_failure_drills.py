@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.ai_committee import AICommittee, load_config as ai_config
 from india_trader.ai_provider import AIProviderError, CodexCLIAdapter
 from india_trader.deployment import _record, connect
@@ -28,6 +29,7 @@ from tests.test_paper_lifecycle import (DAY, FakeManager as PaperManager, FakeSe
 
 class FailureDrills(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.folder = tempfile.TemporaryDirectory(prefix="a5-drill-", dir=Path.cwd())
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)

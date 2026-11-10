@@ -1,11 +1,11 @@
 """Regression tests for the fail-closed swing-recovery and overnight-health patch.
 
-from tests.nifty500_fixture import allow_synthetic_nifty500
 Copy into your repo's tests/test_swing_recovery_fix.py and run:
 python -m unittest tests.test_swing_recovery_fix -v
 
 These tests use fake screening results: they make NO network requests or paper orders.
 """
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json

@@ -1,6 +1,7 @@
 """Step 10 verified dashboard contract: archived exploratory runs never claim acceptance."""
 from __future__ import annotations
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from copy import deepcopy
 from datetime import datetime
 import importlib.util
@@ -23,6 +24,7 @@ class Step10DashboardTests(unittest.TestCase):
             sample_tape(),"swing",folds=2,holdout_sessions=10)
 
     def setUp(self):
+        allow_synthetic_nifty500(self)
         tmp=tempfile.TemporaryDirectory(prefix="step10-dashboard-")
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)

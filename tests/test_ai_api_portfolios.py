@@ -12,6 +12,7 @@ import uuid
 from unittest.mock import patch
 from urllib.error import URLError
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.ai_api_providers import APIAdapter, _Response, _StdClient
 from india_trader.ai_credentials import save_key, get_key, remove_key, status
 from india_trader.ai_provider import AIProviderError
@@ -242,6 +243,9 @@ class AIAPITests(unittest.TestCase):
 
 
 class PaperPortfolioTests(unittest.TestCase):
+    def setUp(self):
+        allow_synthetic_nifty500(self)
+
     def setUp(self):
         self.temp = test_directory()
         self.root = Path(self.temp.name)

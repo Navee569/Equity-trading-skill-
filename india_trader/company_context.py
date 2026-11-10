@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 import http.cookiejar
 
-from .core import IST
+from .core import IST, DataError
 from . import earnings_analyst as earnings
 from . import insider_tracker as insiders
 from . import news_monitor as news

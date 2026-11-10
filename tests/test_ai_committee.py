@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 from india_trader.ai_committee import AICommittee, load_config, main
 from india_trader.company_context import ContextCollector
 from india_trader.core import IST
@@ -100,6 +101,7 @@ class CommitteeTests(unittest.TestCase):
             review.assert_not_called()
 
     def setUp(self):
+        allow_synthetic_nifty500(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)

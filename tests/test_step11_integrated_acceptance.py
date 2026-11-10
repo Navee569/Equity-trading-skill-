@@ -1,6 +1,7 @@
 """Step 11 operational QA: paper-only, read-only and fail-closed state audit."""
 from __future__ import annotations
 
+from tests.nifty500_fixture import allow_synthetic_nifty500
 import contextlib
 from datetime import datetime
 import io
@@ -22,6 +23,7 @@ from tests.test_step8_overnight import (
 
 class Step11Preflight(unittest.TestCase):
     def setUp(self):
+        allow_synthetic_nifty500(self)
         tmp = tempfile.TemporaryDirectory(prefix="step11-integrated-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
