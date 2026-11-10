@@ -218,9 +218,13 @@ class ComposeConfigurationTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         for filename in ("compose.upstox.yaml", "compose.fyers.yaml"):
             config = yaml.safe_load((root / filename).read_text(encoding="utf-8"))
-            self.assertEqual(set(config["services"]),
-                             {"scanner", "paper", "overnight", "universe",
-                              "swing_monitor", "positional_monitor", "backend"})
+            expected = {"scanner", "paper", "overnight", "universe",
+                        "swing_monitor", "positional_monitor", "backend"}
+            if filename == "compose.upstox.yaml":
+                expected.add("market_stream")
+                self.assertEqual(config["services"]["market_stream"]["secrets"],
+                                 config["services"]["scanner"]["secrets"])
+            self.assertEqual(set(config["services"]), expected)
             self.assertEqual(config["services"]["overnight"]["secrets"],
                              config["services"]["scanner"]["secrets"])
             self.assertEqual(config["services"]["universe"]["secrets"],
