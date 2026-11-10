@@ -381,7 +381,7 @@ def main(argv=None):
     p.add_argument("--portfolio", default="trader/portfolio.json")
     p.add_argument("--watchlist", default="trader/watchlist.json")
     p.add_argument("--plan", default="trader/plan.json")
-    p.add_argument("--universe", default="trader/universe.txt")
+    p.add_argument("--universe", default="trader/nifty500-universe.txt")
     p.add_argument("--state", default="trader/state/news.json")
     p.add_argument("--hours", type=float, default=48)
     p.add_argument("--all", action="store_true", help="include previously seen items")

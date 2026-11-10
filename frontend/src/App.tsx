@@ -169,7 +169,7 @@ function CandidateRow({ row, decision, data }: { row: Candidate; decision?: Deci
 function StreamLatencyPanel({ data }: { data: Snapshot }) {
   const info = data.providers.stream_latency;
   const rotation = data.providers.full_rotation;
-  const nseSource = data.providers.nse_universe_source;
+  const nseSource = data.providers.nifty500_source;
   // Official NSE verification is independent of whether streaming is live.
   // An idle worker is observable, while stale/missing heartbeat is not healthy.
   const verifiedUniverseCount = nseSource?.last_success_at ? nseSource.count : undefined;
@@ -196,10 +196,10 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
     <SectionTitle eyebrow="UPSTOX • NIFTY 500 • FULL MODE" title="Live feed and latency"
       right={`Last subscription: ${when(rotation?.last_switch_at)}`} />
     <div className="metric-grid compact">
-      <Metric label="NSE research universe" value={num(verifiedUniverseCount)}
-        note={nseSource?.status === 'CURRENT' ? 'Latest successfully verified official NSE EQ master'
-          : verifiedUniverseCount != null ? 'Last verified NSE EQ master; current refresh not confirmed'
-          : 'Awaiting successful official NSE EQ refresh'} />
+      <Metric label="Official NIFTY 500 members" value={num(verifiedUniverseCount)}
+        note={nseSource?.status === 'CURRENT' ? 'Verified official NIFTY 500 index constituents'
+          : verifiedUniverseCount != null ? 'Previously verified NIFTY 500; fresh membership not confirmed'
+          : 'Awaiting successful official NIFTY 500 refresh'} />
       <Metric label="NIFTY 500 Full subscription" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
         note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
       <Metric label="FIFO protected holdings" value={offSession ? '—' : num(rotation?.protected)}
@@ -237,7 +237,7 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       })}
     </div>
     <div className="health-grid">
-      <div><span>NSE universe source</span>
+      <div><span>NIFTY 500 source</span>
         <Pill value={nseSource?.status || 'NOT_VERIFIED'} /></div>
       <div><span>Latest official refresh</span>
         <strong>{when(nseSource?.last_success_at)}</strong></div>
@@ -261,8 +261,7 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       {num(rotation.protected_overflow)} open stocks cannot occupy the 1,000 FIFO protected slots.
       Protection coverage is degraded; do not open new positions without verified protection.</div> : null}
     <p className="hint">Only the verified official NIFTY 500 constituents are subscribed
-      over one Upstox Full-mode feed, without whole-NSE page rotation. The broader NSE EQ
-      research master remains separate and is not proof of live streaming coverage.
+      over one Upstox Full-mode feed, without whole-NSE page rotation. All Intraday, Swing and Positional selection uses the same official index membership.
       Index members can change after a verified daily refresh. Holdings outside the index
       are not subscribed by this feed; protective monitoring must independently verify data.
       No latency values are invented when markets are closed, timestamps are stale,
@@ -820,22 +819,21 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
           {credentialInfo?.fyers.ui_managed && <button className="button" disabled={credentialBusy} onClick={() => void clearCredential('fyers')}>Remove saved FYERS access</button>}</div></div></div>
       <p className="hint">Existing server secret files take priority over dashboard values. Removing dashboard values does not remove external credentials. Fresh candles, quotes, and market-status checks are still required before a paper entry.</p>
     </section>
-    {market && <section className="card panel settings-data"><SectionTitle eyebrow="UNIVERSE ENGINE" title="NIFTY 500 streaming, separate NSE research" />
+    {market && <section className="card panel settings-data"><SectionTitle eyebrow="UNIVERSE ENGINE" title="NIFTY 500 only · all three strategies" />
       <div className="engine-profile">
         <div className="engine-orbit" aria-hidden="true">⌁</div>
         <div><span className="eyebrow">UPSTOX V3 · FULL MODE</span>
           <h3>One NIFTY 500 Full-mode subscription</h3>
           <p>The Upstox data socket subscribes only to the verified NIFTY 500 members
-            on a single Full-mode page (no whole-NSE rotation). The full NSE equity
-            master remains available for separate historical-candle research.</p></div>
-        <div className="engine-stats"><span><strong>{num(data.providers.nse_universe_source?.last_success_at
-            ? data.providers.nse_universe_source.count : undefined)}</strong>NSE research equities</span>
+            on a single Full-mode page (no whole-NSE rotation). Overnight historical research and Intraday candidate screening use the same verified index members.</p></div>
+        <div className="engine-stats"><span><strong>{num(data.providers.nifty500_source?.last_success_at
+            ? data.providers.nifty500_source.count : undefined)}</strong>NIFTY 500 members</span>
           <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? 'Idle' :
             data.providers.full_rotation ? `${data.providers.full_rotation.page} / ${data.providers.full_rotation.pages}` : '—'}</strong>Full page</span>
           <span><strong>{data.providers.full_rotation?.status === 'MARKET_CLOSED' ? '—' :
             num(data.providers.full_rotation?.protected)}</strong>Protected</span></div>
       </div>
-      <p className="hint">The historical-candle scanner still uses internal API request budgets to verify Intraday ideas.
+      <p className="hint">Historical-candle verification retains its independent API request budgets.
         Those budgets do not expand the NIFTY 500 Upstox stream or authorize trades from incomplete data.
         No manual batch-size controls are needed here.</p>
       <div className="form-grid"><NumberField label="Candidate pool limit" value={market.max_candidates} min={1} max={50} onChange={(value) => setMarket({ ...market, max_candidates: value })} />

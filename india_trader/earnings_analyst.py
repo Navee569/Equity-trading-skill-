@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 from .budget_manager import ticker as canonical_ticker
 from .core import DataError, IST
-from .universe import load_nse_equities
+from .nifty500_universe import load_nifty500_master
 
 
 class EarningsError(Exception):
@@ -486,19 +486,13 @@ def _write(path, value):
 def _ticker_for_isin(isin, universe=None, offline=None):
     if not re.fullmatch(r"IN[A-Z0-9]{10}", isin):
         raise EarningsError("--isin needs a 12-character Indian ISIN")
-    path = Path(universe) if universe else Path(offline) / "EQUITY_L.csv" if offline else None
-    if path and path.suffix.lower() == ".txt":
-        rows = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            parts = line.split("|")
-            if len(parts) >= 3:
-                rows.append({"ticker": parts[0], "isin": parts[2]})
-    else:
-        try:
-            rows, _ = load_nse_equities(str(path) if path else None)
-        except (DataError, OSError, urllib.error.URLError) as exc:
-            raise EarningsError("NSE equity universe is unavailable for ISIN lookup") from exc
-    matches = [row["ticker"] for row in rows if row.get("isin") == isin]
+    # Existing legacy --universe/--offline options cannot widen current
+    # ISIN resolution beyond the official index.
+    try:
+        members = load_nifty500_master(".")
+    except (DataError, OSError, urllib.error.URLError) as exc:
+        raise EarningsError("NIFTY 500 membership unavailable for ISIN lookup") from exc
+    matches = [ticker for ticker, code in members.items() if code == isin]
     if len(matches) != 1:
         raise EarningsError("ISIN did not resolve to one NSE EQ ticker")
     return matches[0]

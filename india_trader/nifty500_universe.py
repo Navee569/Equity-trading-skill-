@@ -1,11 +1,12 @@
-"""Official NIFTY 500 constituents for the single Upstox Full-mode data feed.
+"""Single authoritative NIFTY 500 membership for every paper strategy.
 
-This is deliberately separate from the full NSE EQ master used by historical
-research. Never substitute the full master if the index source is unavailable.
-Only a complete, validated, same-IST-day official constituent list is usable.
+The same verified official list supplies Intraday, Swing, Positional, research,
+REST instrument mappings and the Full-mode stream. No broad NSE EQ fallback
+is permitted. Only same-IST-day validated membership authorizes new BUYs.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 from datetime import datetime
 import io
@@ -13,6 +14,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
+import time as clock_time
 import urllib.request
 from uuid import uuid4
 
@@ -152,3 +155,64 @@ def load_nifty500_master(root, *, now=None, fetcher=None):
         _atomic_write(path, data)
         return constituents
     raise DataError("fresh official NIFTY 500 constituents unavailable; no broad NSE fallback")
+
+def nifty500_status(root=".", *, now=None):
+    """Read-only health of the *current* verified list; never download on status."""
+    at = datetime.now(IST) if now is None else now
+    if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+        raise DataError("NIFTY 500 health clock must be aware")
+    at = at.astimezone(IST)
+    path = Path(root) / STATE_PATH
+    try:
+        members = _read_today(path, at)
+    except (OSError, DataError):
+        members = None
+    if members is None:
+        return {"status": "NO_CURRENT_INDEX", "count": 0, "last_success_at": None,
+                "source": None, "paper_only": True, "orders_possible": False}
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return {"status": "CURRENT", "count": len(members),
+            "last_success_at": record["fetched_at"],
+            "source": record["source"], "paper_only": True,
+            "orders_possible": False}
+
+
+def nifty500_symbols(root=".", *, now=None):
+    """Return only validated current constituents, not a file-based watchlist."""
+    return tuple(sorted(load_nifty500_master(root, now=now)))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Current official NIFTY 500 constituent refresh; no NSE EQ master")
+    parser.add_argument("command", choices=("once", "run", "status"))
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--interval", type=int, default=3600)
+    args = parser.parse_args(argv)
+    if args.interval < 60 or args.interval > 86400:
+        parser.error("interval must be 60..86400 seconds")
+    if args.command == "status":
+        result = nifty500_status(args.root)
+        print(json.dumps(result, sort_keys=True), flush=True)
+        return 0 if result["status"] == "CURRENT" else 2
+    try:
+        while True:
+            try:
+                members = load_nifty500_master(args.root)
+                report = nifty500_status(args.root)
+                report["count"] = len(members)
+                print(json.dumps(report, sort_keys=True), flush=True)
+            except (DataError, OSError, ValueError, TypeError):
+                print(json.dumps({"status": "NO_CURRENT_INDEX", "count": 0,
+                    "paper_only": True, "orders_possible": False}), flush=True)
+                if args.command == "once":
+                    return 2
+            if args.command == "once":
+                return 0
+            clock_time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

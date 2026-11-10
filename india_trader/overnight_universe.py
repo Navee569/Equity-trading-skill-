@@ -14,7 +14,8 @@ from pathlib import Path
 import time as clock_time
 
 from .core import IST
-from .market_scanner import symbols_from_file, trading_day
+from .market_scanner import trading_day
+from .nifty500_universe import load_nifty500_master
 from .market_data_manager import MarketDataManager
 from .overnight_settings import load as settings_load
 from .overnight_paper import _path, snapshot, stage
@@ -53,9 +54,10 @@ def _source_day(now):
     return day
 
 
-def _members(root):
-    names = symbols_from_file(Path(root) / 'trader/universe.txt')
-    return swing_scan._universe(names)
+def _members(root, now=None):
+    # Never build new Swing/Positional research or paper BUYs from broad NSE EQ.
+    # A missing current official NIFTY 500 source blocks staging, not widens it.
+    return swing_scan._universe(sorted(load_nifty500_master(root, now=now)))
 
 
 def _refresh_credentials(root, now):
@@ -97,7 +99,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
     day = date.fromisoformat(as_of) if isinstance(as_of, str) else as_of or _source_day(now)
     if not isinstance(day, date) or isinstance(day, datetime) or day > _source_day(now) or not trading_day(day)[0]:
         raise ValueError('INVALID_COMPLETED_SESSION')
-    members = _members(root)
+    members = _members(root, now)
     if max_symbols is not None and (type(max_symbols) is not int or max_symbols < 1):
         raise ValueError('INVALID_BATCH_LIMIT')
     fingerprint = hashlib.sha256('\n'.join(members).encode()).hexdigest()
@@ -340,7 +342,7 @@ def main(argv=None):
                    now - last_blocked_retry >= timedelta(minutes=15))
             if last_day != day and due:
                 # Unattended after-close research walks EVERY ticker in the
-                # current verified NSE master in one sequential, checkpointed
+                # current verified NIFTY 500 in one sequential, checkpointed
                 # pass. This is not a configurable ticker batch and does not
                 # limit the universe to 50 (or another fixed count). On a
                 # restart, one-by-one progress resumes from the manifest.

@@ -59,11 +59,11 @@ services:
       retries: 3
       start_period: 30s
 
-  universe_refresh:
+  nifty500_refresh:
     <<: *paper-service
-    # Fetch the complete NSE EQ master daily, never use a fixed ticker count.
-    # Existing universe stays intact on NSE timeout or suspicious data.
-    command: ["python", "-m", "india_trader.nse_universe_refresh", "run", "--interval", "3600"]
+    # Verify current official NIFTY 500 membership before any new paper BUY.
+    # Missing or invalid membership must not fall back to broad NSE EQ.
+    command: ["python", "-m", "india_trader.nifty500_universe", "run", "--interval", "3600"]
 
   market_stream:
     <<: *paper-service
@@ -73,7 +73,7 @@ services:
     depends_on:
       session_runtime:
         condition: service_healthy
-      universe_refresh:
+      nifty500_refresh:
         condition: service_started
     healthcheck:
       test: ["CMD", "python", "-m", "india_trader.full_rotation_bridge", "health"]

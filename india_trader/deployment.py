@@ -321,13 +321,8 @@ def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
                 print(json.dumps({key: value for key, value in recorded.items()
                                   if key != "state_sha256"}, separators=(",", ":")), flush=True)
                 return recorded
-        if role == "scanner" and not (root / "trader/universe.txt").is_file():
-            bootstrap = runner([sys.executable, "-m", "india_trader", "scanner", "universe"],
-                               cwd=root, env=environment, capture_output=True, text=True,
-                               timeout=180, check=False)
-            if bootstrap.returncode != 0:
-                status = "UNIVERSE_UNAVAILABLE"
-                raise DeploymentError(status)
+        # Market-engine loads and verifies today's NIFTY 500 directly.
+        # Never bootstrap the former broad NSE EQ master or use it as fallback.
         completed = runner([sys.executable, "-m", "india_trader", command_name, "once"],
                            cwd=root, env=environment, capture_output=True, text=True,
                            timeout=timeout, check=False)

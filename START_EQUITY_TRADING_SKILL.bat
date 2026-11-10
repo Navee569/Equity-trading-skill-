@@ -159,8 +159,8 @@ rem Independent session status is required before paper fills. All five
 rem missing services must start even while the NSE exchange is closed.
 echo  - NSE live-session watcher
 start "Equity - NSE Session" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader session-runtime run --interval 15"
-echo  - Verified official NSE EQ master refresh
-start "Equity - NSE Master" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.nse_universe_refresh run --interval 3600"
+echo  - Verified official NIFTY 500 constituent refresh
+start "Equity - NIFTY 500" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.nifty500_universe run --interval 3600"
 echo  - Upstox NIFTY 500 single-page Full-mode feed
 start "Equity - Full Rotation" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader.full_rotation_bridge run --dwell 30"
 echo  - Database heartbeat
@@ -179,7 +179,7 @@ echo  - Independent Positional market-hours paper protection
 start "Equity - Positional Protection" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader positional-protection run --interval 15"
 echo  - Swing and positional overnight paper trading
 start "Equity - Overnight" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy worker overnight --event-driven"
-echo  - Midnight full-universe overnight research
+echo  - Midnight NIFTY 500 overnight research
 start "Equity - Universe" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader overnight-universe run"
 echo  - Optional paper alerts
 start "Equity - Notifications" /MIN /D "%ROOT%" "%ComSpec%" /K ""%PY%" -m india_trader deploy notifications --event-driven"
@@ -197,8 +197,8 @@ start "" "http://127.0.0.1:8765"
 echo.
 echo SUCCESS: Dashboard opened at http://127.0.0.1:8765
 echo All paper services were launched; individual workers still need to be healthy.
-echo Official NSE EQ refresh is independent of cash market hours.
-echo Check minimized NSE Master, NSE Session, Full Rotation, Swing Protection,
+echo Official NIFTY 500 membership refresh is independent of cash market hours.
+echo Check minimized NIFTY 500, NSE Session, Full Rotation, Swing Protection,
 echo and Positional Protection windows if their health remains unavailable.
 echo Configure Swing / Positional accounts and EOD automation in Settings.
 echo Local access key location: trader\state\ui-access-token.txt

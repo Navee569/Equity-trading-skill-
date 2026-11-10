@@ -21,7 +21,7 @@ from .deployment import DeploymentError, _database_path, connect
 
 
 FILES = (
-    "trader/universe.txt",
+    "trader/state/nifty500-constituents.json",
     "trader/state/market-engine.json",
     "trader/state/ai-committee.json",
     "trader/state/paper-lifecycle.json",

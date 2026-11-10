@@ -532,7 +532,7 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--state", default=str(DEFAULT_STATE))
         if name != "status":
-            p.add_argument("--universe", default=scanner.DEFAULT_UNIVERSE)
+            p.add_argument("--universe", help="optional restricted NIFTY 500 watchlist; no broad NSE universe")
             p.add_argument("--symbols", help="comma-separated NSE EQ tickers, for bounded research")
             p.add_argument("--broad-batch-size", type=int)
             p.add_argument("--detailed-batch-size", type=int)
@@ -545,11 +545,19 @@ def main(argv=None):
             return 0
         if a.max_cycles is not None and a.max_cycles < 1:
             raise EngineError("--max-cycles must be positive")
+        from .nifty500_universe import load_nifty500_master
+        # Even an explicit --symbols / --universe research override cannot
+        # expand new paper signals beyond the current official index.
+        index = load_nifty500_master(Path(a.state).parent.parent.parent)
         if a.symbols:
             from .entry_timer import ticker as canonical
             symbols = [canonical(s.strip()) for s in a.symbols.split(",") if s.strip()]
-        else:
+        elif a.universe:
             symbols = scanner.symbols_from_file(a.universe)
+        else:
+            symbols = sorted(index)
+        if not symbols or any(ticker not in index for ticker in symbols):
+            raise EngineError("NIFTY500_MEMBERSHIP_REQUIRED")
         saved_settings = {}
         if USER_SETTINGS.is_file():
             if USER_SETTINGS.stat().st_size > 64_000:

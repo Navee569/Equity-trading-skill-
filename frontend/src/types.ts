@@ -517,8 +517,8 @@ export interface Snapshot {
         }>;
       paper_only: true; orders_possible: false;
     } | null;
-    nse_universe_source?: {
-      status: 'CURRENT' | 'STALE' | 'FETCH_FAILED' | 'SUSPICIOUS_SHRINK' | 'NO_UNIVERSE';
+    nifty500_source?: {
+      status: 'CURRENT' | 'NO_CURRENT_INDEX';
       count: number; updated_at: string; last_success_at: string | null;
       source: string | null; paper_only: true; orders_possible: false;
     } | null;

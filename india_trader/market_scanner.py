@@ -20,7 +20,8 @@ import urllib.request
 import urllib.parse
 
 from .core import IST, symbol as normalize_symbol
-from .universe import load_bse_equities, load_nse_equities
+from .universe import load_bse_equities
+from .nifty500_universe import load_nifty500_master, parse_constituents
 from . import calendar_source
 
 UA = "Mozilla/5.0 (compatible; IndiaDayTraderPaper/0.2)"
@@ -31,7 +32,7 @@ SLEEP = time.sleep
 BAR_MIN = 5
 MAX_CONFIRM = 200
 MIN_DAILY_BARS = 30
-DEFAULT_UNIVERSE = "trader/universe.txt"
+DEFAULT_UNIVERSE = "trader/nifty500-universe.txt"
 NOTE = "A scan lists charts matching a rule; it is not a recommendation or a verified trade signal."
 
 # NSE equities holiday list published at nseindia.com/resources/exchange-communication-holidays.
@@ -831,7 +832,7 @@ def read_symbols(a, offline_syms=None):
     else:
         path = a.universe or DEFAULT_UNIVERSE
         if not os.path.exists(path):
-            raise ScanError("no %s yet: run `python -m india_trader scanner universe` first, or pass --symbols" % path)
+            raise ScanError("no NIFTY 500 export at %s: run `python -m india_trader scanner universe` first" % path)
         syms = symbols_from_file(path)
     if a.limit is not None and a.limit < 1:
         raise ScanError("--limit must be positive")
@@ -910,9 +911,15 @@ def cmd_universe(a):
         raise ScanError("Use --bse-zip for a saved BSE archive")
     rows, origins, dates, counts = [], {}, {}, {}
     if a.exchange in ("NSE", "BOTH"):
-        nse, origins["NSE"] = load_nse_equities(a.offline)
+        # The export is *only* the verified NIFTY 500, never EQUITY_L.csv.
+        fetch = ((lambda _url: Path(a.offline).read_bytes())
+                 if a.offline else None)
+        names = load_nifty500_master(".", fetcher=fetch)
+        nse = [{"ticker": ticker, "name": ticker[:-3], "isin": isin}
+               for ticker, isin in sorted(names.items())]
+        origins["NSE"] = "Official NIFTY 500 constituents"
         rows.extend(nse)
-        counts["NSE_EQ"] = len(nse)
+        counts["NIFTY500"] = len(nse)
     if a.exchange in ("BSE", "BOTH"):
         bse, origins["BSE"], dates["BSE"] = load_bse_equities(a.bse_zip)
         rows.extend(bse)
@@ -926,7 +933,7 @@ def cmd_universe(a):
                 fh.write("%s|%s|%s\n" % (row["ticker"], row["name"], row["isin"]))
     doc = {"mode": "universe", "exchange": a.exchange, "count": len(rows),
            "counts": counts, "source": origins, "source_dates": dates,
-           "coverage": "NSE EQ; BSE active one-share-lot EQ groups A/B/X/T/XT when selected",
+           "coverage": "Verified NIFTY 500; BSE research exports only when selected",
            "retrieved_at": datetime.datetime.now(IST).isoformat(),
            "out": None if a.no_write else a.out,
            "seconds": round(time.time() - t0, 1)}
@@ -1132,10 +1139,10 @@ def main(argv=None):
                                  description="Indian cash-equity scanner: universe, daily setups, and opening-range breakouts.")
     sub = ap.add_subparsers(dest="cmd")
 
-    p = sub.add_parser("universe", help="download official NSE EQ and optional BSE cash-equity lists")
+    p = sub.add_parser("universe", help="export official NIFTY 500 and optional independent BSE research list")
     p.add_argument("--exchange", choices=("NSE", "BSE", "BOTH"), default="NSE")
     p.add_argument("--out", default=DEFAULT_UNIVERSE)
-    p.add_argument("--offline", metavar="CSV", help="saved NSE EQUITY_L.csv")
+    p.add_argument("--offline", metavar="CSV", help="saved official NIFTY 500 constituent CSV")
     p.add_argument("--bse-zip", metavar="ZIP", help="saved official BSE SCRIP.ZIP")
     p.add_argument("--no-write", action="store_true")
     p.add_argument("--pause", type=float, default=PAUSE)

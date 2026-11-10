@@ -27,7 +27,7 @@ from .stream_cache import (
     StreamQuoteCache, read_snapshot as read_depth_snapshot,
     fresh_quote as fresh_depth_quote)
 from .stream_latency import StreamLatencyTelemetry, read_latency
-from .nse_universe_refresh import read_refresh_status
+from .nifty500_universe import nifty500_status
 from .nifty500_universe import load_nifty500_master
 
 PROTECTED_CAPACITY = 1000
@@ -211,8 +211,8 @@ class FullRotationBridge:
         self._last_idle_heartbeat = None
 
     def _master_map(self):
-        # The broad NSE master belongs to research; it must not enter this
-        # Upstox socket. Fetch and validate today's official NIFTY 500 list.
+        # All strategies share only the same current official NIFTY 500 list.
+        # Never load or widen to the old NSE EQ universe.
         today = self.now().astimezone(IST)
         if self._master_day == today.date() and self._master:
             return self._master
@@ -388,8 +388,7 @@ def main(argv=None):
                   "page": snap.get("page") if snap else None,
                   "page_count": snap.get("pages") if snap else None,
                   "universe": snap.get("universe", 0) if snap else 0,
-                  "universe_refresh": (read_refresh_status(root, now=now)
-                                       or {"status": "NO_UNIVERSE"})["status"],
+                  "universe_refresh": nifty500_status(root, now=now)["status"],
                   "current_page_requested": len(snap["active"]) if snap else 0,
                   "observed_current_page": snap.get("received_this_page", 0) if snap else 0,
                   "protected": snap.get("protected", 0) if snap else 0,

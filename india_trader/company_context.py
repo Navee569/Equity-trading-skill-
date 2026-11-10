@@ -541,7 +541,11 @@ class ContextCollector:
         if cached:
             return cached
         nse_tickers = [ticker for ticker in tickers if ticker.endswith(".NS")]
-        names = news.names_from_universe(self.root / "trader/universe.txt", nse_tickers)
+        # Corporate-news context must not consult the retired broad NSE EQ file.
+        from .nifty500_universe import load_nifty500_master
+        approved = load_nifty500_master(self.root, now=now)
+        names = {ticker: ticker.removesuffix(".NS") for ticker in nse_tickers
+                 if ticker in approved}
         watch = {ticker: names.get(ticker) for ticker in nse_tickers}
         items, sources = [], {f"earnings:{ticker}": "UNAVAILABLE_BSE_ONLY"
                               for ticker in tickers if ticker.endswith(".BO")}

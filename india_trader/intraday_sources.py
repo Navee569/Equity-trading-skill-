@@ -13,7 +13,8 @@ from pathlib import Path
 
 from .core import IST, DataError, parse_bars, symbol
 from .data import fetch_bars as yahoo_bars
-from .universe import load_nse_equities, load_bse_equities
+from .universe import load_bse_equities
+from .nifty500_universe import load_nifty500_master
 from .provider_credentials import get_credential
 
 UPSTOX = "https://api.upstox.com/v3/historical-candle"
@@ -129,22 +130,12 @@ def upstox_bars(ticker: str, isin: str, token: str, range_: str = "5d",
     return [by_time[k] for k in sorted(by_time)]
 
 
-# The full-universe socket and daily NSE refresh own this same master. Avoid
-# repeatedly reaching the official NSE CSV endpoint during every Upstox REST
-# candle lookup: a transient NSE DNS outage must not invalidate a verified
-# instrument key already available locally.
-LOCAL_NSE_MASTER = Path("trader/universe.txt")
-
-
-@lru_cache(maxsize=6)
-def _validated_local_master(path, inode, size, mtime_ns):
-    from .nse_universe_refresh import read_master
-    return read_master(Path(path))
-
-
-@lru_cache(maxsize=2)
-def _instruments(exchange):
-    rows = load_nse_equities()[0] if exchange == "NSE" else load_bse_equities()[0]
+# Every NSE REST instrument identity comes from the same verified NIFTY 500
+# source as the WebSocket, Intraday scanner and overnight history workers.
+# No old trader/universe.txt or NSE EQ master fallback is allowed.
+@lru_cache(maxsize=1)
+def _bse_instruments():
+    rows = load_bse_equities()[0]
     return {r["ticker"]: r["isin"] for r in rows}
 
 
@@ -153,26 +144,15 @@ def upstox_instrument(ticker, root=None):
     if not exchange:
         raise DataError("Upstox instrument needs NSE/BSE equity ticker")
     if exchange == "NSE":
-        local = (Path(root) / LOCAL_NSE_MASTER if root is not None
-                 else LOCAL_NSE_MASTER)
-        # If the trusted file is present but corrupt, fail closed rather than
-        # silently accepting an unrelated or superseded exchange mapping.
-        if local.exists() or local.is_symlink():
-            if local.is_symlink() or not local.is_file():
-                raise DataError("NSE master is not a trusted regular file")
-            stat = local.stat()
-            mapping = _validated_local_master(str(local.resolve()),
-                                              stat.st_ino, stat.st_size,
-                                              stat.st_mtime_ns)
-            isin = mapping.get(ticker)
-            if not isin:
-                raise DataError("Ticker absent from current verified NSE equity master")
-            return isin
-    # Backward-compatible first run before the initial verified master refresh
-    # and BSE research. No fabricated instrument/ISIN mapping is allowed.
-    isin = _instruments(exchange).get(ticker)
+        mapping = load_nifty500_master(root if root is not None else ".")
+        isin = mapping.get(ticker)
+        if not isin:
+            raise DataError("NIFTY500_MEMBERSHIP_REQUIRED")
+        return isin
+    # Retain the existing independent BSE research connector unchanged.
+    isin = _bse_instruments().get(ticker)
     if not isin:
-        raise DataError("Ticker absent from current exchange equity master")
+        raise DataError("Ticker absent from current BSE equity master")
     return isin
 
 
