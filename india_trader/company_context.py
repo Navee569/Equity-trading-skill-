@@ -14,8 +14,10 @@ import io
 import ipaddress
 import json
 import math
+import os
 from pathlib import Path
 import re
+from uuid import uuid4
 import urllib.parse
 import urllib.request
 import http.cookiejar
@@ -33,6 +35,25 @@ QUOTE_API = "https://www.nseindia.com/api/quote-equity?symbol={}"
 CACHE = Path("trader/state/ai-context-cache.json")
 MEMBERSHIP_CACHE = Path("trader/state/sector-membership-cache.json")
 MAX_ITEMS = 20
+
+
+def _atomic_context_cache(path, document):
+    path = Path(path)
+    if path.is_symlink():
+        raise ContextError("context cache path is redirected")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(document, sort_keys=True,
+                                    allow_nan=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise ContextError("context cache path is redirected")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 SECTOR_INDICES = frozenset({
     "NIFTY AUTO", "NIFTY BANK", "NIFTY FINANCIAL SERVICES", "NIFTY FMCG",
     "NIFTY IT", "NIFTY MEDIA", "NIFTY METAL", "NIFTY PHARMA",
@@ -221,7 +242,7 @@ class NseIndexReader:
 
     def _constituent_memberships(self):
         path = self.root / MEMBERSHIP_CACHE
-        if path.is_file() and path.stat().st_size <= 250_000:
+        if not path.is_symlink() and path.is_file() and path.stat().st_size <= 250_000:
             try:
                 doc = json.loads(path.read_text(encoding="utf-8"))
                 now = datetime.now(IST)
@@ -250,12 +271,9 @@ class NseIndexReader:
             raise ContextError("no NSE sector constituent lists available")
         mapping = {symbol: sorted(set(indices)) for symbol, indices in mapping.items()}
         status = "PARTIAL" if failures else "OK"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps({"version": 1, "checked_at": datetime.now(IST).isoformat(),
-                                    "memberships": mapping, "status": status},
-                                   sort_keys=True) + "\n", encoding="utf-8")
-        temp.replace(path)
+        _atomic_context_cache(path, {
+            "version": 1, "checked_at": datetime.now(IST).isoformat(),
+            "memberships": mapping, "status": status})
         return mapping, status
 
 
@@ -270,7 +288,7 @@ class ContextCollector:
 
     def _cache(self, tickers, now):
         path = self.root / CACHE
-        if not path.is_file() or path.stat().st_size > 100_000:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 100_000:
             return None
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
@@ -301,12 +319,9 @@ class ContextCollector:
 
     def _save(self, tickers, now, items, sources):
         path = self.root / CACHE
-        path.parent.mkdir(parents=True, exist_ok=True)
         doc = {"version": 1, "checked_at": now.isoformat(), "tickers": tickers,
                "items": items, "sources": sources, "orders_possible": False}
-        temp = path.with_name(path.name + ".tmp")
-        temp.write_text(json.dumps(doc, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
-        temp.replace(path)
+        _atomic_context_cache(path, doc)
 
     def _news(self, watch, now):
         try:
