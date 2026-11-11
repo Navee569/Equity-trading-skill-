@@ -98,6 +98,7 @@ class AllStrategyLivePnLTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_OPEN_POSITIONS")
         self.assertEqual(result["marked_equity_inr"], 1092.45)
         self.assertEqual(result["unrealized_inr"], 0.0)
+        self.assertEqual(result["realized_inr"], 92.45)
 
     def test_dashboard_exposes_three_paper_only_live_mark_states(self):
         # Empty root has no fabricated positions or capital.

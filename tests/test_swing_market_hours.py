@@ -1,5 +1,7 @@
 """Deterministic Swing market-hours protection checks; paper-only fixtures."""
 from datetime import datetime, timedelta
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
@@ -16,6 +18,26 @@ from tests.test_step8_overnight import (
 
 
 NOW = datetime(2026, 11, 5, 11, 0, 20, tzinfo=IST)
+
+
+class ProtectionWorkerRecoveryTests(TestCase):
+    def test_transient_failure_does_not_stop_swing_or_positional_monitor(self):
+        for strategy in ("swing", "positional"):
+            with self.subTest(strategy=strategy):
+                output, errors = StringIO(), StringIO()
+                with patch.object(swing_protection, "once", side_effect=[
+                        PermissionError("temporary file lock"),
+                        {"status": "MONITOR_OK", "strategy": strategy,
+                         "orders_possible": False}]) as run_cycle, \
+                     patch.object(swing_protection.clock_time, "sleep",
+                                  side_effect=[None, KeyboardInterrupt]), \
+                     redirect_stdout(output), redirect_stderr(errors):
+                    result = swing_protection.main([
+                        "run", "--strategy", strategy, "--interval", "15"])
+                self.assertEqual(result, 0)
+                self.assertEqual(run_cycle.call_count, 2)
+                self.assertIn("MONITOR_FAILED", errors.getvalue())
+                self.assertIn("MONITOR_OK", output.getvalue())
 
 
 class TapeFeed:

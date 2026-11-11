@@ -31,6 +31,14 @@ class DashboardFixture(unittest.TestCase):
 
 
 class DashboardTests(DashboardFixture):
+    def test_missing_live_session_proof_is_not_labeled_market_closed(self):
+        now = datetime(2026, 11, 11, 12, 25, tzinfo=IST)
+        with patch("india_trader.web_dashboard.trading_day", return_value=(
+                False, "live NSE cash-session status not verified")), \
+             patch("india_trader.web_dashboard.verified_nse_session", return_value=None):
+            market = snapshot(self.root, now)["market"]
+        self.assertEqual(market["status"], "UNVERIFIED")
+
     def test_saved_paper_rejection_remains_visible_after_signal_expiry(self):
         day = "2026-11-04"
         state = _empty(day)
@@ -173,6 +181,23 @@ class DashboardTests(DashboardFixture):
         paper = load_settings(self.root, "paper")
         paper["initial_capital_inr"] = 200000
         with self.assertRaisesRegex(SettingsError, "locked"):
+            save_settings(self.root, "paper", paper)
+
+    def test_reward_risk_settings_save_and_reach_paper_entry_gate(self):
+        from india_trader.paper_lifecycle import load_config
+        paper = load_settings(self.root, "paper")
+        paper["reward_risk"] = 2.5
+        paper["risk_limits"]["min_reward_risk"] = 1.2
+        saved = save_settings(self.root, "paper", paper)
+        self.assertTrue(saved["restart_workers"])
+        effective = load_config(self.root / "trader/settings/paper_lifecycle.json")
+        self.assertEqual(effective["reward_risk"], 2.5)
+        self.assertEqual(float(effective["_risk"]["min_reward_risk"]), 1.2)
+        paper["risk_limits"]["min_reward_risk"] = 0.5
+        with self.assertRaisesRegex(ValueError, "min_reward_risk"):
+            save_settings(self.root, "paper", paper)
+        paper["risk_limits"]["min_reward_risk"] = 3
+        with self.assertRaisesRegex(ValueError, "cannot exceed target"):
             save_settings(self.root, "paper", paper)
 
     def test_older_paper_settings_receive_a_sector_limit_without_resetting_capital(self):

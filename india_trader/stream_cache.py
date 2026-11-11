@@ -113,7 +113,17 @@ class StreamQuoteCache:
                 handle.write(json.dumps(self.doc, sort_keys=True, allow_nan=False) + "\n")
             if self.path.is_symlink():
                 raise OSError("depth snapshot path changed to a symlink")
-            os.replace(temporary, self.path)
+            # Windows readers and OneDrive can briefly hold the destination
+            # open without delete sharing. Retry only the atomic replacement;
+            # a persistent failure still propagates and disconnects the feed.
+            for attempt in range(4):
+                try:
+                    os.replace(temporary, self.path)
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt == 3:
+                        raise
+                    time.sleep((0.01, 0.03, 0.06)[attempt])
         finally:
             temporary.unlink(missing_ok=True)
 

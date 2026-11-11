@@ -258,7 +258,9 @@ class MarketScannerTests(unittest.TestCase):
             csv_path = Path(tmp) / "ind_nifty500list.csv"
             out = Path(tmp) / "nifty500-universe.txt"
             csv_path.write_bytes(csv_rows())
-            with contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(m, "load_nifty500_master",
+                              side_effect=AssertionError("offline export must not touch live cache")), \
+                 contextlib.redirect_stdout(io.StringIO()):
                 code = m.main(["universe", "--offline", str(csv_path),
                                "--out", str(out), "--json"])
             self.assertEqual(code, 0)

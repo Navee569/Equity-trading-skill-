@@ -135,6 +135,10 @@ def load_config(path=None):
                    "budget_inr": cfg["initial_capital_inr"],
                    "slippage_bps_per_side": cfg["slippage_bps_per_side"],
                    "fee_buffer_inr": cfg["risk_fee_buffer_inr"]})
+    if not Decimal("1") <= dec(risk["min_reward_risk"]) <= Decimal("5"):
+        raise LifecycleError("min_reward_risk must be between 1 and 5")
+    if dec(risk["min_reward_risk"]) > dec(cfg["reward_risk"]):
+        raise LifecycleError("minimum reward:risk cannot exceed target reward:risk")
     validate_schedule(cfg["cost_schedule"])
     if dec(cfg["risk_fee_buffer_inr"]) < estimated_roundtrip(
             cfg["cost_schedule"], risk["max_order_inr"]):
@@ -676,7 +680,7 @@ class PaperLifecycle:
                                   replay_stop_share=summary.get("stop_first_share"))
             stage = "FRESH_DATA"
             snap = _verified_snapshot(self.manager, ticker, now,
-                                      self.cfg["max_quote_age_seconds"], need_five=True,
+                                      min(self.cfg["max_quote_age_seconds"], 10), need_five=True,
                                       clock_fn=clock_fn)
             if snap["verified_at"] >= _stamp(decision["valid_until"]) or \
                     snap["verified_at"].time() >= self._flat_by(now):

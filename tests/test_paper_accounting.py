@@ -55,6 +55,53 @@ class PaperAccountingTests(unittest.TestCase):
         self.assertEqual(sell["stamp_inr"], 0)
         self.assertEqual(sell["total_inr"], 14.68)
 
+    def test_groww_intraday_minimum_ipft_and_partial_order_brokerage(self):
+        schedule = {**self.cfg["cost_schedule"],
+                    "market": "GROWW_NSE_CASH_INTRADAY_ILLUSTRATIVE",
+                    "brokerage_bps": 10, "brokerage_cap_inr": 20,
+                    "brokerage_min_inr": 5, "exchange_txn_bps": 0.297,
+                    "ipft_bps": 0.01, "dp_sell_inr": 0}
+        from india_trader.paper_costs import validate_schedule
+        validate_schedule(schedule)
+        buy = fill_charges(schedule, "BUY", 10000)
+        self.assertEqual(buy["brokerage_inr"], 10)
+        self.assertEqual(buy["exchange_inr"], .30)
+        self.assertEqual(buy["ipft_inr"], .01)
+        self.assertEqual(buy["gst_inr"], 1.86)
+        self.assertEqual(fill_charges(schedule, "BUY", 1000)["brokerage_inr"], 5)
+        self.assertEqual(fill_charges(schedule, "BUY", 100)["brokerage_inr"], 2.5)
+        later = fill_charges(schedule, "BUY", 100, prior_brokerage=2.5,
+                             first_fill=False, prior_notional=100)
+        self.assertEqual(later["brokerage_inr"], 2.5)
+        self.assertEqual(fill_charges(schedule, "SELL", 10000)["dp_inr"], 0)
+
+    def test_groww_minimum_is_shared_across_paper_partial_fills(self):
+        cfg = load_config(Path("examples/paper_lifecycle_config.json"))
+        cfg["cost_schedule"] = {**cfg["cost_schedule"],
+            "market": "GROWW_NSE_CASH_INTRADAY_ILLUSTRATIVE",
+            "brokerage_min_inr": 5, "ipft_bps": .01,
+            "exchange_txn_bps": .297}
+        state = _blank(cfg)
+        broker = LocalPaperBroker(state, cfg)
+        order = broker.submit({"id": "BUY|groww-min", "ticker": "RELIANCE.NS",
+            "instrument_id": "NSE:RELIANCE-EQ", "signal_id": "groww-min",
+            "side": "BUY", "quantity": 2, "reserved_inr": 210.0,
+            "reserve_per_share_inr": 105.0, "max_fill_price_inr": 105.0,
+            "stop_inr": 90.0, "target_inr": 120.0, "risk_cap_inr": 500.0,
+            "risk_fingerprint": "groww-min", "expires_at":
+            (DAY + timedelta(minutes=3)).isoformat()}, DAY)
+        quote = {"ticker": "RELIANCE.NS", "price": 100.0,
+                 "bid": 99.95, "ask": 100.05, "bid_quantity": 1,
+                 "ask_quantity": 1, "provider": "UPSTOX", "time": DAY.isoformat()}
+        first = broker.fill(order, DAY, quote, 10, "2026-10-28T09:40:00+05:30")
+        second = broker.fill(order, DAY + timedelta(minutes=1),
+            {**quote, "time": (DAY + timedelta(minutes=1)).isoformat()},
+            10, "2026-10-28T09:41:00+05:30")
+        self.assertEqual((first["quantity"], second["quantity"]), (1, 1))
+        self.assertEqual((first["charges"]["brokerage_inr"],
+                          second["charges"]["brokerage_inr"]), (2.5, 2.5))
+        self.assertEqual(reconcile(state)["status"], "BALANCED")
+
     def test_brokerage_cap_is_shared_by_partial_fills_of_same_order(self):
         cfg = load_config(Path("examples/paper_lifecycle_config.json"))
         cfg["cost_schedule"] = {**cfg["cost_schedule"],

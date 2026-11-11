@@ -913,9 +913,11 @@ def cmd_universe(a):
     rows, origins, dates, counts = [], {}, {}, {}
     if a.exchange in ("NSE", "BOTH"):
         # The export is *only* the verified NIFTY 500, never EQUITY_L.csv.
-        fetch = ((lambda _url: Path(a.offline).read_bytes())
-                 if a.offline else None)
-        names = load_nifty500_master(".", fetcher=fetch)
+        # An offline file is caller-supplied research input. Parse it for
+        # this export only; never let it replace the authoritative daily
+        # cache used for live membership and paper entry checks.
+        names = (parse_constituents(Path(a.offline).read_bytes())
+                 if a.offline else load_nifty500_master("."))
         nse = [{"ticker": ticker, "name": ticker[:-3], "isin": isin}
                for ticker, isin in sorted(names.items())]
         origins["NSE"] = "Official NIFTY 500 constituents"

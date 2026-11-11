@@ -285,8 +285,13 @@ class LocalPaperBroker:
                                   for row in self.state["events"]
                                   if row["kind"] == "SIMULATED_FILL" and
                                   row["order_id"] == order["id"])
+            prior_notional = sum(dec(row["notional_inr"])
+                                 for row in self.state["events"]
+                                 if row["kind"] == "SIMULATED_FILL" and
+                                 row["order_id"] == order["id"])
             charges = fill_charges(self.settings["cost_schedule"], order["side"], gross,
-                                   prior_brokerage, order["filled_quantity"] == 0)
+                                   prior_brokerage, order["filled_quantity"] == 0,
+                                   prior_notional)
             fee = dec(charges["total_inr"])
         else:
             fee = money(gross * dec(self.settings["modeled_cost_bps_per_side"]) / 10000 +

@@ -275,7 +275,7 @@ class ContinuousMarketEngine:
             raise EngineError("broad scanner returned an invalid result")
         cutoff = now.replace(tzinfo=None, second=0, microsecond=0)
         counts = {"attempted": len(batch), "fetched": 0, "usable": 0,
-                  "shortlisted": 0, "failed": 0,
+                  "shortlisted": 0, "expired_before_detail": 0, "failed": 0,
                   "not_attempted_this_cycle": len(self.symbols) - len(batch)}
         for ticker in batch:
             series = data.get(ticker)
@@ -295,6 +295,22 @@ class ContinuousMarketEngine:
                 counts["usable"] += 1
                 if bars[-1]["c"] < self.settings["min_price"] or \
                         volume < self.settings["min_broad_volume"] or not scanner.orb_candidate(bars, 3):
+                    continue
+                # Full OHLCV broad charts can establish that the *first*
+                # opening-range breakout has already aged out. Such a stock
+                # cannot produce a new first-break signal later today, so do
+                # not spend scarce detailed requests on it.
+                first_break = scanner.orb_hit(bars, 3)
+                if first_break is not None and (
+                        now.replace(tzinfo=None) - first_break["_t"]
+                        ).total_seconds() / 60 > self.settings["max_signal_age_minutes"]:
+                    counts["expired_before_detail"] += 1
+                    existing = self.state["candidates"].get(ticker)
+                    if existing is not None:
+                        existing["status"] = "EXPIRED_TRIGGER"
+                        existing["checks"] = ["TRIGGER_OLDER_THAN_MAX_AGE"]
+                        existing["trigger_at"] = first_break["_t"].replace(
+                            tzinfo=IST).isoformat()
                     continue
                 counts["shortlisted"] += 1
                 existing = self.state["candidates"].get(ticker)
@@ -341,7 +357,8 @@ class ContinuousMarketEngine:
             one = self.manager.fetch_candles(ticker, "1d", interval=1,
                                              require_entry_ready=True, allow_yahoo=False)
             self._pace()
-            quote = self.manager.fetch_quote(ticker, require_fresh=True)
+            quote = self.manager.fetch_quote(ticker, require_fresh=True,
+                                             max_age_seconds=10)
             if not (five.get("entry_ready") and one.get("entry_ready") and
                     quote.get("entry_ready")):
                 raise EngineError("broker data did not pass all entry-readiness gates")
@@ -445,7 +462,9 @@ class ContinuousMarketEngine:
             return None
 
     def _detail(self, now):
-        tickers = sorted(self.state["candidates"])
+        tickers = sorted(ticker for ticker, candidate in self.state["candidates"].items()
+                         if candidate.get("status") not in (
+                             "EXPIRED_TRIGGER", "SIGNAL_ALREADY_RECORDED"))
         if not tickers:
             return {"attempted": 0, "verified_live": 0, "new_signals": []}
         size = min(self.settings["detailed_batch_size"], len(tickers))

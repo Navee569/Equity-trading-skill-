@@ -525,6 +525,7 @@ export interface Snapshot {
     full_rotation?: {
       status: string; provider: string | null; universe: number;
       page: number; pages: number; requested: number; observed: number;
+      fresh_within_10s: number; quote_freshness_seconds: number;
       protected: number; protected_live_depth: number;
       protected_overflow: number; unprotected_outside_index: number;
       entry_watches: number;

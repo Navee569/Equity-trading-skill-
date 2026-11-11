@@ -62,12 +62,18 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
         for row in rows:
             try:
                 self.on_quote(row)
-            except (OSError, ValueError, TypeError, OverflowError, RuntimeError):
+            except (OSError, ValueError, TypeError, OverflowError, RuntimeError) as exc:
                 # A protective quote persistence/crossing failure must never
                 # leave a stale CONNECTED socket feeding old executable data.
                 # Disconnect first even if the status/audit disk is also bad.
                 self._disconnected.set()
                 self.manager.health.record("UPSTOX", "FAILED", now, "INVALID_DATA")
+                try:
+                    self.manager._audit({"at": now.isoformat(),
+                        "kind": "stream_pipeline_error", "provider": "UPSTOX",
+                        "error_type": type(exc).__name__})
+                except (OSError, ValueError):
+                    pass
                 try:
                     self._status("UPSTOX", "DISCONNECTED", "PROTECTIVE_PIPELINE_FAILED")
                 except (OSError, ValueError):
@@ -76,6 +82,10 @@ class FullRotationSupervisor(ReadOnlyStreamSupervisor):
                 return
 
     def _identity_snapshot(self):
+        # The current NIFTY 500 plan has one immutable subscription page.
+        # Avoid copying roughly 500 instrument mappings for every packet.
+        if len(self.plan.pages) == 1:
+            return self._active_identities
         with self._rotation_lock:
             return dict(self._active_identities)
 

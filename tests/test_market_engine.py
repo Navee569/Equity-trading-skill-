@@ -47,7 +47,9 @@ class FakeManager:
         return {"source": "Upstox read-only", "provider": "UPSTOX", "entry_ready": True,
                 "bars": _bars(interval) if interval == 5 else self.one or _bars(1)}
 
-    def fetch_quote(self, ticker, require_fresh):
+    def fetch_quote(self, ticker, require_fresh, max_age_seconds=30):
+        if max_age_seconds != 10:
+            raise AssertionError("new paper signals require a 10-second quote")
         self.calls.append((ticker, "quote", require_fresh))
         return {"ticker": ticker, "provider": "UPSTOX", "entry_ready": True,
                 "price": 103.0, "bid": 102.9, "ask": self.ask,
@@ -55,6 +57,20 @@ class FakeManager:
 
 
 class MarketEngineTests(unittest.TestCase):
+    def test_old_first_break_is_skipped_before_detail_requests(self):
+        def broad(batch, now):
+            series = _series()
+            series["t"].append(series["t"][-1] + 300)
+            for key, value in (("o", 103.0), ("h", 103.2), ("l", 102.8),
+                               ("c", 103.0), ("v", 3000.0)):
+                series[key].append(value)
+            return {ticker: series for ticker in batch}, {}
+        engine = self._engine(fetch=broad)
+        result = engine.cycle(NOW + timedelta(minutes=5))
+        self.assertEqual(result["broad"]["expired_before_detail"], 1)
+        self.assertEqual(engine.state["candidates"], {})
+        self.assertFalse(any(call[1] == "quote" for call in engine.manager.calls))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -103,7 +119,8 @@ class MarketEngineTests(unittest.TestCase):
                               broad_batch_size=2, detailed_batch_size=2,
                               max_candidates=2)
         with patch("india_trader.market_engine.scanner.usable", return_value=True), \
-                patch("india_trader.market_engine.scanner.orb_candidate", return_value=True):
+                patch("india_trader.market_engine.scanner.orb_candidate", return_value=True), \
+                patch("india_trader.market_engine.scanner.orb_hit", return_value=None):
             engine.cycle(NOW)
             self.assertEqual(set(engine.state["candidates"]), set(symbols[:2]))
             self.assertTrue(all(row["status"] == "DATA_UNAVAILABLE"
@@ -120,8 +137,8 @@ class MarketEngineTests(unittest.TestCase):
                     bar.update(open=100, high=101, low=99, close=100)
                 return result
 
-            def fetch_quote(self, ticker, require_fresh):
-                return {**super().fetch_quote(ticker, require_fresh),
+            def fetch_quote(self, ticker, require_fresh, max_age_seconds=30):
+                return {**super().fetch_quote(ticker, require_fresh, max_age_seconds),
                         "price": 100, "bid": 99.95, "ask": 100.05}
 
         result = self._engine(WaitingManager()).cycle(NOW)
@@ -242,8 +259,8 @@ class MarketEngineTests(unittest.TestCase):
     def test_stream_quote_transport_is_preserved_in_signal_evidence(self):
         manager = FakeManager()
         original = manager.fetch_quote
-        manager.fetch_quote = lambda ticker, require_fresh: {
-            **original(ticker, require_fresh), "quote_transport": "WEBSOCKET"}
+        manager.fetch_quote = lambda ticker, require_fresh, max_age_seconds=30: {
+            **original(ticker, require_fresh, max_age_seconds), "quote_transport": "WEBSOCKET"}
         result = self._engine(manager).cycle(NOW)
         self.assertEqual(result["detailed"]["new_signals"][0]["quote_transport"],
                          "WEBSOCKET")

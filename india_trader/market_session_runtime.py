@@ -70,7 +70,14 @@ def _write(path, record):
     try:
         tmp.write_text(json.dumps(record, allow_nan=False, sort_keys=True) + "\n",
                        encoding="utf-8")
-        os.replace(tmp, path)
+        for attempt in range(4):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 3:
+                    raise
+                time_module.sleep((0.01, 0.03, 0.06)[attempt])
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -324,7 +331,14 @@ def main(argv=None):
                                                root=args.root) else 2
     try:
         while True:
-            result = once(args.root)
+            try:
+                result = once(args.root)
+            except (OSError, ValueError, TypeError) as exc:
+                # A failed status write never authorizes a session. Keep the
+                # watcher alive so a transient Windows lock can recover on
+                # the next poll; the saved proof expires independently.
+                result = {"status": "UNAVAILABLE", "reason": type(exc).__name__,
+                          "paper_only": True, "orders_possible": False}
             print(json.dumps(result, allow_nan=False), flush=True)
             if args.command == "once":
                 return 0 if result["status"] == "OPEN_VERIFIED" else 2

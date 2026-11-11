@@ -30,7 +30,9 @@ MAX_CSV_BYTES = 256_000
 MAX_CACHE_BYTES = 100_000
 # The index comprises 500 companies; multiple share classes can create a few
 # extra constituent rows. Reject truncated or accidentally broad source files.
-MIN_CONSTITUENTS = 500
+# The published index CSV can include REITs, BE series and a dummy hedge row.
+# Only its valid NSE EQ cash equities are eligible for this adapter.
+MIN_CONSTITUENTS = 495
 MAX_CONSTITUENTS = 510
 
 
@@ -69,6 +71,10 @@ def parse_constituents(raw: bytes) -> dict[str, str]:
             data = {str(k).strip(): (v or "").strip() for k, v in row.items()}
             if not any(data.values()):
                 continue
+            if data["Series"] in ("RR", "BE"):
+                continue
+            if data["Symbol"] == "DUMMYHEG" and data["ISIN Code"].startswith("DUM"):
+                continue
             if data["Series"] != "EQ" or not data["Company Name"]:
                 raise DataError("NIFTY 500 contains an unsupported NSE security")
             ticker = symbol(data["Symbol"], "NSE")
@@ -91,7 +97,9 @@ def _company_names(raw, constituents):
                 continue
             ticker = symbol(row["Symbol"].strip(), "NSE")
             name = row["Company Name"].strip()
-            if (ticker not in constituents or ticker in names or
+            if ticker not in constituents:
+                continue
+            if (ticker in names or
                     not 1 <= len(name) <= 160 or
                     any(ord(ch) < 32 for ch in name)):
                 raise DataError("unverifiable NIFTY 500 company label")

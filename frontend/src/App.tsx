@@ -64,19 +64,24 @@ function LivePnLStrip({ data, compact = false }: { data: Snapshot; compact?: boo
   return <section className={`live-pnl-strip ${compact ? 'compact' : ''}`}
     aria-label="Fresh live mark to market profit and loss across three paper strategies">
     <div className="live-pnl-title"><div><span className="eyebrow">READ-ONLY PAPER MARKS</span>
-      <h2>Live valuation <span>· 3 strategies</span></h2></div>
-      <span className="live-pnl-indicator">● BROKER-VERIFIED ONLY</span></div>
+      <h2>Paper P&amp;L <span>· 3 strategies</span></h2></div>
+      <span className="live-pnl-indicator">● BOOKED LEDGER + FRESH MARKS</span></div>
     <div className="live-pnl-grid">
       {strategies.map(({id,label,accent,icon})=>{
         const mark=data.live_pnl?.[id];
         const marked=mark?.status === 'FRESH_INDICATIVE_MARK' ||
           mark?.status === 'NO_OPEN_POSITIONS';
+        const totalPnl = marked && mark?.realized_inr != null && mark.unrealized_inr != null
+          ? mark.realized_inr + mark.unrealized_inr : null;
+        const noBookedProfit = mark?.status === 'NO_OPEN_POSITIONS' && totalPnl === 0;
         return <article className={`live-pnl-tile ${accent}`} key={id}>
           <div className="live-pnl-tile-top"><span className="live-pnl-symbol" aria-hidden="true">{icon}</span>
             <span>{label}</span><span className={`live-pnl-dot ${marked ? 'ready' : ''}`}>●</span></div>
-          <div className="live-pnl-amount" title="Indicative unrealized P&L, not executable proceeds">
-            {marked ? signed(mark?.unrealized_inr) : '—'}</div>
-          <div className="live-pnl-caption">Unrealized · indicative</div>
+          <div className="live-pnl-amount" title="Booked realized P&L plus fresh indicative unrealized P&L; not executable proceeds">
+            {signed(totalPnl)}</div>
+          <div className="live-pnl-caption">{noBookedProfit ? 'No paper profit booked' :
+            marked ? 'Total P&L · realized + indicative unrealized' :
+            'Total P&L unavailable without a fresh mark'}</div>
           <div className="live-pnl-row"><span>Realized</span>
             <strong>{signed(mark?.realized_inr)}</strong></div>
           <div className="live-pnl-row"><span>Marked equity</span>
@@ -87,8 +92,8 @@ function LivePnLStrip({ data, compact = false }: { data: Snapshot; compact?: boo
         </article>;
       })}
     </div>
-    <p className="live-pnl-disclaimer">Updates as verified Full-depth broker quotes arrive and the dashboard refreshes.
-      Missing or stale quotes show no live P&L. Indicative marks are NOT guaranteed SELL prices
+    <p className="live-pnl-disclaimer">Realized P&amp;L comes from saved paper fills. Unrealized P&amp;L updates only with fresh verified Full-depth broker quotes.
+      Missing or stale quotes leave total P&amp;L unavailable for open positions. Indicative marks are NOT guaranteed SELL prices
       and exclude potential future exit charges. Existing paper ledgers remain authoritative.</p>
   </section>;
 }
@@ -201,7 +206,7 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
           : verifiedUniverseCount != null ? 'Previously verified NIFTY 500; fresh membership not confirmed'
           : 'Awaiting successful official NIFTY 500 refresh'} />
       <Metric label="NIFTY 500 Full subscription" value={rotation ? `${num(rotation.page)} / ${num(rotation.pages)}` : '—'}
-        note={rotation ? `${num(rotation.observed)} / ${num(rotation.requested)} with usable quotes` : 'Awaiting stream'} />
+        note={rotation ? `${num(rotation.fresh_within_10s)} / ${num(rotation.requested)} quotes fresh within 10 seconds; ${num(rotation.observed)} seen since subscription` : 'Awaiting stream'} />
       <Metric label="FIFO protected holdings" value={offSession ? '—' : num(rotation?.protected)}
         note={offSession ? 'No current live depth; existing holdings remain in their paper ledgers'
           : rotation ? `${num(rotation.protected_live_depth)} with fresh Full depth; subscribed is not the same as receiving` : 'Awaiting live broker'}
@@ -225,9 +230,10 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
         const reading = metrics?.[field.key];
         return <div className="latency-card" key={field.key}>
           <span className="latency-title">{field.title}</span>
-          <strong>{value(reading?.last_ms)}</strong>
+          <strong>{value(reading?.p50_ms)}</strong>
           <div className="latency-percentiles">
-            <span>P50 <b>{value(reading?.p50_ms)}</b></span>
+            <span>Median <b>{value(reading?.p50_ms)}</b></span>
+            <span>Latest stock <b>{value(reading?.last_ms)}</b></span>
             <span>P95 <b>{value(reading?.p95_ms)}</b></span>
             <span>P99 <b>{value(reading?.p99_ms)}</b></span>
           </div>
@@ -246,6 +252,9 @@ function StreamLatencyPanel({ data }: { data: Snapshot }) {
       <div><span>Unused Full capacity</span><strong>{offSession && rotation?.status === 'MARKET_CLOSED' ? 'Idle' : num(rotation?.rotating_capacity)}</strong></div>
       <div><span>Awaiting initial Full quotes</span><strong>{live ? num(info?.pending_full) : '—'}</strong></div>
     </div>
+    {rotation?.status === 'CONNECTED' && <div className="quality-reason">
+      All {num(rotation.requested)} stocks remain subscribed. {num(Math.max(0, rotation.requested - rotation.fresh_within_10s))} currently lack a quote younger than 10 seconds; their instant price hints and new intraday paper entries wait for an update. Separately, the completed-candle scanner has selected {num(Number(data.scanner.coverage.securities_scanned))} of {num(rotation.universe)} stocks for broad checks today.
+    </div>}
     {rotation && rotation.protected > rotation.protected_live_depth &&
       data.market.status === 'OPEN' ? <div className="alert-box" role="alert">
       Only {num(rotation.protected_live_depth)} of {num(rotation.protected)} protected
@@ -300,7 +309,8 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
       <div className="command-telemetry" aria-label="Full mode market data coverage">
         <div className="command-telemetry-top"><span>NIFTY 500 FEED / LIVE COVERAGE</span>
           <span className={active ? 'command-status online' : 'command-status'}>
-            {active ? 'SESSION ACTIVE' : 'MARKET CLOSED'}</span></div>
+              {active ? 'SESSION ACTIVE' : data.market.status === 'UNVERIFIED'
+                ? 'SESSION UNVERIFIED' : 'MARKET CLOSED'}</span></div>
         <strong>{num(rotation?.universe)}</strong>
         <small>Official index constituents in the loaded stream</small>
         <div className="command-progress-heading"><span>NIFTY 500 Full quote observations</span>
@@ -444,6 +454,11 @@ function PositionCard({ position }: { position: Position }) {
 function Trading({ data }: { data: Snapshot }) {
   const balance = data.trading.balance;
   const history = data.trading.decision_history || [];
+  const candidateStatuses = data.scanner.candidates.reduce<Record<string, number>>((counts, row) => {
+    const status = row.status || 'UNKNOWN';
+    counts[status] = (counts[status] || 0) + 1;
+    return counts;
+  }, {});
   return <>
     <SectionTitle eyebrow="PAPER TRADING" title="Portfolio and activity" right="Local simulation only" />
     <LivePnLStrip data={data} compact />
@@ -477,14 +492,17 @@ function Trading({ data }: { data: Snapshot }) {
       </section>
     </div>
     <section className="card panel"><SectionTitle eyebrow="WHY A PAPER BUY DID OR DID NOT HAPPEN" title="Decision history" right={`${history.length} recent checks`} />
-      <p className="hint">Each check stays in the saved history. Waiting means the signal can be checked again until it expires.</p>
+        <p className="hint">Paper decision history begins after a scanner signal passes completed-candle and quality checks. Waiting signals can be checked again until they expire.</p>
+        <p className="hint">Scanner today: {num(Number(data.scanner.coverage.securities_scanned))} / {num(Number(data.scanner.coverage.universe))} stocks selected for broad checks; {num(data.scanner.signals.length)} qualified signals. Candidate states: {Object.entries(candidateStatuses).map(([status, count]) => `${status.replaceAll('_', ' ')} ${count}`).join(' · ') || 'none'}.</p>
       {data.trading.sector_coverage && <p className="hint">Sector data: {data.trading.sector_coverage.status.replaceAll('_', ' ').toLowerCase()} · {data.trading.sector_coverage.mapped_count} mapped stocks. {data.trading.sector_coverage.unmapped_signals.length} recent signals lack a sector.</p>}
       {history.length ? <div className="stack-list">{history.map((item, index) => <details className="list-row" key={`${item.signal_id}-${item.processed_at}-${index}`}>
         <summary><strong>{item.ticker}</strong> · {item.status.replaceAll('_', ' ')} · {when(item.processed_at)}</summary>
         <small>{item.stage.replaceAll('_', ' ')}: {item.reason.replaceAll('_', ' ')} · Signal age {item.age_seconds ?? '—'} seconds</small>
         <small>Sources: {item.provider_1m || '—'} / {item.provider_5m || '—'} / {item.quote_provider || '—'} · One-minute close {inr(item.one_close)} · Breakout {inr(item.signal_opening_high ?? item.opening_high)} · Quote {inr(item.quote_price)}</small>
         {item.risk_reasons?.length ? <small>Risk: {item.risk_reasons.join(', ')}</small> : null}
-      </details>)}</div> : <Empty title="No paper decisions recorded yet" text="New scanner signals will show each waiting, blocked, or simulated buy step here." />}
+        </details>)}</div> : <Empty title="No paper decisions recorded yet" text={data.scanner.signals.length
+          ? 'A scanner signal exists; the paper worker has not recorded a decision for it yet. Check worker health and signal age.'
+          : 'No completed-candle scanner signal has passed every quality check today. Candidate states above show why paper checks have not started.'} />}
     </section>
     <section className="card panel"><SectionTitle eyebrow="DAILY SUMMARY" title="Cash and modeled costs" />
       {data.trading.daily.length ? <div className="table-scroll"><table><thead><tr><th>Day</th><th>Realized P&L</th><th>Charges</th><th>Fills</th><th>Ending cash</th><th>Equity</th></tr></thead><tbody>
@@ -503,6 +521,12 @@ const fieldHelp: Record<string, string> = {
   'Minimum turnover ₹': 'Rejects shares with too little money traded today. A higher value is stricter.',
   'Candidate expiry minutes': 'How long a scanner idea remains usable before it must be checked again.',
   'Max open positions': 'The most companies the intraday paper account may hold at once.',
+    'Target reward:risk (R)': 'Plans the paper target from the stop. A target of 2R means two units of potential reward for one unit of planned risk before costs.',
+    'Minimum entry reward:risk (R)': 'Rejects a new paper buy when the checked reward:risk is lower. Fees, slippage and the current quote can reduce the checked value.',
+    'brokerage bps': '10 basis points equals 0.1% of the trade value. Groww also applies a cap and a small-order minimum.',
+    'brokerage min inr': 'Groww minimum brokerage per executed equity order; very small orders are capped at 2.5% of value.',
+    'ipft bps': 'NSE Investor Protection Fund Trust charge. 0.01 basis points equals 0.0001%.',
+    'dp sell inr': 'Zero for NSE equity intraday. Delivery sales may have a separate DP charge.',
   'Max loss per trade ₹': 'Maximum planned loss for one paper buy; lower means smaller trades.',
   'Daily loss cap ₹': 'Stops new intraday paper buys after this daily loss.',
   'Portfolio exposure %': 'Maximum share of the paper account invested at once.',
@@ -915,6 +939,8 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
       <p className="hint">Active portfolio: <strong>{data.summary.portfolio_id || 'Not started'}</strong> · Starting capital {inr(data.summary.starting_capital_inr)} · Cash {inr(data.summary.cash_inr)} · Available {inr(data.summary.available_cash_inr)} · Reserved {inr(data.summary.reserved_cash_inr)} · Invested {inr(data.summary.invested_inr)} · Realized P&amp;L {inr(data.summary.total_realized_pnl_inr)} · Current value {inr(data.summary.portfolio_value_inr)}</p>
       <div className="form-grid"><NumberField label="Starting paper capital ₹" value={paper.initial_capital_inr} min={1000} step={1000} disabled={data.summary.ledger_started} onChange={(value) => updatePaper({ initial_capital_inr: value })} />
         <NumberField label="Max open positions" value={paper.max_open_positions} min={1} max={20} onChange={(value) => updatePaper({ max_open_positions: value })} />
+        <NumberField label="Target reward:risk (R)" value={paper.reward_risk} min={1} max={5} step={0.1} onChange={(value) => updatePaper({ reward_risk: value })} />
+        <NumberField label="Minimum entry reward:risk (R)" value={Number(paper.risk_limits.min_reward_risk)} min={1} max={5} step={0.1} onChange={(value) => updateRisk('min_reward_risk', value)} />
         <NumberField label="Max loss per trade ₹" value={Number(paper.risk_limits.max_loss_per_trade_inr)} min={1} step={50} onChange={(value) => updateRisk('max_loss_per_trade_inr', value)} />
         <NumberField label="Daily loss cap ₹" value={Number(paper.risk_limits.max_daily_loss_inr)} min={1} step={100} onChange={(value) => updateRisk('max_daily_loss_inr', value)} />
         <NumberField label="Portfolio exposure %" value={paper.max_portfolio_exposure_pct} min={1} max={100} onChange={(value) => updatePaper({ max_portfolio_exposure_pct: value })} />
@@ -922,7 +948,9 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
         <NumberField label="Trailing stop %" value={paper.trailing_pct} min={0} max={10} step={0.1} onChange={(value) => updatePaper({ trailing_pct: value })} />
         <NumberField label="Maximum quote age seconds" value={paper.max_quote_age_seconds} min={1} max={30} onChange={(value) => updatePaper({ max_quote_age_seconds: value })} />
         <NumberField label="Volume participation %" value={paper.max_volume_participation_pct} min={0.01} max={25} step={0.5} onChange={(value) => updatePaper({ max_volume_participation_pct: value })} /></div>
-      <details className="cost-settings"><summary>Modeled India charges</summary><p className="hint">These are configurable paper assumptions, not a broker contract note.</p>
+      <details className="cost-settings"><summary>Modeled India charges</summary><p className="hint">{paper.cost_schedule.market === 'GROWW_NSE_CASH_INTRADAY_ILLUSTRATIVE'
+        ? 'Groww NSE equity intraday assumptions, including brokerage minimum and IPFT. Edit to match your contract note; no broker orders are sent.'
+        : 'These are configurable paper assumptions, not a broker contract note.'}</p>
         <div className="form-grid">{Object.entries(paper.cost_schedule).filter(([key]) => key !== 'market').map(([key, value]) =>
           <NumberField key={key} label={key.replaceAll('_', ' ')} value={Number(value)} min={0} max={1000} step={0.001}
             onChange={(next) => setPaper({ ...paper, cost_schedule: { ...paper.cost_schedule, [key]: next } })} />)}</div></details>
@@ -982,6 +1010,25 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [live, setLive] = useState('Connecting');
   const lastFillAt = useRef<string | null>(null);
+
+  // A long-lived dashboard tab can keep old JavaScript after the local UI is
+  // rebuilt. Reload it when the hashed entry asset changes so old schema
+  // labels cannot be paired with a newer paper-state API.
+  useEffect(() => {
+    const loaded = document.querySelector<HTMLScriptElement>('script[type="module"][src^="/assets/"]')?.getAttribute('src');
+    if (!loaded) return; // Vite development mode has no hashed entry asset.
+    const check = async () => {
+      try {
+        const response = await fetch('/', { cache: 'no-store' });
+        if (!response.ok) return;
+        const html = await response.text();
+        const current = html.match(/<script[^>]+src="(\/assets\/[^"]+)"/i)?.[1];
+        if (current && current !== loaded) window.location.reload();
+      } catch { /* A temporary dashboard outage is handled by stream reconnect. */ }
+    };
+    const timer = window.setInterval(() => { void check(); }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Close the mobile More menu with Escape without disrupting dashboard streams.
   useEffect(() => {

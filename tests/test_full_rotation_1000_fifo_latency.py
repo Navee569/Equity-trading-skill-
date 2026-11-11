@@ -19,10 +19,11 @@ from india_trader.core import IST, DataError
 from india_trader.full_rotation_plan import make_pages, transition
 from india_trader.full_rotation_stream import FullRotationSupervisor
 from india_trader.full_rotation_cache import (
-    FullRotationCache, read_rotation_snapshot, recent_movers)
+    FullRotationCache, read_rotation_snapshot, recent_movers, fresh_research_quotes)
 from india_trader.full_rotation_bridge import (
     FullRotationBridge, priority_from_portfolios, PROTECTED_CAPACITY)
 from india_trader.stream_latency import StreamLatencyTelemetry, read_latency
+from india_trader.stream_cache import StreamQuoteCache, read_snapshot as read_depth_snapshot
 from india_trader.market_streams import parse_upstox_message
 
 
@@ -175,6 +176,22 @@ class FifoProtectionTests(unittest.TestCase):
 
 
 class FullUniverseTickScreenTests(unittest.TestCase):
+    def test_quotes_older_than_ten_seconds_wait_for_fresh_research(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "full.json"
+            cache = FullRotationCache(path, now=lambda: NOW, write_interval=0)
+            cache.on_rotation({"status": "SUBSCRIPTION_REQUESTED", "page": 1,
+                "pages": 1, "universe": 2, "active": [sym(1), sym(2)], "pinned": ()})
+            cache.on_quote({"ticker": sym(1), "provider": "UPSTOX",
+                "price": 102.0, "prev_close": 100.0,
+                "time": (NOW - timedelta(seconds=11)).isoformat()})
+            cache.on_quote({"ticker": sym(2), "provider": "UPSTOX",
+                "price": 102.0, "prev_close": 100.0,
+                "time": (NOW - timedelta(seconds=9)).isoformat()})
+            self.assertEqual(cache.doc["screen"]["events_checked"], 1)
+            self.assertEqual(fresh_research_quotes(cache.doc, NOW), {sym(2)})
+            self.assertEqual(recent_movers(path, NOW, [sym(1), sym(2)]), [sym(2)])
+
     def test_5000_distinct_full_quote_events_are_pre_screened_not_filled(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "full-rotation.json"
@@ -373,6 +390,20 @@ class RotationLatencyTests(unittest.TestCase):
         self.assertEqual(old["status"], "STALE")
         self.assertIsNone(old["metrics"]["mode_command_ms"]["last_ms"])
 
+    def test_arrival_time_excludes_cache_persistence_delay(self):
+        self.telemetry.on_status({"provider": "UPSTOX", "status": "CONNECTED"})
+        self.telemetry.mode_event("BEGIN", [sym(1)])
+        self.clock[0] = .1
+        arrived = NOW - timedelta(milliseconds=120)
+        self.clock[0] = 5.0  # protective cache work finished later
+        self.telemetry.on_quote({"provider": "UPSTOX", "ticker": sym(1),
+            "time": (arrived - timedelta(milliseconds=70)).isoformat(),
+            "bid": 100.0, "ask": 100.1}, received=arrived,
+            arrival_tick=.1)
+        metrics = read_latency(self.path, now=NOW)["metrics"]
+        self.assertEqual(metrics["trade_to_callback_ms"]["last_ms"], 70.0)
+        self.assertEqual(metrics["switch_to_first_full_quote_ms"]["last_ms"], 100.0)
+
     def test_fast_pages_do_not_accumulate_ghost_pending_depth(self):
         self.telemetry.on_status({"provider": "UPSTOX", "status": "CONNECTING"})
         previous = ()
@@ -399,8 +430,27 @@ class RotationLatencyTests(unittest.TestCase):
 
 
 class ProtectiveQuoteIsolationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing retry")
+    def test_transient_depth_replace_lock_retries_without_losing_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "depth.json"
+            cache = StreamQuoteCache(path, now=lambda: NOW)
+            import os
+            real_replace = os.replace
+            attempts = []
+            def briefly_locked(source, target):
+                attempts.append(1)
+                if len(attempts) < 3:
+                    raise PermissionError("temporary sharing lock")
+                return real_replace(source, target)
+            with patch("india_trader.stream_cache.os.replace", side_effect=briefly_locked):
+                cache.reset(status="CONNECTING")
+            self.assertEqual(len(attempts), 3)
+            self.assertEqual(read_depth_snapshot(path)["status"], "CONNECTING")
+
     def test_advisory_cache_disk_failure_cannot_swallow_protective_depth(self):
         instance = object.__new__(FullRotationBridge)
+        instance.now = lambda: NOW
         seen = []
         instance.depth_cache = type("Depth", (), {
             "on_quote": lambda self, quote: seen.append(("protect", quote["ticker"]))})()
@@ -408,9 +458,24 @@ class ProtectiveQuoteIsolationTests(unittest.TestCase):
             "on_quote": lambda self, quote: (_ for _ in ()).throw(
                 OSError("simulated disk-full research cache"))})()
         instance.latency = type("Latency", (), {
-            "on_quote": lambda self, quote: seen.append(("latency", quote["ticker"]))})()
+            "on_quote": lambda self, quote, **kwargs: seen.append(("latency", quote["ticker"]))})()
         instance._quote({"ticker": sym(4), "bid": 101.0, "ask": 101.1})
         self.assertEqual(seen, [("protect", sym(4)), ("latency", sym(4))])
+
+    def test_advisory_runtime_failure_does_not_disconnect_protective_feed(self):
+        instance = object.__new__(FullRotationBridge)
+        instance.now = lambda: NOW
+        seen = []
+        instance.depth_cache = type("Depth", (), {
+            "on_quote": lambda self, quote: seen.append(quote["ticker"])})()
+        instance.latency = type("Latency", (), {
+            "on_quote": lambda self, quote, **kwargs: (_ for _ in ()).throw(
+                RuntimeError("advisory failure"))})()
+        instance.full_cache = type("Broad", (), {
+            "on_quote": lambda self, quote: (_ for _ in ()).throw(
+                KeyError("advisory failure"))})()
+        instance._quote({"ticker": sym(4), "bid": 101.0, "ask": 101.1})
+        self.assertEqual(seen, [sym(4)])
 
 
 class HealthAndSnapshotIntegrityTests(unittest.TestCase):

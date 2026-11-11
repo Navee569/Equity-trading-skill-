@@ -10,9 +10,11 @@ import argparse
 from datetime import datetime, time, timedelta
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time as clock_time
+from uuid import uuid4
 
 from .auto_paper_broker import LocalPaperBroker, dec, money
 from .core import IST
@@ -139,11 +141,18 @@ def _bar(manager, ticker, observed_at, quote_at, *, real_time=False):
 def _persist_health(root, result):
     target = _status_path(root, result["strategy"])
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
+    tmp = target.with_name(target.name + "." + uuid4().hex + ".tmp")
     try:
         tmp.write_text(json.dumps(result, sort_keys=True, allow_nan=False) + "\n",
                        encoding="utf-8")
-        tmp.replace(target)
+        for attempt in range(4):
+            try:
+                tmp.replace(target)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 3:
+                    raise
+                clock_time.sleep((0.01, 0.03, 0.06)[attempt])
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -632,11 +641,24 @@ def main(argv=None):
             raise OvernightError("SWING_MONITOR_INTERVAL_OUT_OF_BOUNDS")
         while True:
             started = clock_time.monotonic()
-            result = once(args.root, strategy=args.strategy)
-            print(json.dumps(result, allow_nan=False), flush=True)
-            if args.cmd == "once":
-                break
+            try:
+                result = once(args.root, strategy=args.strategy)
+            except (OvernightError, OSError, ValueError, KeyError, TypeError) as exc:
+                # The status heartbeat remains stale and readiness fails
+                # closed until a later successful cycle. Do not leave held
+                # paper positions unmonitored after one transient I/O error.
+                print(json.dumps({"status": "MONITOR_FAILED",
+                                  "error": type(exc).__name__,
+                                  "orders_possible": False}), file=sys.stderr,
+                      flush=True)
+                if args.cmd == "once":
+                    return 2
+            else:
+                print(json.dumps(result, allow_nan=False), flush=True)
+                if args.cmd == "once":
+                    return 0
             clock_time.sleep(max(0, args.interval - (clock_time.monotonic() - started)))
+    except KeyboardInterrupt:
         return 0
     except (OvernightError, OSError, ValueError, KeyError, TypeError) as exc:
         print(json.dumps({"status": "MONITOR_FAILED",

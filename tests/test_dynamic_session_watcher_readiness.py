@@ -4,10 +4,13 @@ No external API calls, broker orders or live credentials. All market proofs
 are synthetic and any loss of evidence remains fail-closed.
 """
 from datetime import datetime, timedelta
+from contextlib import redirect_stdout
+from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from india_trader import (market_session_runtime as live, swing_protection,
@@ -22,6 +25,31 @@ WEEKDAY = datetime(2026, 11, 5, 11, 0, 20, tzinfo=IST)
 
 
 class NseWatcherLivenessTests(TestCase):
+    @skipUnless(os.name == "nt", "Windows sharing-lock retry")
+    def test_transient_session_write_lock_is_retried(self):
+        target = self.root / live.STATE
+        target.parent.mkdir(parents=True)
+        target.write_text("{}", encoding="utf-8")
+        real_replace = os.replace
+        attempts = []
+        def briefly_locked(source, destination):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise PermissionError("temporary sharing lock")
+            return real_replace(source, destination)
+        with patch.object(live.os, "replace", side_effect=briefly_locked):
+            live._write(target, {"version": 1, "status": "OPEN_VERIFIED"})
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(live._read(target)["status"], "OPEN_VERIFIED")
+
+    def test_watcher_keeps_retrying_after_failed_status_write(self):
+        output = StringIO()
+        with patch.object(live, "once", side_effect=PermissionError("locked")), \
+             patch.object(live.time_module, "sleep", side_effect=KeyboardInterrupt), \
+             redirect_stdout(output):
+            self.assertEqual(live.main(["run", "--root", str(self.root)]), 0)
+        self.assertEqual(json.loads(output.getvalue())["status"], "UNAVAILABLE")
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -44,9 +44,14 @@ set "PY=%ROOT%.venv\Scripts\python.exe"
 rem Prevent a second dashboard/worker stack from being started by another click.
 powershell -NoProfile -Command "try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1',8765); $c.Close(); exit 0 } catch { exit 1 }" >nul 2>&1
 if not errorlevel 1 (
-    echo Port 8765 is already in use. Not starting duplicate workers.
-    echo Opening the local address in your browser...
-    start "" "http://127.0.0.1:8765"
+    echo Port 8765 is already in use. Checking for missing paper workers...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%RESUME_MISSING_EQUITY_WORKERS_WINDOWS.ps1"
+    if errorlevel 1 (
+        echo WARNING: Worker recovery needs attention. Review the message above.
+        goto :failed
+    )
+    echo Opening a fresh dashboard page...
+    start "" "http://127.0.0.1:8765/?v=%RANDOM%"
     goto :done
 )
 

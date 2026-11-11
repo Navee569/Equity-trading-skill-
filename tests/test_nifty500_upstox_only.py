@@ -31,6 +31,16 @@ def mapped(count=500):
 
 
 class OfficialNifty500SourceTests(unittest.TestCase):
+    def test_published_non_cash_rows_are_excluded(self):
+        raw = csv_rows(495).decode().rstrip() + (
+            "\nREIT,Trust,EXTRAREIT,RR,INE123456789"
+            "\nBE Stock,Services,EXTRABE,BE,INE223456789"
+            "\nDummy Hedge,Services,DUMMYHEG,EQ,DUM545A01024\n")
+        result = parse_constituents(raw.encode())
+        self.assertEqual(len(result), 495)
+        self.assertNotIn("EXTRAREIT.NS", result)
+        self.assertNotIn("DUMMYHEG.NS", result)
+
     def test_complete_list_is_valid_and_single_full_page(self):
         for count in (500, 501):
             with self.subTest(count=count):
@@ -44,7 +54,7 @@ class OfficialNifty500SourceTests(unittest.TestCase):
 
     def test_rejects_missing_malformed_or_non_index_like_csv(self):
         bad = [
-            csv_rows(499), csv_rows(511), csv_rows(500, series="BE"),
+            csv_rows(494), csv_rows(511), csv_rows(500, series="BE"),
             b"<html>Access denied</html>",
             csv_rows(500).replace(b"STK0001", b"STK0000"),
             csv_rows(500).replace(b"IN0000000001", b"IN0000000000"),

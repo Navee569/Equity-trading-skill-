@@ -236,15 +236,26 @@ class FullRotationBridge:
         return parsed
 
     def _quote(self, quote):
+        # Capture callback arrival before protective disk persistence. The
+        # advisory latency measurement must not include our own cache writes.
+        arrived_at = self.now()
+        arrived_tick = time.monotonic()
         # CRITICAL SAFETY: persist protective position book/depth triggers
         # BEFORE any optional research or UI telemetry cache. NIFTY 500
         # snapshot I/O failure must never suppress a valid protective quote.
         if quote.get("bid") is not None and quote.get("ask") is not None:
             self.depth_cache.on_quote(quote)
-        for advisory in (self.full_cache.on_quote, self.latency.on_quote):
+        try:
+            self.latency.on_quote(quote, received=arrived_at,
+                                  arrival_tick=arrived_tick)
+        except Exception:
+            # Telemetry is advisory; its failure cannot tear down the
+            # protective stream or reset fresh depth for held positions.
+            pass
+        for advisory in (self.full_cache.on_quote,):
             try:
                 advisory(quote)
-            except (OSError, ValueError, TypeError, OverflowError):
+            except Exception:
                 # Research and telemetry are non-executable. Fail the
                 # individual observation without losing protective routing.
                 continue

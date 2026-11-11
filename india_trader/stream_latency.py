@@ -192,13 +192,13 @@ class StreamLatencyTelemetry:
                 raise ValueError("invalid latency switch phase")
             self._write()
 
-    def on_quote(self, quote):
+    def on_quote(self, quote, *, received=None, arrival_tick=None):
         with self._lock:
             if quote.get("provider") not in ("UPSTOX", "FYERS"):
                 return
             try:
                 at = _aware(quote["time"])
-                received = self.now().astimezone(IST)
+                received = (received or self.now()).astimezone(IST)
                 age_ms = (received - at).total_seconds() * 1000
                 if at.date() != received.date() or not 0 <= age_ms <= 30_000:
                     return
@@ -212,7 +212,8 @@ class StreamLatencyTelemetry:
             if ticker in self._pending and (
                     quote.get("bid") is not None and quote.get("ask") is not None):
                 started = self._pending.pop(ticker)
-                elapsed = (self.monotonic() - started) * 1000
+                elapsed = ((arrival_tick if arrival_tick is not None
+                            else self.monotonic()) - started) * 1000
                 if 0 <= elapsed <= 600_000:
                     self._samples["switch_to_first_full_quote_ms"].append(elapsed)
             self._maybe_write()

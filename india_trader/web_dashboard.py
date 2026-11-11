@@ -14,7 +14,7 @@ from .entry_control import control_path, read_control
 from .stream_cache import read_snapshot as read_stream_snapshot, fresh_quote as fresh_stream_quote
 from .live_pnl import project as live_pnl_project
 from .stream_latency import read_latency
-from .full_rotation_cache import read_rotation_snapshot
+from .full_rotation_cache import read_rotation_snapshot, fresh_research_quotes, RESEARCH_QUOTE_MAX_AGE_SECONDS
 from .nifty500_universe import nifty500_status
 from .market_data_manager import provider_token_status
 from .web_settings import load_settings
@@ -57,7 +57,9 @@ def snapshot(root, now=None):
     open_day, calendar_reason = trading_day(now.date(), now=now, root=root)
     active_window = verified_nse_session(now.date(), now=now, root=root)
     market_open = bool(active_window and active_window[0] <= now.time() < active_window[1])
-    market_status = "OPEN" if market_open else "CLOSED"
+    market_status = ("OPEN" if market_open else
+                     "UNVERIFIED" if calendar_reason ==
+                     "live NSE cash-session status not verified" else "CLOSED")
     session_label = (f"{active_window[0].strftime('%H:%M')}–"
                      f"{active_window[1].strftime('%H:%M')} IST"
                      if active_window else "Unverified / closed")
@@ -189,6 +191,7 @@ def snapshot(root, now=None):
     stream_age = _age(stream.get("updated_at"), now) if stream else None
     latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
     rotation = read_rotation_snapshot(root / "trader/state/market-full-rotation.json", now=now)
+    recent_rotation_quotes = fresh_research_quotes(rotation, now)
     nifty500_source = nifty500_status(root, now=now)
     stream_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
@@ -426,6 +429,8 @@ def snapshot(root, now=None):
                               "page": rotation["page"], "pages": rotation["pages"],
                               "requested": len(rotation["active"]),
                               "observed": rotation["received_this_page"],
+                              "fresh_within_10s": len(recent_rotation_quotes),
+                              "quote_freshness_seconds": RESEARCH_QUOTE_MAX_AGE_SECONDS,
                               "protected": rotation["protected"],
                               "protected_live_depth": protected_live_depth,
                               "protected_overflow": rotation["protected_overflow"],

@@ -18,6 +18,7 @@ from .core import IST
 
 MAX_FILE_BYTES = 6_000_000
 MAX_UNIVERSE = 20000
+RESEARCH_QUOTE_MAX_AGE_SECONDS = 10
 
 
 def _at(value):
@@ -74,7 +75,29 @@ def read_rotation_snapshot(path, *, now=None, max_age_seconds=90):
         return None
 
 
-def recent_movers(path, now, eligible, *, limit=20, max_quote_age=180):
+def fresh_research_quotes(doc, now, *, max_age_seconds=RESEARCH_QUOTE_MAX_AGE_SECONDS):
+    """Count only current, same-day stream observations for research display."""
+    if not doc or doc.get("status") != "CONNECTED" or doc.get("provider") != "UPSTOX":
+        return set()
+    active = set(doc.get("active", ()))
+    fresh = set()
+    for ticker, row in doc.get("quotes", {}).items():
+        if ticker not in active or not isinstance(row, dict):
+            continue
+        try:
+            source = _at(row["time"])
+            received = _at(row["received_at"])
+            if (source.date() == now.date() and
+                    0 <= (now - source).total_seconds() <= max_age_seconds and
+                    0 <= (now - received).total_seconds() <= max_age_seconds):
+                fresh.add(ticker)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+    return fresh
+
+
+def recent_movers(path, now, eligible, *, limit=20,
+                  max_quote_age=RESEARCH_QUOTE_MAX_AGE_SECONDS):
     """Advisory order for historical candle screening, never a BUY signal."""
     doc = read_rotation_snapshot(path, now=now)
     if not doc or doc["provider"] != "UPSTOX" or doc["status"] != "CONNECTED":
@@ -83,8 +106,9 @@ def recent_movers(path, now, eligible, *, limit=20, max_quote_age=180):
     # Prior observations from the previous slice are useful as a research
     # queue, not as live execution quotes. Validate every source timestamp.
     hits = []
+    fresh = fresh_research_quotes(doc, now, max_age_seconds=max_quote_age)
     for ticker, row in doc["quotes"].items():
-        if ticker not in universe or not isinstance(row, dict):
+        if ticker not in universe or ticker not in fresh or not isinstance(row, dict):
             continue
         try:
             price = float(row["price"])
@@ -202,8 +226,10 @@ class FullRotationCache:
                 self.doc["status"] = "CONNECTED"
                 self.doc["provider"] = "UPSTOX"
                 self._write()
+        elif provider == "UPSTOX" and status == "CONNECTING":
+            self.set_status("CONNECTING", provider="UPSTOX")
         elif (provider in ("UPSTOX", "ALL") and
-              status in ("CONNECTING", "UNAVAILABLE", "DISCONNECTED",
+              status in ("UNAVAILABLE", "DISCONNECTED",
                          "INVALID_DATA", "NO_LIVE_STREAM")):
             self.set_status("UNAVAILABLE", provider=None)
 
@@ -240,7 +266,8 @@ class FullRotationCache:
                 prev = (float(row["prev_close"])
                         if row.get("prev_close") is not None else None)
                 if (at.date() != now.date() or
-                    not 0 <= (now - at).total_seconds() <= 30 or
+                    not 0 <= (now - at).total_seconds() <=
+                        RESEARCH_QUOTE_MAX_AGE_SECONDS or
                     not math.isfinite(price) or price <= 0 or
                     prev is not None and (
                         not math.isfinite(prev) or prev <= 0)):

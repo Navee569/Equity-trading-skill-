@@ -300,9 +300,10 @@ export default function OvernightDesk({data,strategy,token}:{
             <p className="hint">No settled transactions to evaluate.</p>}
         </section>
         <section className="card panel"><h2>Historical walk-forward research</h2>
-          <span className="pill">{view.backtest.status}</span>
+          <span className="pill">{view.backtest.status==='NOT_VERIFIED'
+            ?'RESEARCH COMPLETE · UNCERTIFIED':view.backtest.status}</span>
           <p className="hint"><strong>Acceptance: {view.backtest.acceptance||'NOT_ACCEPTED'}</strong>.
-            {' '}{view.backtest.reason||'Independent point-in-time backtests are not verified.'}</p>
+            {' '}{view.backtest.reason||'The offline walk-forward replay has run, but its historical inputs have not been independently certified. It uses unofficial price history and a static current-stock universe, so historical membership and survivorship are not verified.'}</p>
           {view.backtest.oos && <div className="metric-grid compact">
             <div className="metric"><span>Exploratory fold return</span>
               <strong>{view.backtest.oos.compounded_fold_return_pct.toFixed(2)}%</strong>
