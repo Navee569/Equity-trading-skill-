@@ -101,13 +101,20 @@ def enqueue(db, role, reason, key, at):
     return inserted.rowcount > 0
 
 
-def _session(now):
-    from .market_engine import SESSION_END, SESSION_OPEN
-    from .market_scanner import trading_day
+def _session(now, root="."):
+    """Use one verified NSE continuous-cash window for work dispatch.
+
+    A fixed 09:15–15:30 assumption can label CAS-only trading or a special
+    pre-open/closed interval OPEN despite the independent session watcher.
+    """
+    from .market_scanner import session as nse_session
     local = now.astimezone(IST)
-    eligible, _ = trading_day(local.date())
-    return "OPEN" if eligible and SESSION_OPEN <= local.time() < SESSION_END else \
-           "WAIT" if eligible and local.time() < SESSION_OPEN else "CLOSED"
+    window = nse_session(local.date(), now=local, root=root)
+    if not window:
+        return "CLOSED"
+    start, end = window
+    return ("WAIT" if local.time() < start else
+            "OPEN" if local.time() < end else "CLOSED")
 
 
 def step(root, now=None):
@@ -138,7 +145,7 @@ def step(root, now=None):
     queued = routed = 0
     with closing(_db(root)) as db:
         _begin_write(db)
-        session = _session(clock)
+        session = _session(clock, root=root)
         previous = db.execute("SELECT value FROM orchestration_state WHERE name='session'").fetchone()
         if previous is None or previous[0] != session:
             db.execute("INSERT INTO orchestration_state(name,value,at) VALUES ('session',?,?) "
