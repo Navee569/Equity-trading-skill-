@@ -214,8 +214,11 @@ class FullRotationBridge:
         # All strategies share only the same current official NIFTY 500 list.
         # Never load or widen to the old NSE EQ universe.
         today = self.now().astimezone(IST)
-        if self._master_day == today.date() and self._master:
-            return self._master
+        # Read the verified daily cache on every reconciliation. NSE index
+        # membership can be corrected by the refresh worker *within* an IST
+        # day; memoizing by date kept removed symbols subscribed and missed
+        # new constituents until midnight. The loader serves current cached
+        # JSON without an HTTP call when the source is already verified.
         if time.monotonic() < self._next_source_retry:
             raise DataError("NIFTY 500 source retry backoff active")
         try:
