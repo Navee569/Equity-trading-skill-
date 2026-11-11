@@ -9,9 +9,11 @@ import argparse
 from datetime import datetime, time, timedelta
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time as clock_time
+from uuid import uuid4
 
 from .core import IST, DataError
 from .entry_timer import evaluate as evaluate_entry, parse_chart as parse_entry_chart
@@ -75,6 +77,8 @@ def _empty(day):
 
 
 def _read_state(path):
+    if path.is_symlink():
+        raise EngineError("market-engine state must not be a symlink")
     if not path.is_file():
         return _empty(None)
     if path.stat().st_size > 2_000_000:
@@ -94,10 +98,25 @@ def _read_state(path):
 
 
 def _write_state(path, doc):
+    path = Path(path)
+    if path.is_symlink():
+        raise EngineError("market-engine state must not be a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(doc, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    temp.replace(path)
+    # Parallel/manual scanner invocations must never use the same temporary
+    # pathname. Exclusive creation also prevents a stale .tmp symlink from
+    # redirecting a state write outside this paper workspace.
+    temp = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with temp.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(doc, sort_keys=True, indent=2,
+                                    allow_nan=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise EngineError("market-engine state path changed to a symlink")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _metrics(bars, quote):
