@@ -10,8 +10,10 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 import json
 import math
+import os
 from pathlib import Path
 import re
+from uuid import uuid4
 import sys
 import time as clock_time
 from urllib.parse import urlsplit, urlunsplit
@@ -382,6 +384,8 @@ def _blank_state(day):
 
 
 def _state(path, day):
+    if Path(path).is_symlink():
+        raise CommitteeError("INVALID_STATE_SYMLINK")
     if not Path(path).is_file():
         return _blank_state(day)
     doc = _load_json(path, 5_000_000, "STATE")
@@ -412,11 +416,21 @@ def _state(path, day):
 
 def _save(path, doc):
     path = Path(path)
+    if path.is_symlink():
+        raise CommitteeError("INVALID_STATE_SYMLINK")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n",
-                         encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(doc, indent=2, sort_keys=True,
+                                    allow_nan=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise CommitteeError("INVALID_STATE_SYMLINK")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class AICommittee:
