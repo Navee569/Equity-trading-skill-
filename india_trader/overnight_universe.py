@@ -48,10 +48,17 @@ def _save(path, value):
 
 
 def _source_day(now):
+    """Select a recent, verified completed session; never rewind for years.
+
+    An unavailable future-year calendar must not silently make old historical
+    prices appear to be yesterday's actionable overnight research.
+    """
     day = swing_scan._cutoff(now)
-    while not trading_day(day)[0]:
+    for _ in range(15):
+        if trading_day(day)[0]:
+            return day
         day -= timedelta(days=1)
-    return day
+    raise ValueError("NO_RECENT_VERIFIED_NSE_SESSION")
 
 
 def _members(root, now=None):
@@ -110,6 +117,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
     source = manager if manager is not None else MarketDataManager(now=now)
     fetch = history_fetcher or getattr(source, 'fetch_daily_history', swing_scan.yahoo_daily_history)
     with _state_lock(root / STATE / 'worker.json'):
+        if manifest_path.is_symlink():
+            raise ValueError('UNIVERSE_CHECKPOINT_SYMLINK')
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
             if manifest.get('date') != day.isoformat() or manifest.get('universe_sha256') != fingerprint:
@@ -335,27 +344,41 @@ def main(argv=None):
     while True:
         now = datetime.now(IST)
         if time(0, 30) <= now.time() < time(8, 45) or args.research_only and args.as_of:
-            day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
-            # A failed benchmark gets another chance without rescanning saved stocks.
-            # Back off instead of hitting broker APIs every 30 seconds.
-            due = (last_blocked_day != day or last_blocked_retry is None or
-                   now - last_blocked_retry >= timedelta(minutes=15))
-            if last_day != day and due:
-                # Unattended after-close research walks EVERY ticker in the
-                # current verified NIFTY 500 in one sequential, checkpointed
-                # pass. This is not a configurable ticker batch and does not
-                # limit the universe to 50 (or another fixed count). On a
-                # restart, one-by-one progress resumes from the manifest.
-                result = once(args.root, now=now, max_symbols=None,
-                              research_only=args.research_only,
-                              swing_only=args.swing_only, as_of=args.as_of)
+            try:
+                day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                # Calendar proof is unavailable. Keep the worker alive without
+                # rolling back to an unverified historical NSE trading date.
+                day = now.date()
+                result = {'status': 'SOURCE_UNAVAILABLE',
+                          'error_category': type(exc).__name__,
+                          'paper_only': True, 'orders_possible': False}
                 print(json.dumps(result), flush=True)
-                if result['status'] in (
-                        'SCREEN_BLOCKED', 'STAGE_BLOCKED', 'INCOMPLETE_UNIVERSE'):
-                    last_blocked_day, last_blocked_retry = day, now
-                elif result['status'] != 'SCANNING':
-                    last_day = day
-                    last_blocked_day, last_blocked_retry = None, None
+                last_blocked_day, last_blocked_retry = day, now
+            else:
+                # A failed official index, history/manifest or benchmark fetch
+                # is not a permanent worker exit. Retry with a bounded cadence
+                # without touching previously completed per-symbol checkpoints.
+                due = (last_blocked_day != day or last_blocked_retry is None or
+                       now - last_blocked_retry >= timedelta(minutes=15))
+                if last_day != day and due:
+                    try:
+                        result = once(args.root, now=now, max_symbols=None,
+                                      research_only=args.research_only,
+                                      swing_only=args.swing_only, as_of=args.as_of)
+                    except (OSError, ValueError, TypeError, KeyError,
+                            IndexError, AttributeError) as exc:
+                        result = {'status': 'SOURCE_UNAVAILABLE',
+                                  'error_category': type(exc).__name__,
+                                  'paper_only': True, 'orders_possible': False}
+                    print(json.dumps(result), flush=True)
+                    if result['status'] in (
+                            'SOURCE_UNAVAILABLE', 'SCREEN_BLOCKED',
+                            'STAGE_BLOCKED', 'INCOMPLETE_UNIVERSE'):
+                        last_blocked_day, last_blocked_retry = day, now
+                    elif result['status'] != 'SCANNING':
+                        last_day = day
+                        last_blocked_day, last_blocked_retry = None, None
         clock_time.sleep(30)
 
 
