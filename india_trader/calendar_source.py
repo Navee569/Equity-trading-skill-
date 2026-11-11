@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, time, timedelta
 import json
+import os
 from pathlib import Path
 import sys
 import urllib.request
+from uuid import uuid4
 
 from .core import IST
 
@@ -77,26 +79,64 @@ def refresh(cache=DEFAULT_CACHE, offline=None, now=None):
     doc = {"year": now.year, "retrieved_at": now.isoformat(), "source": origin,
            "events": parse_holidays(raw, now.year)}
     path = Path(cache)
+    if path.is_symlink():
+        raise CalendarError("market calendar cache must not be a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    try:
+        with tmp.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(doc, indent=2))
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.is_symlink():
+            raise CalendarError("market calendar cache path changed to a symlink")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return doc
 
 
 def load(cache=DEFAULT_CACHE, now=None):
     now = now or datetime.now(IST)
     path = Path(cache)
-    if not path.is_file() or path.stat().st_size > MAX_BYTES:
-        return None
     try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
+            return None
         doc = json.loads(path.read_text(encoding="utf-8"))
         stamp = datetime.fromisoformat(doc["retrieved_at"])
-        if stamp.tzinfo is None or stamp > now or now - stamp > MAX_AGE or \
-                doc["year"] != now.year or not isinstance(doc["events"], dict):
+        if (stamp.tzinfo is None or stamp.utcoffset() is None or
+                stamp > now or now - stamp > MAX_AGE or
+                doc["year"] != now.year or not isinstance(doc["events"], dict) or
+                not 1 <= len(doc["events"]) <= 366):
             return None
+        # A structurally malformed or truncated cache cannot be allowed to
+        # crash session authorization or be treated as an open NSE day.
+        for day, event in doc["events"].items():
+            if (not isinstance(day, str) or
+                    date.fromisoformat(day).isoformat() != day or
+                    date.fromisoformat(day).year != now.year or
+                    not isinstance(event, dict) or
+                    set(event) != {"description", "type", "closed", "open"} or
+                    not isinstance(event["description"], str) or
+                    len(event["description"]) > 160 or
+                    not isinstance(event["type"], str) or
+                    not isinstance(event["closed"], list) or
+                    len(event["closed"]) != len(set(event["closed"])) or
+                    any(item not in ("NSE", "BSE") for item in event["closed"]) or
+                    not isinstance(event["open"], dict) or
+                    any(key not in ("NSE", "BSE") for key in event["open"])):
+                return None
+            for hours in event["open"].values():
+                if not isinstance(hours, dict) or set(hours) != {"start", "end"}:
+                    return None
+                opened = time.fromisoformat(hours["start"])
+                ended = time.fromisoformat(hours["end"])
+                if (opened.strftime("%H:%M") != hours["start"] or
+                        ended.strftime("%H:%M") != hours["end"] or
+                        opened >= ended):
+                    return None
         return doc
-    except (ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, UnicodeError, OverflowError):
         return None
 
 
