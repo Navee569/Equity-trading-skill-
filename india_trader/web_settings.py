@@ -5,6 +5,7 @@ import json
 import os
 from decimal import InvalidOperation
 from pathlib import Path
+from uuid import uuid4
 
 from .ai_committee import load_config as load_ai_config
 from .market_engine import _settings as validate_market_settings
@@ -98,12 +99,18 @@ def save_settings(root, kind, payload):
         if current.get("initial_capital_inr") != payload.get("initial_capital_inr"):
             raise SettingsError("starting capital is locked once the paper ledger exists")
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(".json.tmp")
+    # Each request owns an exclusive temporary file. A predictable shared
+    # .json.tmp allowed concurrent UI updates to overwrite each other's
+    # validation payload; a preexisting symlink could redirect the write.
+    temporary = target.with_name(target.name + "." + uuid4().hex + ".tmp")
     try:
         raw = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n"
         if len(raw) > 64_000:
             raise SettingsError("settings too large")
-        temporary.write_text(raw, encoding="utf-8")
+        with temporary.open("x", encoding="utf-8") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
         try:
             _validate(kind, payload, temporary)
         except InvalidOperation as exc:
