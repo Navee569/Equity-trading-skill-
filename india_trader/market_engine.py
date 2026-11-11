@@ -573,26 +573,43 @@ def main(argv=None):
         effective_settings = _settings(**saved_settings)
         engine = ContinuousMarketEngine(symbols, state_path=a.state,
                                         **effective_settings)
-        bridge = None
-        if a.command == "run":
-            from .market_stream_bridge import MarketStreamBridge
-            bridge = MarketStreamBridge(a.state)
-        try:
-            cycles = 0
-            while True:
-                if bridge:
-                    bridge.sync()
-                result = engine.cycle()
-                if bridge:
-                    bridge.sync()
-                print(json.dumps(result, allow_nan=False), flush=True)
-                cycles += 1
-                if a.command == "once" or a.max_cycles is not None and cycles >= a.max_cycles:
-                    return 0
-                clock_time.sleep(30)
-        finally:
-            if bridge:
-                bridge.stop()
+        # Only full_rotation_bridge owns the Upstox NIFTY 500 Full socket.
+        # A manually run scanner must not create a second watched-name socket.
+        restricted = tuple(symbols) if a.symbols or a.universe else None
+        cycles = 0
+        while True:
+            if a.command == "run":
+                from .nifty500_universe import current_nifty500_master
+                # Refresh current verified membership on every manual scanner
+                # cycle, without making an HTTP call in this control path.
+                membership = current_nifty500_master(
+                    Path(a.state).parent.parent.parent)
+                current = (sorted(membership) if restricted is None else
+                           [ticker for ticker in restricted if ticker in membership])
+                if not current:
+                    raise EngineError("NIFTY500_MEMBERSHIP_REQUIRED")
+                if current != engine.symbols:
+                    valid = set(current)
+                    engine.symbols = current
+                    engine.state["candidates"] = {
+                        t: row for t, row in engine.state["candidates"].items()
+                        if t in valid}
+                    engine.state["signals"] = [
+                        row for row in engine.state["signals"]
+                        if row.get("ticker") in valid]
+                    engine.state["broad_scanned_symbols"] = [
+                        t for t in engine.state.get("broad_scanned_symbols", [])
+                        if t in valid]
+                    engine.state["broad_cursor"] = 0
+                    engine.state["detail_cursor"] = 0
+                    engine.state["last_broad_slot"] = None
+                    engine.state["last_detail_slot"] = None
+            result = engine.cycle()
+            print(json.dumps(result, allow_nan=False), flush=True)
+            cycles += 1
+            if a.command == "once" or a.max_cycles is not None and cycles >= a.max_cycles:
+                return 0
+            clock_time.sleep(30)
     except KeyboardInterrupt:
         return 0
     except (EngineError, scanner.ScanError, DataError, OSError, ValueError, TypeError, KeyError) as exc:
