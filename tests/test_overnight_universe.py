@@ -259,10 +259,42 @@ class UniversePassTests(unittest.TestCase):
             self.assertEqual(result['completed'], 1)
             self.assertEqual(result['excluded'], 1)
             stage.assert_not_called()
-            self.assertFalse((root /
-                'trader/state/overnight/research/swing.json').exists())
+            report = json.loads((root /
+                'trader/state/overnight/research/swing.json').read_text())
+            self.assertEqual(report['universe_coverage'],
+                             {'total': 2, 'valid': 1, 'excluded': 1, 'complete': False})
+            self.assertFalse(report['orders_possible'])
             self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
                              ['overnight_batches'], [])
+
+    def test_incomplete_universe_saves_swing_research_without_staging(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TEST.NS\nFAIL.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            valid_history = fetch_source()
+            def history(ticker, cutoff):
+                if ticker == 'FAIL.NS':
+                    raise OSError('history unavailable')
+                return valid_history(ticker, cutoff)
+            with patch('india_trader.overnight_universe.clock_time.sleep'), \
+                 patch('india_trader.overnight_universe.stage') as stage:
+                result = once(root, now=now, manager=FakeManager(),
+                              history_fetcher=history, swing_only=True)
+            self.assertEqual(result['status'], 'INCOMPLETE_UNIVERSE')
+            self.assertEqual(result['staging']['swing'],
+                             'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING')
+            report = json.loads((root /
+                'trader/state/overnight/research/swing.json').read_text())
+            self.assertEqual(report['status'], 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY')
+            self.assertEqual(report['as_of'], '2026-11-03')
+            self.assertEqual(report['universe_coverage'],
+                             {'total': 2, 'valid': 1, 'excluded': 1, 'complete': False})
+            stage.assert_not_called()
 
     def test_missing_completed_cache_file_is_refetched_not_marked_complete(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:

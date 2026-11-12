@@ -401,6 +401,7 @@ export interface OvernightAccount {
 }
 export interface OvernightResearch {
   status: string; as_of?: string | null;
+  universe_coverage?: { total:number; valid:number; excluded:number; complete:boolean } | null;
   regime?: { state?: string } | null;
   ranked: { ticker:string; momentum_score?:number|null; rank?:number|null }[];
   ranked_count?: number;

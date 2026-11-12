@@ -258,6 +258,7 @@ def snapshot(root, now=None):
             research = {
                 "status": saved.get("status", "NOT_RUN"),
                 "as_of": saved.get("as_of"),
+                "universe_coverage": saved.get("universe_coverage"),
                 "regime": saved.get("regime"),
                 "ranked": ranks,
                 "ranked_count": rank_count,

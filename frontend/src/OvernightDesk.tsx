@@ -246,6 +246,11 @@ export default function OvernightDesk({data,strategy,token}:{
         <section className="card panel"><h2>Completed daily screening</h2>
           <span className="pill">{research?.status==='NOT_RUN' && automated && cycleState
             ? cycleState : research?.status||'NOT_RUN'}</span>
+          {research?.universe_coverage?.complete===false &&
+            <p className="hint" role="status">Partial Swing research only: validated history for
+              {' '+research.universe_coverage.valid+' of '+research.universe_coverage.total}
+              {' NIFTY 500 members; '+research.universe_coverage.excluded+' excluded.'}
+              {' No paper entries are staged from incomplete coverage.'}</p>}
           {research?.status==='NOT_RUN' && cycleState==='WAIT_FOR_FINAL_EOD' &&
             <p className="hint">Scheduled screening starts after the completed daily session is available at 18:00 IST. An eligible paper entry can fill only in a later completed session.</p>}
           <p className="hint">As of {research?.as_of||'not available'} · regime {research?.regime?.state||'unknown'}.

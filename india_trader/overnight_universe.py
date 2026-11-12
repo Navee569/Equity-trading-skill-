@@ -209,23 +209,13 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             return {'status': 'SCANNING', 'date': day.isoformat(), 'total': len(members),
                     'completed': len(manifest['completed']), 'excluded': len(manifest['excluded']),
                     'paper_only': True, 'orders_possible': False}
-        # A list of attempted-but-failed stocks is NOT complete universe
-        # screening. Do not produce Swing/Positional paper BUY or rebalance
-        # batches from rankings missing any member of the verified universe.
-        # The standalone protective SELL monitors continue independently.
-        if manifest['excluded']:
-            manifest['status'] = 'INCOMPLETE_UNIVERSE'
-            manifest['staging'] = {'reason': 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'}
-            _save(manifest_path, manifest)
-            return {'status': 'INCOMPLETE_UNIVERSE',
-                    'date': day.isoformat(), 'total': len(members),
-                    'completed': len(manifest['completed']),
-                    'excluded': len(manifest['excluded']),
-                    'staging': manifest['staging'],
-                    'paper_only': True, 'orders_possible': False}
+        # Missing histories prohibit paper staging, but validated members can
+        # still produce an explicitly incomplete, research-only screen.
+        incomplete = bool(manifest['excluded'])
         available = [name for name in members if name in manifest['completed']]
         if not available:
-            manifest['status'] = 'NO_VALID_HISTORY'
+            manifest['status'] = 'INCOMPLETE_UNIVERSE' if incomplete else 'NO_VALID_HISTORY'
+            manifest['staging'] = {'reason': 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'}
             _save(manifest_path, manifest)
             return manifest
         def cached_history(ticker, cutoff):
@@ -249,6 +239,22 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 continue
             if strategy == 'positional' and day.weekday() != cfg['positional']['review_weekday']:
                 continue
+            if incomplete and strategy != 'swing':
+                staged[strategy] = 'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING'
+                continue
+            report_path = root / 'trader/state/overnight/research' / (strategy + '.json')
+            coverage = {'total': len(members), 'valid': len(available),
+                        'excluded': len(manifest['excluded']), 'complete': not incomplete}
+            if incomplete and report_path.is_file():
+                try:
+                    previous = json.loads(report_path.read_text(encoding='utf-8'))
+                    if (previous.get('as_of') == day.isoformat() and
+                            previous.get('universe_coverage') == coverage and
+                            previous.get('status') == 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY'):
+                        staged[strategy] = 'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING'
+                        continue
+                except (OSError, ValueError, TypeError):
+                    pass
             held = snapshot(root, strategy)
             common = {'manager': cached, 'history_fetcher': cached_history,
                       'now': now, 'as_of': day}
@@ -259,9 +265,16 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             else:
                 report = positional_scan.screen_positional(available,
                     capital=held['initial_capital_inr'], paper_snapshot=held, **common)
-            report['universe_coverage'] = {'total': len(members),
-                'valid': len(available), 'excluded': len(manifest['excluded']),
-                'complete': True}
+            report['universe_coverage'] = coverage
+            if incomplete:
+                report['screen_status'] = report['status']
+                if report['status'] in ('SCANNED', 'RISK_OFF'):
+                    report['status'] = 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY'
+                report['orders_possible'] = False
+                report['entry_ready'] = False
+                _save(report_path, report)
+                staged[strategy] = 'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING'
+                continue
             field = 'signals' if strategy == 'swing' else 'proposals'
             if halted:
                 report[field] = [row for row in report[field]
@@ -282,7 +295,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                         report[field] = [row for row in report[field]
                                          if not _active_buy(row, strategy)]
                         staged[strategy] = 'AI_UNAVAILABLE_NO_NEW_BUYS'
-            _save(root / 'trader/state/overnight/research' / (strategy + '.json'), report)
+            _save(report_path, report)
             if report.get('as_of') != day.isoformat():
                 staged[strategy] = 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'
                 continue
@@ -305,7 +318,10 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             else:
                 staged[strategy] = 'SCREEN_' + report['status']
         manifest['staging'] = staged
-        if any(value.startswith('BLOCKED_') for value in staged.values()):
+        if incomplete:
+            manifest['staging']['reason'] = 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'
+            manifest['status'] = 'INCOMPLETE_UNIVERSE'
+        elif any(value.startswith('BLOCKED_') for value in staged.values()):
             manifest['status'] = 'STAGE_BLOCKED'
         elif any(value in RETRYABLE_STAGING - {
                 'RESEARCH_ONLY_NO_PAPER_ORDERS',
