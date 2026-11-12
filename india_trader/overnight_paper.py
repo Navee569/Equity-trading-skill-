@@ -44,6 +44,7 @@ RISK_POLICY = {
 }
 MAX_BATCHES = 365
 MAX_ACTIONS = 30
+MIN_SWING_COVERAGE_PCT = 95
 
 
 class OvernightError(ValueError):
@@ -199,6 +200,21 @@ def _report_actions(report, strategy, state, clock):
     status = report.get("status")
     if status not in (("SCANNED",) if strategy == "swing" else ("SCANNED", "RISK_OFF")):
         raise OvernightError("UNUSABLE_RESEARCH_VERDICT")
+    coverage = report.get("universe_coverage")
+    if strategy == "swing" and coverage is not None:
+        if not isinstance(coverage, dict):
+            raise OvernightError("INVALID_UNIVERSE_COVERAGE")
+        total, valid, excluded = (coverage.get(key) for key in
+                                  ("total", "valid", "excluded"))
+        if (any(type(value) is not int for value in (total, valid, excluded)) or
+                total < 1 or valid < 0 or excluded < 0 or valid + excluded != total or
+                coverage.get("complete") is not (excluded == 0)):
+            raise OvernightError("INVALID_UNIVERSE_COVERAGE")
+        eligible = valid * 100 >= total * MIN_SWING_COVERAGE_PCT
+        if coverage.get("paper_staging_eligible", eligible) is not eligible:
+            raise OvernightError("INVALID_UNIVERSE_COVERAGE")
+        if not eligible:
+            raise OvernightError("INSUFFICIENT_SWING_UNIVERSE_COVERAGE")
     session = _date(report.get("as_of"))
     created = _stamp(report.get("generated_at"))
     if created > clock or created < datetime.combine(session, time(18), IST) or (

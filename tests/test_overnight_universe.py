@@ -262,7 +262,8 @@ class UniversePassTests(unittest.TestCase):
             report = json.loads((root /
                 'trader/state/overnight/research/swing.json').read_text())
             self.assertEqual(report['universe_coverage'],
-                             {'total': 2, 'valid': 1, 'excluded': 1, 'complete': False})
+                             {'total': 2, 'valid': 1, 'excluded': 1,
+                              'complete': False, 'paper_staging_eligible': False})
             self.assertFalse(report['orders_possible'])
             self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
                              ['overnight_batches'], [])
@@ -293,8 +294,46 @@ class UniversePassTests(unittest.TestCase):
             self.assertEqual(report['status'], 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY')
             self.assertEqual(report['as_of'], '2026-11-03')
             self.assertEqual(report['universe_coverage'],
-                             {'total': 2, 'valid': 1, 'excluded': 1, 'complete': False})
+                             {'total': 2, 'valid': 1, 'excluded': 1,
+                              'complete': False, 'paper_staging_eligible': False})
             stage.assert_not_called()
+
+    def test_high_coverage_swing_subset_can_stage_paper_proposals(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            members = [f'TEST{index:02d}.NS' for index in range(19)] + ['FAIL.NS']
+            (root / 'trader/universe.txt').write_text('\n'.join(members) + '\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            valid_history = fetch_source()
+            def history(ticker, cutoff):
+                if ticker == 'FAIL.NS':
+                    raise OSError('history unavailable')
+                return valid_history('^NSEI' if ticker == '^NSEI' else 'TEST.NS', cutoff)
+            with patch('india_trader.overnight_universe.clock_time.sleep'):
+                result = once(root, now=now, manager=FakeManager(),
+                              history_fetcher=history, swing_only=True)
+            self.assertEqual(result['status'], 'COMPLETE_WITH_EXCLUSIONS')
+            self.assertEqual(result['staging']['swing'], 'STAGED')
+            report = json.loads((root /
+                'trader/state/overnight/research/swing.json').read_text())
+            self.assertEqual(report['status'], 'SCANNED')
+            self.assertEqual(report['universe_coverage'],
+                             {'total': 20, 'valid': 19, 'excluded': 1,
+                              'complete': False, 'paper_staging_eligible': True})
+            ledger = json.loads(ledger_path(root, 'swing').read_text())
+            self.assertTrue(ledger['overnight_batches'])
+            self.assertTrue(all(action['ticker'] != 'FAIL.NS'
+                for batch in ledger['overnight_batches'] for action in batch['actions']))
+            below_floor = {**report, 'universe_coverage':
+                {'total': 20, 'valid': 18, 'excluded': 2, 'complete': False,
+                 'paper_staging_eligible': False}}
+            with self.assertRaisesRegex(overnight_paper.OvernightError,
+                                        'INSUFFICIENT_SWING_UNIVERSE_COVERAGE'):
+                overnight_paper.stage(root, 'swing', below_floor, now=now)
 
     def test_missing_completed_cache_file_is_refetched_not_marked_complete(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:

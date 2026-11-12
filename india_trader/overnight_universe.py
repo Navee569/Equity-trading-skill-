@@ -1,7 +1,8 @@
 """Resumable, sequential NSE universe history pass for both overnight strategies.
 
-One immutable completed session is examined at a time. No partial universe may
-produce a paper batch, and this worker never connects to a trading endpoint.
+One immutable completed session is examined at a time. Swing paper staging may
+use a clearly labeled validated subset above the coverage floor. This worker
+never connects to a trading endpoint.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from .market_scanner import trading_day
 from .nifty500_universe import load_nifty500_master
 from .market_data_manager import MarketDataManager
 from .overnight_settings import load as settings_load
-from .overnight_paper import _path, snapshot, stage
+from .overnight_paper import _path, snapshot, stage, MIN_SWING_COVERAGE_PCT
 from .paper_lifecycle import _state_lock
 from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan
@@ -213,6 +214,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         # still produce an explicitly incomplete, research-only screen.
         incomplete = bool(manifest['excluded'])
         available = [name for name in members if name in manifest['completed']]
+        partial_swing_allowed = (incomplete and
+            len(available) * 100 >= len(members) * MIN_SWING_COVERAGE_PCT)
         if not available:
             manifest['status'] = 'INCOMPLETE_UNIVERSE' if incomplete else 'NO_VALID_HISTORY'
             manifest['staging'] = {'reason': 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'}
@@ -244,8 +247,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 continue
             report_path = root / 'trader/state/overnight/research' / (strategy + '.json')
             coverage = {'total': len(members), 'valid': len(available),
-                        'excluded': len(manifest['excluded']), 'complete': not incomplete}
-            if incomplete and report_path.is_file():
+                        'excluded': len(manifest['excluded']), 'complete': not incomplete,
+                        'paper_staging_eligible': not incomplete or partial_swing_allowed}
+            if incomplete and not partial_swing_allowed and report_path.is_file():
                 try:
                     previous = json.loads(report_path.read_text(encoding='utf-8'))
                     if (previous.get('as_of') == day.isoformat() and
@@ -266,7 +270,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 report = positional_scan.screen_positional(available,
                     capital=held['initial_capital_inr'], paper_snapshot=held, **common)
             report['universe_coverage'] = coverage
-            if incomplete:
+            if incomplete and not partial_swing_allowed:
                 report['screen_status'] = report['status']
                 if report['status'] in ('SCANNED', 'RISK_OFF'):
                     report['status'] = 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY'
@@ -318,7 +322,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             else:
                 staged[strategy] = 'SCREEN_' + report['status']
         manifest['staging'] = staged
-        if incomplete:
+        if incomplete and (not partial_swing_allowed or 'swing' not in staged):
             manifest['staging']['reason'] = 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'
             manifest['status'] = 'INCOMPLETE_UNIVERSE'
         elif any(value.startswith('BLOCKED_') for value in staged.values()):
@@ -329,7 +333,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                  for value in staged.values()):
             manifest['status'] = 'SCREEN_BLOCKED'
         else:
-            manifest['status'] = 'COMPLETE'
+            manifest['status'] = 'COMPLETE_WITH_EXCLUSIONS' if incomplete else 'COMPLETE'
         _save(manifest_path, manifest)
         return {'status': manifest['status'], 'date': day.isoformat(), 'total': len(members),
                 'completed': len(available), 'excluded': len(manifest['excluded']),
