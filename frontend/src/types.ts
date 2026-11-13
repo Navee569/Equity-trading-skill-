@@ -412,9 +412,16 @@ export interface OvernightResearch {
   skipped: { ticker?:string; reason:string }[];
   backtest_ready: false;
 }
+export interface OvernightResearchAttempt {
+  requested_session:string; attempted_at:string; status:string;
+  as_of?:string|null; reason?:string|null;
+  benchmark_error_category?:string|null;
+  universe_coverage?:OvernightResearch['universe_coverage'];
+}
 export interface OvernightView {
   status:string; paper_only:true; orders_possible:false;
   account:OvernightAccount|null; research:OvernightResearch|null;
+  last_research_attempt?:OvernightResearchAttempt|null;
   backtest:{
     status:string;reason?:string;acceptance?:string;source_sha256?:string;
     curve?:{session:string;equity_inr:number}[];
