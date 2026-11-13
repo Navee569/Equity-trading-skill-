@@ -93,6 +93,7 @@ class UniversePassTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder)
             (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TEST.NS\\n'.replace('\\n', '\n'))
             (root / 'trader/settings/overnight_automation.json').write_text(
                 json.dumps({**DEFAULT, 'universe_enabled': True}))
             now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
