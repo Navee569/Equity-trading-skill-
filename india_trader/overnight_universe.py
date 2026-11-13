@@ -66,7 +66,7 @@ def _save_research_attempt(report_path, report, day, now):
     if report.get('as_of') not in (None, day.isoformat()):
         attempt['reason'] = 'BENCHMARK_SESSION_MISMATCH'
     _save(report_path.with_name('swing-latest-attempt.json'), attempt)
-    current = (report.get('status') == 'SCANNED' and
+    current = (report.get('status') in ('SCANNED', 'RISK_OFF') and
                report.get('as_of') == day.isoformat())
     if not current and report_path.is_file():
         # Only preserve a completed successful scan; do not silently promote
@@ -76,7 +76,7 @@ def _save_research_attempt(report_path, report, day, now):
         if report_path.stat().st_size > 2_000_000:
             raise ValueError('RESEARCH_REPORT_OVERSIZED')
         previous = json.loads(report_path.read_text(encoding='utf-8'))
-        if (previous.get('status') == 'SCANNED' and
+        if (previous.get('status') in ('SCANNED', 'RISK_OFF') and
                 isinstance(previous.get('as_of'), str)):
             return
     _save(report_path, report)
