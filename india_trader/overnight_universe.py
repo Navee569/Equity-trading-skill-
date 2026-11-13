@@ -61,6 +61,7 @@ def _save_research_attempt(report_path, report, day, now):
         'as_of': report.get('as_of'),
         'reason': report.get('reason'),
         'benchmark_error_category': report.get('benchmark_error_category'),
+        'benchmark_provider_attempts': report.get('benchmark_provider_attempts', []),
         'universe_coverage': report.get('universe_coverage'),
     }
     if report.get('as_of') not in (None, day.isoformat()):
