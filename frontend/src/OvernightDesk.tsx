@@ -243,7 +243,7 @@ export default function OvernightDesk({data,strategy,token}:{
           research-only; no automatic profit-taking SELL was submitted.</p>}
         {!!protection?.entry_events?.length && <p className="hint">
           Latest next-session paper execution: {protection.entry_events.slice(-5).map(
-            e=>(e.ticker||'batch')+': '+e.status).join('; ')}
+            e=>(e.ticker||'batch')+': '+e.status+(e.reason?' ('+e.reason+')':'')).join('; ')}
         </p>}
       </section>}
       <div className="two-col">
@@ -258,6 +258,10 @@ export default function OvernightDesk({data,strategy,token}:{
             {latestAttempt.reason ? ' Reason: '+latestAttempt.reason+'.' : ''}
             {latestAttempt.benchmark_error_category
               ? ' Benchmark failure: '+latestAttempt.benchmark_error_category+'.' : ''}
+            {!!latestAttempt.benchmark_provider_attempts?.length &&
+              ' Provider attempts: '+latestAttempt.benchmark_provider_attempts.map(
+                p=>(p.source||'Unknown')+' '+(p.status||'UNKNOWN')+
+                (p.reason?' ('+p.reason+')':'')).join('; ')+'.'}
           </p>}
           {attemptCoverage?.complete===false &&
             <p className="hint" role="status">Partial Swing history: usable daily history for
