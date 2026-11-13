@@ -171,7 +171,14 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             outcomes.append({"ticker": ticker, "status": "ONLY_RESEARCH_BUYS_SUPPORTED"})
             continue
         if order is not None and order["status"] in ("FILLED", "REJECTED", "CANCELLED"):
-            outcomes.append({"ticker": ticker, "status": order["status"]})
+            outcome = {"ticker": ticker, "status": order["status"]}
+            if order["status"] == "CANCELLED":
+                reason = next((event.get("reason") for event in reversed(state["events"])
+                               if event.get("kind") == "CANCELLED" and
+                               event.get("order_id") == identifier), None)
+                if isinstance(reason, str):
+                    outcome["reason"] = reason
+            outcomes.append(outcome)
             continue
         from .nifty500_universe import current_nifty500_master
         try:

@@ -89,6 +89,47 @@ class UniversePassTests(unittest.TestCase):
             self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())['overnight_batches'], [])
             self.assertFalse((root / 'trader/state/overnight/research/positional.json').exists())
 
+    def test_blocked_swing_retry_preserves_last_good_research_and_exposes_attempt(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TEST.NS\\n'.replace('\\n', '\n'))
+            (root / 'trader/settings/overnight_automation.json').write_text(
+                json.dumps({**DEFAULT, 'universe_enabled': True}))
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            original = once(root, now=now, manager=FakeManager(),
+                            history_fetcher=fetch_source(),
+                            research_only=True, swing_only=True)
+            self.assertEqual(original['status'], 'COMPLETE')
+            saved_path = root / 'trader/state/overnight/research/swing.json'
+            original_bytes = saved_path.read_bytes()
+            blocked = {
+                'status': 'BLOCKED', 'as_of': None,
+                'reason': 'BENCHMARK_UNAVAILABLE_OR_INVALID',
+                'benchmark_error_category': 'FeedUnavailable',
+                'benchmark_provider_attempts': [
+                    {'source': 'UPSTOX', 'status': 'FAILED', 'reason': 'HTTP'}],
+                'orders_possible': False,
+            }
+            with patch('india_trader.overnight_universe.swing_scan.screen_swing',
+                       return_value=blocked):
+                retry = once(root, now=now, manager=FakeManager(),
+                             history_fetcher=fetch_source(),
+                             research_only=True, swing_only=True)
+            self.assertEqual(retry['status'], 'SCREEN_BLOCKED')
+            self.assertEqual(saved_path.read_bytes(), original_bytes)
+            attempt = json.loads((saved_path.parent /
+                                  'swing-latest-attempt.json').read_text())
+            self.assertEqual(attempt['requested_session'], '2026-11-03')
+            self.assertEqual(attempt['status'], 'BLOCKED')
+            self.assertEqual(attempt['benchmark_error_category'], 'FeedUnavailable')
+            self.assertEqual(attempt['benchmark_provider_attempts'][0]['source'],
+                             'UPSTOX')
+            self.assertEqual(attempt['universe_coverage']['valid'], 1)
+            self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
+                             ['overnight_batches'], [])
+
     def test_worker_refreshes_dashboard_data_token_between_passes(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder, \
                 patch('india_trader.overnight_universe._BASE_CREDENTIAL_ENV', {}), \

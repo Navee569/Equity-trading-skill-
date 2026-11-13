@@ -48,6 +48,41 @@ def _save(path, value):
     _atomic_bytes(path, json.dumps(value, sort_keys=True, allow_nan=False).encode())
 
 
+def _save_research_attempt(report_path, report, day, now):
+    """Preserve the last usable Swing result when a fresh attempt is blocked.
+
+    An older SCANNED report is historical display data only. Paper staging
+    always uses the current in-memory report and never this preserved file.
+    """
+    attempt = {
+        'requested_session': day.isoformat(),
+        'attempted_at': now.isoformat(),
+        'status': report.get('status'),
+        'as_of': report.get('as_of'),
+        'reason': report.get('reason'),
+        'benchmark_error_category': report.get('benchmark_error_category'),
+        'benchmark_provider_attempts': report.get('benchmark_provider_attempts', []),
+        'universe_coverage': report.get('universe_coverage'),
+    }
+    if report.get('as_of') not in (None, day.isoformat()):
+        attempt['reason'] = 'BENCHMARK_SESSION_MISMATCH'
+    _save(report_path.with_name('swing-latest-attempt.json'), attempt)
+    current = (report.get('status') in ('SCANNED', 'RISK_OFF') and
+               report.get('as_of') == day.isoformat())
+    if not current and report_path.is_file():
+        # Only preserve a completed successful scan; do not silently promote
+        # an old or blocked attempt into today's actionable research.
+        if report_path.is_symlink():
+            raise ValueError('RESEARCH_REPORT_SYMLINK')
+        if report_path.stat().st_size > 2_000_000:
+            raise ValueError('RESEARCH_REPORT_OVERSIZED')
+        previous = json.loads(report_path.read_text(encoding='utf-8'))
+        if (previous.get('status') in ('SCANNED', 'RISK_OFF') and
+                isinstance(previous.get('as_of'), str)):
+            return
+    _save(report_path, report)
+
+
 def _source_day(now):
     """Select a recent, verified completed session; never rewind for years.
 
@@ -276,7 +311,10 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                     report['status'] = 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY'
                 report['orders_possible'] = False
                 report['entry_ready'] = False
-                _save(report_path, report)
+                if strategy == 'swing':
+                    _save_research_attempt(report_path, report, day, now)
+                else:
+                    _save(report_path, report)
                 staged[strategy] = 'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING'
                 continue
             field = 'signals' if strategy == 'swing' else 'proposals'
@@ -299,7 +337,10 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                         report[field] = [row for row in report[field]
                                          if not _active_buy(row, strategy)]
                         staged[strategy] = 'AI_UNAVAILABLE_NO_NEW_BUYS'
-            _save(report_path, report)
+            if strategy == 'swing':
+                _save_research_attempt(report_path, report, day, now)
+            else:
+                _save(report_path, report)
             if report.get('as_of') != day.isoformat():
                 staged[strategy] = 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'
                 continue

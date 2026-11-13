@@ -175,6 +175,21 @@ class SwingEntryModelTests(TestCase):
         self.assertEqual(state["positions"][0]["quantity"], prior_qty)
         self.assertEqual(state["overnight_batches"][0]["status"], "SETTLED")
 
+    def test_cancelled_buy_reports_persisted_cancellation_reason(self):
+        swing_protection.once(self.root, now=NEXT, manager=self.tape(depth=None))
+        self.assertEqual(self.state()["orders"][0]["status"], "PENDING")
+        later = NEXT + timedelta(seconds=20)
+        max_gap = self.entry + (self.entry - self.stop) / 2
+        swing_protection.once(self.root, now=later,
+                              manager=self.tape(at=later, price=max_gap + 1))
+        self.assertEqual(self.state()["orders"][0]["status"], "CANCELLED")
+        checked = swing_protection.once(
+            self.root, now=later + timedelta(seconds=10),
+            manager=self.tape(at=later + timedelta(seconds=10)))
+        self.assertTrue(any(row["status"] == "CANCELLED" and
+                            row.get("reason") == "SWING_ENTRY_GAP_EXCEEDED"
+                            for row in checked["entry_events"]), checked["entry_events"])
+
     def test_global_halt_prevents_new_buy(self):
         set_control(control_path(self.root/"trader/state/paper-lifecycle.json"),
                     True,"test halt",NEXT)
