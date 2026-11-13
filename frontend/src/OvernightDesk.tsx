@@ -111,6 +111,10 @@ export default function OvernightDesk({data,strategy,token}:{
   const daily=account?.accounting.daily||[];
   const batches=account?.batches||[];
   const signals=research?.signals||[];
+  const latestAttempt = strategy==='swing'?view?.last_research_attempt:null;
+  const attemptCoverage = latestAttempt?.universe_coverage || research?.universe_coverage;
+  const previousResult = Boolean(latestAttempt && research?.as_of &&
+    latestAttempt.requested_session!==research.as_of);
   return <div className="overnight-desk">
     <section className="card panel">
       <span className="eyebrow">ISOLATED OVERNIGHT · PAPER ONLY</span>
@@ -244,18 +248,32 @@ export default function OvernightDesk({data,strategy,token}:{
       </section>}
       <div className="two-col">
         <section className="card panel"><h2>Completed daily screening</h2>
-          <span className="pill">{research?.status==='NOT_RUN' && automated && cycleState
-            ? cycleState : research?.status||'NOT_RUN'}</span>
-          {research?.universe_coverage?.complete===false &&
-            <p className="hint" role="status">Partial Swing screen: usable daily history for
-              {' '+research.universe_coverage.valid+' of '+research.universe_coverage.total}
-              {' NIFTY 500 members; '+research.universe_coverage.excluded+' excluded.'}
-              {research.universe_coverage.paper_staging_eligible
-                ? ' Paper proposals may use the validated subset, subject to the usual data and risk gates.'
+          <span className="pill">{latestAttempt?.status||
+            (research?.status==='NOT_RUN' && automated && cycleState
+              ? cycleState : research?.status||'NOT_RUN')}</span>
+          {latestAttempt && <p className="hint" role="status">
+            Latest attempted completed session: {latestAttempt.requested_session}
+            {' · checked '+latestAttempt.attempted_at}
+            {' · '+latestAttempt.status}.
+            {latestAttempt.reason ? ' Reason: '+latestAttempt.reason+'.' : ''}
+            {latestAttempt.benchmark_error_category
+              ? ' Benchmark failure: '+latestAttempt.benchmark_error_category+'.' : ''}
+          </p>}
+          {attemptCoverage?.complete===false &&
+            <p className="hint" role="status">Partial Swing history: usable daily history for
+              {' '+attemptCoverage.valid+' of '+attemptCoverage.total}
+              {' index members; '+attemptCoverage.excluded+' excluded.'}
+              {attemptCoverage.paper_staging_eligible
+                ? ' Coverage passes 95%, but a valid benchmark and all other safety checks are still required.'
                 : ' Coverage is below the 95% paper-staging floor; research only.'}</p>}
+          {previousResult && <p className="hint" role="status">
+            Last saved successful result is from {research?.as_of}. These older
+            proposals are historical only; a blocked newer scan cannot create
+            fresh BUY authorization from them.
+          </p>}
           {research?.status==='NOT_RUN' && cycleState==='WAIT_FOR_FINAL_EOD' &&
             <p className="hint">Scheduled screening starts after the completed daily session is available at 18:00 IST. An eligible paper entry can fill only in a later completed session.</p>}
-          <p className="hint">As of {research?.as_of||'not available'} · regime {research?.regime?.state||'unknown'}.
+          <p className="hint">Saved research as of {research?.as_of||'not available'} · regime {research?.regime?.state||'unknown'}.
             Price and corporate-action provenance may be unverified.</p>
           {signals.length>0?<div className="table-scroll"><table><thead><tr><th>Ticker</th><th>Setup/action</th><th>Reference close</th><th>Shares</th></tr></thead>
             <tbody>{signals.slice(0,20).map((x,i)=><tr key={String(x.ticker)+'-'+i}>
