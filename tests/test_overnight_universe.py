@@ -108,6 +108,8 @@ class UniversePassTests(unittest.TestCase):
                 'status': 'BLOCKED', 'as_of': None,
                 'reason': 'BENCHMARK_UNAVAILABLE_OR_INVALID',
                 'benchmark_error_category': 'FeedUnavailable',
+                'benchmark_provider_attempts': [
+                    {'source': 'UPSTOX', 'status': 'FAILED', 'reason': 'HTTP'}],
                 'orders_possible': False,
             }
             with patch('india_trader.overnight_universe.swing_scan.screen_swing',
@@ -122,6 +124,8 @@ class UniversePassTests(unittest.TestCase):
             self.assertEqual(attempt['requested_session'], '2026-11-03')
             self.assertEqual(attempt['status'], 'BLOCKED')
             self.assertEqual(attempt['benchmark_error_category'], 'FeedUnavailable')
+            self.assertEqual(attempt['benchmark_provider_attempts'][0]['source'],
+                             'UPSTOX')
             self.assertEqual(attempt['universe_coverage']['valid'], 1)
             self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
                              ['overnight_batches'], [])
