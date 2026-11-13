@@ -375,7 +375,7 @@ export interface OvernightAccount {
     readiness?:string;readiness_reason?:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
-    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];
+    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number;reason?:string}[];
     research_target_observations?:{ticker:string;status:string}[];
     last_exit_trigger_at?:string|null;last_exit_fill_at?:string|null;
     last_exit_source_quote_at?:string|null;cycle_duration_ms?:number|null}|null;
@@ -384,7 +384,7 @@ export interface OvernightAccount {
     readiness?:string;readiness_reason?:string;
     alerts:{ticker:string;status:string}[];
     pending_exits:{ticker:string;remaining:number;status:string}[];
-    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number}[];
+    fills:number;entry_events?:{ticker?:string;status:string;quantity?:number;reason?:string}[];
     research_target_observations?:{ticker:string;status:string}[];
     last_exit_trigger_at?:string|null;last_exit_fill_at?:string|null;
     last_exit_source_quote_at?:string|null;cycle_duration_ms?:number|null}|null;
@@ -416,6 +416,7 @@ export interface OvernightResearchAttempt {
   requested_session:string; attempted_at:string; status:string;
   as_of?:string|null; reason?:string|null;
   benchmark_error_category?:string|null;
+  benchmark_provider_attempts?:{source?:string;status?:string;reason?:string}[];
   universe_coverage?:OvernightResearch['universe_coverage'];
 }
 export interface OvernightView {
