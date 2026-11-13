@@ -238,6 +238,11 @@ def snapshot(root, now=None):
             saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
                                 2_000_000)
             saved = saved or {}
+            swing_attempt = None
+            if strategy == "swing":
+                swing_attempt = _json_state(
+                    root / "trader/state/overnight/research/swing-latest-attempt.json",
+                    16_000)
             original_ranks = saved.get("ranked")
             if isinstance(original_ranks, list):
                 ranks = original_ranks[:30]
@@ -336,7 +341,8 @@ def snapshot(root, now=None):
             overnight_projection[strategy] = {
                 "status": "ACTIVE", "strategy": strategy, "paper_only": True,
                 "orders_possible": False, "account": overnight_account,
-                "research": research, "backtest": backtest,
+                "research": research, "last_research_attempt": swing_attempt,
+                "backtest": backtest,
             }
         except (OSError, ValueError, TypeError, KeyError) as exc:
             errors.append(strategy + " overnight account: " + type(exc).__name__)
