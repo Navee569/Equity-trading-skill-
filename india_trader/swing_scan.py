@@ -288,6 +288,14 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
         # Even third-party parser failures block the full screen safely.
         result["reason"] = "BENCHMARK_UNAVAILABLE_OR_INVALID"
         result["benchmark_error_category"] = type(exc).__name__
+        # Persist provider names and failure categories, never credentials or
+        # arbitrary exception messages from external feeds.
+        attempts = getattr(exc, "attempts", None)
+        if isinstance(attempts, list):
+            result["benchmark_provider_attempts"] = [
+                {key: row[key] for key in ("source", "status", "reason")
+                 if isinstance(row.get(key), str)}
+                for row in attempts[:5] if isinstance(row, dict)]
         return result
     candidates = []
     for ticker in tickers:
