@@ -11,6 +11,7 @@ No mutation, optimization, live orders or invented EOD-to-morning fills.
 from __future__ import annotations
 
 from collections import defaultdict
+from bisect import bisect_right
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -147,12 +148,16 @@ class Point3Dataset:
                 ("^NIFTY500","^NSEI","^INDIAVIX")):
             fail("BOTH_STRATEGY_BENCHMARK_AND_VIX_SERIES_REQUIRED")
         self.daily = {}
+        self._dates = {}
+        self._cache_day = None
+        self._daily_cache = {}
         for ticker, rows in daily.items():
             if ticker not in ("^NIFTY500","^NSEI","^INDIAVIX") and (
                     not ticker.endswith(".NS")):
                 fail("NON_NSE_HISTORICAL_STOCK")
             _assert_dates(rows)
             self.daily[ticker] = deepcopy(rows)
+            self._dates[ticker] = tuple(_as_date(x) for x in rows)
         self.eligibility = source["NSE_ELIGIBILITY"].get("sessions")
         self.adjustments = source["CORPORATE_ADJUSTMENTS"].get("sessions")
         self.five_min = source["FIVE_MINUTE_OHLCV"].get("sessions")
@@ -182,17 +187,27 @@ class Point3Dataset:
         rows = self.daily.get(ticker)
         if rows is None:
             fail("MISSING_HISTORICAL_STOCK_OR_INDEX_SERIES")
+        if decision.date() != self._cache_day:
+            self._cache_day = decision.date()
+            self._daily_cache.clear()
+        key = (ticker,cutoff,decision)
+        if key in self._daily_cache:
+            return deepcopy(self._daily_cache[key])
+        boundary = bisect_right(self._dates[ticker],cutoff)
+        if boundary == 0 or (need_current and
+                             self._dates[ticker][boundary-1] != cutoff):
+            fail("MISSING_COMPLETED_ASOF_BAR_FOR_RESEARCH_DECISION")
+        # The identical 400 completed candles are sufficient for the exact
+        # pinned 260-bar swing and 252-session Clenow/momentum strategies;
+        # this avoids scanning 20 years of earlier prices for every symbol
+        # on every 18:30 historical research pass.
         result = []
-        for item in rows:
-            as_of = _as_date(item)
-            if as_of > cutoff:
-                break
+        for item in rows[max(0,boundary-400):boundary]:
             _release(item, decision)
             result.append({key:item[key] for key in (
                 "date","open","high","low","close","volume")})
-        if need_current and (not result or result[-1]["date"] != cutoff.isoformat()):
-            fail("MISSING_COMPLETED_ASOF_BAR_FOR_RESEARCH_DECISION")
-        return result
+        self._daily_cache[key]=result
+        return deepcopy(result)
 
     def current_members_and_bars(self, d, decision):
         members = self.members_at(decision)
