@@ -65,6 +65,10 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     for ticker in symbols:
         if ticker not in histories:
             flags.pop(ticker, None)
+    # Every constituent must have a dated eligibility record, including
+    # those deliberately excluded by surveillance. Otherwise the survivor
+    # set could be scored as though excluded stocks never existed.
+    missing_eligibility = sorted(set(symbols) - set(flags))
     original = paper_snapshot.get("position_records")
     if not isinstance(original, list):
         raise MomentumError("VERSIONED_POSITIONS_SNAPSHOT_REQUIRED")
@@ -91,14 +95,16 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     result["missing_history"] = missing
     result["verified_history_count"] = len(histories) - len(
         [name for name in histories if name not in symbols])
+    invalid_members = set(missing) | set(missing_eligibility)
+    result["missing_eligibility"] = missing_eligibility
     result["universe_coverage"] = {
-        "total": len(symbols), "valid": len(symbols) - len(missing),
-        "excluded": len(missing), "complete": not missing,
-        "paper_staging_eligible": not missing,
+        "total": len(symbols), "valid": len(symbols) - len(invalid_members),
+        "excluded": len(invalid_members), "complete": not invalid_members,
+        "paper_staging_eligible": not invalid_members,
     }
     # New orders require full member coverage; missing observations never
     # become a positive score or quiet eligibility pass.
-    if missing:
+    if invalid_members:
         result["status"] = "INCOMPLETE_UNIVERSE_RESEARCH_ONLY"
         result["proposals"] = [row for row in result["proposals"]
                                if row["change_shares"] < 0]
