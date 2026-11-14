@@ -92,6 +92,11 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         if broker.position(ticker) or broker.pending(ticker, "BUY"):
             raise ORBGeminiError("ORB_ALREADY_HELD_OR_PENDING")
         watch, selected = _selected(lifecycle, now, clean, raw)
+        from .orb_macro_blackout import entry_clear
+        macro = entry_clear(now.date(), root=root, now=now)
+        # The risk-permission is held in the candidate paper ledger for
+        # final atomic fill revalidation. Blackout failures block BUY only.
+        state["orb_gemini_macro_proof"] = macro
         snap = _verified_snapshot(
             lifecycle.manager, ticker, now,
             max_quote_age=min(10, lifecycle.cfg["max_quote_age_seconds"]),
