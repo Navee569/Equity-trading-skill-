@@ -849,13 +849,19 @@ def audit_replayed_buy_signals(data, generated, evidence):
                 # timing of the original market engine, baseline AI vote,
                 # additional 1m candle, all macro blackout statuses or
                 # actual cash-reservation permission.
-                if label=="gemini":
+                if (label=="gemini" and
+                        archive_quote.get("entry_ready") is True and
+                        archive_quote.get("provider") in ("UPSTOX","FYERS")):
+                    # Only signed broker quote-readiness status may authorize
+                    # the exact original spread, entry-clock and gap checks.
+                    # Never synthesize entry_ready=True from an L1 bid/ask.
                     from .orb_gemini import entry_quote
                     try:
                         entry_quote({
                             "time":archive_quote["time"],
                             "ticker":row["ticker"],
                             "provider":archive_quote["provider"],
+                            "entry_ready":archive_quote["entry_ready"],
                             "bid":archive_quote["bid"],
                             "ask":archive_quote["ask"],
                             "price":row["price_inr"],
@@ -871,6 +877,8 @@ def audit_replayed_buy_signals(data, generated, evidence):
                     "reason":(
                         "BASELINE_INTRADAY_1MIN_AI_AND_FINAL_ENTRY_GATES_UNAUDITED"
                         if label=="baseline" else
+                        "GEMINI_INTRADAY_QUOTE_READINESS_MACRO_1MIN_AND_RISK_GATES_UNAUDITED"
+                        if archive_quote.get("entry_ready") is not True else
                         "GEMINI_INTRADAY_MACRO_1MIN_AND_FINAL_RISK_GATES_UNAUDITED"),
                     "price_only_or_initial_quote_validation_is_not_entry_proof":True,
                 })
