@@ -222,6 +222,8 @@ class LocalPaperBroker:
                  "submitted_at": now.isoformat(), "paper_only": True}
         position = self.position(order["ticker"]) if order["side"] == "SELL" else None
         horizon = horizon_for_ledger(self.state)
+        from .strategy_contracts import align_uncommitted_exit_plan
+        align_uncommitted_exit_plan(order, position, horizon)
         stamp(order, horizon, source=position)
         # F01: pin new effective execution fees only for NEW Gemini orders.
         # Pre-upgrade pending and legacy orders retain the old paper tariff.
