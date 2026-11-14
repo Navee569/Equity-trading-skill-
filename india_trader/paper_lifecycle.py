@@ -89,11 +89,21 @@ def load_config(path=None):
               "max_volume_participation_pct", "slippage_bps_per_side",
               "modeled_cost_bps_per_side", "fixed_fee_inr_per_fill", "risk_fee_buffer_inr",
               "cost_schedule", "reward_risk", "trailing_pct", "flat_by_ist", "poll_seconds",
-              "risk_limits", "tick_size_assumed_inr"}
-    if not wanted - {"ai_debate_enabled", "max_sector_exposure_pct", "tick_size_assumed_inr"} <= set(cfg) <= wanted or \
+              "risk_limits", "tick_size_assumed_inr",
+              "intraday_strategy_version"}
+    if not wanted - {"ai_debate_enabled", "max_sector_exposure_pct",
+                     "tick_size_assumed_inr", "intraday_strategy_version"} <= set(cfg) <= wanted or \
             cfg["mode"] != "PAPER_ONLY":
         raise LifecycleError("paper-only lifecycle config schema required")
     cfg.setdefault("ai_debate_enabled", False)
+    from .strategy_contracts import CANDIDATES, LEGACY
+    cfg.setdefault("intraday_strategy_version", LEGACY["intraday"])
+    if cfg["intraday_strategy_version"] not in (
+            CANDIDATES["intraday"], LEGACY["intraday"]):
+        raise LifecycleError("UNKNOWN_INTRADAY_PROFILE")
+    if (cfg["intraday_strategy_version"] == CANDIDATES["intraday"] and
+            cfg["ai_debate_enabled"] is True):
+        raise LifecycleError("GEMINI_ORB_REQUIRES_DIRECT_RULE_BASED_ENTRY")
     if type(cfg["ai_debate_enabled"]) is not bool:
         raise LifecycleError("ai_debate_enabled must be true or false")
     cfg.setdefault("max_sector_exposure_pct", 30)
@@ -504,6 +514,10 @@ class PaperLifecycle:
                 "exit_plan": plan, "time_machine": gate}
 
     def _exit_one(self, state, position, now, report, clock_fn=None):
+        from .strategy_contracts import CANDIDATES
+        if position.get("strategy_version") == CANDIDATES["intraday"]:
+            from .intraday_orb_execution import exit_one
+            return exit_one(self, state, position, now, report, clock_fn=clock_fn)
         broker = self._broker(state)
         ticker = position["ticker"]
         try:
@@ -931,6 +945,15 @@ class PaperLifecycle:
         clock_fn = self.now_fn if now is None else None
         now = (self.now_fn() if now is None else now).astimezone(IST)
         state = _state(self.state_path, self.cfg)
+        from .strategy_contracts import CANDIDATES, LEGACY, contract
+        active = self.cfg["intraday_strategy_version"]
+        if state.get("active_strategy_version", LEGACY["intraday"]) != active:
+            # Explicit configuration is the only new-profile activation.
+            # Historical fills/trades retain their own stamped contracts;
+            # no capital reset, mark rewrite or old stop conversion.
+            state["active_strategy_version"] = active
+            state["active_policy_versions"] = contract("intraday", active)
+            _save(self.state_path, state)
         broker = self._broker(state)
         report = {"at": now.isoformat(), "mode": "PAPER_ONLY", "fills": [],
                   "entry_wait": [], "entry_blocked": [], "exit_data_unavailable": [],
@@ -943,9 +966,16 @@ class PaperLifecycle:
             for position in list(state["positions"]):
                 self._exit_one(state, position, now, report, clock_fn=clock_fn)
         elif state["positions"]:
-            report["exit_data_unavailable"] = [{"ticker": p["ticker"],
-                                                 "reason": "MARKET_CLOSED_POSITION_OPEN"}
-                                                for p in state["positions"]]
+            # A missing session/market-data feed cannot erase the 15:05
+            # time-exit obligation. Persist Gemini SELL intent if needed;
+            # local broker must still verify market data before any fill.
+            for position in list(state["positions"]):
+                if (position.get("strategy_version") == CANDIDATES["intraday"]
+                        and now.time() >= time(15, 5)):
+                    self._exit_one(state, position, now, report, clock_fn=clock_fn)
+            report["exit_data_unavailable"].extend(
+                {"ticker": p["ticker"], "reason": "MARKET_CLOSED_POSITION_OPEN"}
+                for p in state["positions"])
         # Exit protection above is independent of index membership. Every
         # NEW or pending paper BUY below requires current official NIFTY 500
         # membership; no broad NSE master, stale file or network fallback.
@@ -1004,14 +1034,25 @@ class PaperLifecycle:
                 continue
             try:
                 snap = _verified_snapshot(self.manager, order["ticker"], now,
-                                          self.cfg["max_quote_age_seconds"],
+                                          (min(10, self.cfg["max_quote_age_seconds"])
+                                           if order.get("strategy_version") ==
+                                           CANDIDATES["intraday"]
+                                           else self.cfg["max_quote_age_seconds"]),
                                           clock_fn=clock_fn)
+                if order.get("strategy_version") == CANDIDATES["intraday"]:
+                    from .intraday_orb_execution import _market_index
+                    state["orb_gemini_live_index_proof"] = _market_index(
+                        self, snap["verified_at"],
+                        order["verified_index_previous_close_inr"])
                 if snap["verified_at"] >= _stamp(order["expires_at"]) or \
                         snap["verified_at"].time() >= self._flat_by(now):
                     broker.cancel(order, snap["verified_at"], "EXPIRED_DURING_FETCH")
                     _save(self.state_path, state)
                     continue
-                if snap["spread_pct"] > dec(self.cfg["max_spread_pct"]):
+                if snap["spread_pct"] > (
+                        dec(".12") if order.get("strategy_version") ==
+                        CANDIDATES["intraday"] else
+                        dec(self.cfg["max_spread_pct"])):
                     raise LifecycleError("pending entry spread too wide")
                 if read_control(control_path(self.state_path))["halted"]:
                     broker.cancel(order, now, "EMERGENCY_ENTRY_HALT")
@@ -1086,7 +1127,7 @@ class PaperLifecycle:
                         except (CommitteeError, LifecycleError, TypeError, KeyError):
                             continue
                 else:
-                    for raw in engine["signals"][-20:]:
+                    for raw in engine["signals"][-50:]:
                         if not isinstance(raw, dict):
                             continue
                         sid = raw.get("id")
@@ -1108,6 +1149,8 @@ class PaperLifecycle:
                                                              "reason": "SIGNAL_EXPIRED"})
                                 continue
                             clean = _signal(raw, now, 300)
+                            if clean.get("strategy_version") != active:
+                                continue
                             if broker.pending(clean["ticker"], "BUY") or \
                                     broker.position(clean["ticker"]):
                                 continue
@@ -1117,9 +1160,15 @@ class PaperLifecycle:
                             if not _stamp(clean["recorded_at"]) <= now < \
                                     _stamp(clean["trigger_at"]) + timedelta(seconds=300):
                                 continue
-                            decision = self._direct_decision(clean, state, now)
                             report["direct_candidates"] += 1
-                            self._entry_one(state, decision, raw, now, report, clock_fn=clock_fn)
+                            if active == CANDIDATES["intraday"]:
+                                from .intraday_orb_execution import entry_one
+                                entry_one(self, state, clean, raw, now, report,
+                                          clock_fn=clock_fn)
+                            else:
+                                decision = self._direct_decision(clean, state, now)
+                                self._entry_one(state, decision, raw, now, report,
+                                                clock_fn=clock_fn)
                         except (CommitteeError, LifecycleError, MachineError, ExitError,
                                 OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                             if all(isinstance(raw.get(k), str) and raw[k]
