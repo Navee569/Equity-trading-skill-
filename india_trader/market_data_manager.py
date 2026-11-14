@@ -550,16 +550,20 @@ class MarketDataManager:
         end = date.fromisoformat(end_day) if isinstance(end_day, str) else end_day
         if not isinstance(end, date) or isinstance(end, datetime) or end > _clock(self.now).date():
             raise DataError("historical daily date is invalid")
-        if ticker != "^NSEI":
+        if ticker not in ("^NSEI", "^NIFTY500"):
             _valid_ticker(ticker)
         start = end - timedelta(days=760)
-        minimum = 200 if ticker == "^NSEI" else 260
+        minimum = 200 if ticker in ("^NSEI", "^NIFTY500") else 260
         attempts = []
 
         def sufficient(rows):
-            frame = swing_scan._validated_rows(rows, end)
-            if len(frame) < minimum or frame.index[-1].date() != end:
-                raise DataError("completed strategy history is insufficient or stale")
+            if ticker == "^NIFTY500":
+                from .positional_momentum import _bars
+                _bars(rows, end, minimum=minimum, require_volume=False)
+            else:
+                frame = swing_scan._validated_rows(rows, end)
+                if len(frame) < minimum or frame.index[-1].date() != end:
+                    raise DataError("completed strategy history is insufficient or stale")
             return rows
 
         for provider in ("UPSTOX", "FYERS"):
@@ -569,11 +573,16 @@ class MarketDataManager:
                     if not token:
                         attempts.append({"source": provider, "status": "NOT_CONFIGURED"})
                         continue
-                    rows = (source.upstox_index_daily_bars(token, end, start)
-                            if ticker == "^NSEI" else
+                    rows = (source.upstox_index_daily_bars(
+                                token, end, start,
+                                index_name="Nifty 500" if ticker == "^NIFTY500" else "Nifty 50")
+                            if ticker in ("^NSEI", "^NIFTY500") else
                             source.upstox_daily_bars(ticker, source.upstox_instrument(ticker, root=self.root),
                                                      token, end, start))
                 else:
+                    if ticker == "^NIFTY500":
+                        attempts.append({"source": "FYERS", "status": "NIFTY500_INDEX_NOT_MAPPED"})
+                        continue
                     app_id = get_credential("FYERS_APP_ID")
                     token = get_credential("FYERS_ACCESS_TOKEN")
                     if not app_id or not token or ticker.endswith(".BO"):
@@ -588,7 +597,7 @@ class MarketDataManager:
                 attempts.append({"source": provider, "status": "FAILED", "reason": _category(exc)})
 
         nse_rows = []
-        if ticker == "^NSEI":
+        if ticker in ("^NSEI", "^NIFTY500"):
             attempts.append({"source": "NSE", "status": "INDEX_NOT_IN_EQUITY_BHAVCOPY"})
         elif ticker.endswith(".NS"):
             try:
@@ -607,6 +616,10 @@ class MarketDataManager:
         else:
             attempts.append({"source": "NSE", "status": "NOT_SUPPORTED_FOR_BSE"})
 
+        if ticker == "^NIFTY500":
+            # Index authority is the Upstox key explicitly requested above.
+            # No substitute index and no silently mixed Yahoo fallback.
+            raise FeedUnavailable(attempts)
         try:
             yahoo_rows = swing_scan.yahoo_daily_history(ticker, end)
             if nse_rows:
