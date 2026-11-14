@@ -62,7 +62,9 @@ PROFILES = {
         "strategy_id": "POS_MOMENTUM",
         "strategy_version": "positional-momentum-gemini-v1",
         "risk_policy_version": "overnight-risk-gemini-v1",
-        "cost_policy_version": "delivery-cost-gemini-v1",
+        # Cost-model reconciliation is Stage 5; current fills use the actual
+        # preserved legacy schedule and must never be mislabelled as repriced.
+        "cost_policy_version": "delivery-cost-legacy-v1",
         "exit_policy_version": "positional-eod-regime-gemini-v1",
     },
 }
