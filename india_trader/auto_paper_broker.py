@@ -307,6 +307,28 @@ class LocalPaperBroker:
         if order["side"] == "BUY" and px > dec(order["max_fill_price_inr"]):
             self.cancel(order, now, "ENTRY_PRICE_CAP_EXCEEDED")
             return None
+        # Stage 2: a previously approved order is not permanent sector/slot
+        # permission. Recheck every partial fill atomically at the final
+        # simulated execution price, before touching cash or holdings.
+        if (order["side"] == "BUY" and
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"):
+            from .strategy_contracts import CANDIDATES
+            if order.get("strategy_version") == CANDIDATES["positional"]:
+                from .positional_momentum_entry import fill_room
+                try:
+                    permitted, reason = fill_room(
+                        self.state, self, order, now, quote, px, qty,
+                        session_root=self.settings.get("session_root", "."))
+                except ValueError as exc:
+                    # All raised reasons are static, credential-free local
+                    # safety categories. Keep the remainder pending until a
+                    # genuinely fresh risk proof succeeds or the batch ends.
+                    order["pending_reason"] = str(exc)
+                    return None
+                if permitted < 1:
+                    order["pending_reason"] = reason
+                    return None
+                qty = min(qty, permitted)
         gross = money(px * qty)
         if self.settings.get("cost_schedule"):
             from .paper_costs import fill_charges
@@ -326,6 +348,50 @@ class LocalPaperBroker:
             fee = money(gross * dec(self.settings["modeled_cost_bps_per_side"]) / 10000 +
                         dec(self.settings["fixed_fee_inr_per_fill"]))
             charges = {"other_inr": float(fee), "total_inr": float(fee)}
+        if order["side"] == "BUY" and self.state.get(
+                "account_kind") == "OVERNIGHT_PAPER":
+            from .strategy_contracts import CANDIDATES
+            if order.get("strategy_version") == CANDIDATES["positional"]:
+                # Stage 2 hard caps use POST-FEE portfolio equity. A smaller
+                # permissible fill must have charges recomputed from its
+                # actual new notional before any state mutation.
+                from .positional_momentum_entry import fill_room
+                try:
+                    permitted, reason = fill_room(
+                        self.state, self, order, now, quote, px, qty,
+                        session_root=self.settings.get("session_root", "."),
+                        fee_budget=fee)
+                    if permitted < 1:
+                        order["pending_reason"] = reason
+                        return None
+                    if permitted < qty:
+                        qty = permitted
+                        gross = money(px * qty)
+                        if self.settings.get("cost_schedule"):
+                            charges = fill_charges(
+                                self.settings["cost_schedule"], "BUY", gross,
+                                prior_brokerage, order["filled_quantity"] == 0,
+                                prior_notional)
+                            fee = dec(charges["total_inr"])
+                        else:
+                            fee = money(
+                                gross * dec(self.settings[
+                                    "modeled_cost_bps_per_side"]) / 10000 +
+                                dec(self.settings["fixed_fee_inr_per_fill"]))
+                            charges = {"other_inr": float(fee),
+                                       "total_inr": float(fee)}
+                        second, reason = fill_room(
+                            self.state, self, order, now, quote, px, qty,
+                            session_root=self.settings.get("session_root", "."),
+                            fee_budget=fee)
+                        if second < qty:
+                            order["pending_reason"] = (
+                                reason if second == 0 else
+                                "FEE_ADJUSTED_CONCENTRATION_RECHECK_REQUIRED")
+                            return None
+                except ValueError as exc:
+                    order["pending_reason"] = str(exc)
+                    return None
         if order["side"] == "BUY":
             position = self.position(order["ticker"])
             if position is not None and position["signal_id"] != order["signal_id"]:

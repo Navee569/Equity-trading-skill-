@@ -89,6 +89,37 @@ class MomentumMathTest(unittest.TestCase):
         plan = allocate(DAY, names, data, bars(.001), flags, [old], 100000)
         self.assertNotIn(names[0], [x["ticker"] for x in plan["proposals"]])
 
+    def test_riskoff_cannot_increase_already_owned_shares(self):
+        names, data, flags = fixture()
+        holding = {"ticker": names[0], "quantity": 1,
+                   "strategy_version": PROFILE, "sector": "INDUSTRIAL",
+                   "verified_close": data[names[0]][-1]["close"]}
+        plan = allocate(DAY, names, data, bars(-.002), flags, [holding],
+                        100000)
+        self.assertEqual(plan["regime"]["state"], "RISK-OFF")
+        self.assertFalse(any(row["change_shares"] > 0
+                             for row in plan["proposals"]))
+
+    def test_month_end_trend_failure_cannot_be_retained(self):
+        names, data, flags = fixture()
+        ticker = names[0]
+        latest = data[ticker][-1]
+        # Preserve valid OHLC while making the closing trend fail.
+        latest["close"] = latest["close"] * .7
+        latest["low"] = min(latest["low"], latest["close"] * .99)
+        latest["high"] = max(latest["high"], latest["open"])
+        holding = {"ticker": ticker, "quantity": 5,
+                   "strategy_version": PROFILE, "sector": "INDUSTRIAL",
+                   "verified_close": latest["close"]}
+        plan = allocate(DAY, names, data, bars(.001), flags, [holding],
+                        100000)
+        self.assertLess(stock_metrics(data[ticker], DAY)["close"],
+                        stock_metrics(data[ticker], DAY)["sma150"])
+        self.assertTrue(any(row["ticker"] == ticker and
+                            row["change_shares"] == -5
+                            for row in plan["proposals"]))
+
+
     def test_riskoff_never_opens_new_position(self):
         names, data, flags = fixture()
         plan = allocate(DAY, names, data, bars(-.002), flags, [], 100000)

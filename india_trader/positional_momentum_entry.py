@@ -139,6 +139,160 @@ def sizing(state, broker, plan, quote, current=None):
     return 0, None, "POS_MOMENTUM_CASH_OR_CONCENTRATION_LIMIT"
 
 
+
+def fill_room(state, broker, order, now, quote, price, requested, *,
+              session_root=".", fee_budget=0):
+    """Re-admit EACH candidate BUY partial fill against current marked risk.
+
+    Order submission is not a durable permission to consume a sector/slot
+    budget. This gate is called under the already-held paper ledger lock,
+    immediately before any cash, share, fee, or event mutation. It returns
+    the whole-share quantity still permitted at this instant. Existing
+    legacy positions are counted but never relabelled or liquidated.
+    """
+    from datetime import datetime
+    from .core import IST
+    from .market_scanner import session as exchange_session
+
+    if (state.get("account_kind") != "OVERNIGHT_PAPER" or
+            state.get("overnight_strategy") != "positional" or
+            state.get("mode") != "PAPER_ONLY" or
+            state.get("orders_possible") is not False or
+            state.get("active_strategy_version") != PROFILE or
+            order.get("source_strategy") != "positional" or
+            order.get("strategy_version") != PROFILE or
+            order.get("execution_model") != "NEXT_SESSION_INTRADAY_PAPER"):
+        raise MorningEntryError("UNTRUSTED_MOMENTUM_FILL_CONTRACT")
+    if (order.get("side") != "BUY" or
+            type(requested) is not int or requested < 1 or
+            not isinstance(order.get("sector"), str) or
+            len(order["sector"].strip()) < 2):
+        raise MorningEntryError("INVALID_MOMENTUM_FILL_REQUEST")
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise MorningEntryError("MOMENTUM_FILL_CLOCK_UNVERIFIED")
+    clock = now.astimezone(IST)
+    from .market_session_runtime import current_window
+    witness = current_window(clock.date(), root=session_root, now=clock)
+    if (not isinstance(witness, dict) or witness.get("kind") != "NORMAL"):
+        raise MorningEntryError("MOMENTUM_FILL_REQUIRES_FRESH_NORMAL_PROOF")
+    if not window_ok(clock, exchange_session(
+            clock.date(), now=clock, root=session_root), "BUY"):
+        raise MorningEntryError("MOMENTUM_FILL_OUTSIDE_VERIFIED_MORNING_WINDOW")
+    if quote.get("ticker") != order.get("ticker") or quote.get(
+            "provider") not in ("UPSTOX", "FYERS"):
+        raise MorningEntryError("MOMENTUM_FILL_QUOTE_IDENTITY_INVALID")
+    executable = dec(price)
+    if executable <= 0:
+        raise MorningEntryError("MOMENTUM_FILL_PRICE_INVALID")
+
+    # A stale last mark is not proof that current portfolio concentration
+    # is acceptable. Require a fresh intraday mark for existing positions;
+    # no estimate based on yesterday's potentially stale close.
+    marks = state.get("last_marks", {})
+    if not isinstance(marks, dict):
+        raise MorningEntryError("MOMENTUM_MARKS_UNAVAILABLE")
+    by_ticker = {}
+    cash = dec(state["cash_inr"])
+    projected_fee = dec(fee_budget)
+    if projected_fee < 0 or projected_fee > cash:
+        raise MorningEntryError("INVALID_PROJECTED_MOMENTUM_CHARGES")
+    total_held = Decimal(0)
+    sector_held = Decimal(0)
+    own_held = Decimal(0)
+    sector_names = set()
+    for position in state["positions"]:
+        ticker = position["ticker"]
+        if ticker in by_ticker:
+            raise MorningEntryError("DUPLICATE_HELD_MOMENTUM_TICKER")
+        qty = position.get("quantity")
+        if type(qty) is not int or qty < 1:
+            raise MorningEntryError("MOMENTUM_HOLDING_QUANTITY_INVALID")
+        sector = position.get("sector")
+        if not isinstance(sector, str) or len(sector.strip()) < 2:
+            raise MorningEntryError("MOMENTUM_HELD_SECTOR_UNVERIFIED")
+        stamp = marks.get(ticker)
+        if not isinstance(stamp, dict) or (
+                stamp.get("mark_kind") != "LIVE_INTRADAY_BROKER" or
+                stamp.get("provider") not in ("UPSTOX", "FYERS")):
+            raise MorningEntryError("FILL_TIME_LIVE_EXPOSURE_MARK_REQUIRED")
+        try:
+            timestamp = datetime.fromisoformat(stamp["at"])
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError("NAIVE_MARK_TIME")
+            observed = timestamp.astimezone(IST)
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise MorningEntryError("FILL_TIME_EXPOSURE_MARK_TIME_INVALID") from exc
+        age = (clock - observed).total_seconds()
+        if not 0 <= age <= 180 or observed.date() != clock.date():
+            raise MorningEntryError("FILL_TIME_EXPOSURE_MARK_STALE")
+        marked = dec(stamp["price_inr"])
+        if marked <= 0:
+            raise MorningEntryError("FILL_TIME_EXPOSURE_MARK_PRICE_INVALID")
+        # Value our own already-held shares at the latest executable BUY
+        # price to avoid understating an intra-session upside move.
+        if ticker == order["ticker"]:
+            marked = max(marked, executable)
+        value = marked * qty
+        by_ticker[ticker] = position
+        total_held += value
+        if sector == order["sector"]:
+            sector_held += value
+            sector_names.add(ticker)
+        if ticker == order["ticker"]:
+            if position.get("strategy_version") != PROFILE or (
+                    position.get("signal_id") != order.get("signal_id")):
+                raise MorningEntryError("CROSS_VERSION_MOMENTUM_FILL")
+            own_held = value
+
+    # The booked fee will reduce cash and therefore the denominator of
+    # every hard percentage limit. Evaluate that post-fill equity now.
+    equity = cash + total_held - projected_fee
+    slots = slots_for(equity)
+    others = [p for p in broker.pending(side="BUY")
+              if p.get("id") != order["id"]]
+    other_tickers = set()
+    other_notional = Decimal(0)
+    other_sector_notional = Decimal(0)
+    for pending in others:
+        # All pending entries consume capacity until filled or cancelled.
+        if (pending.get("source_strategy") != "positional" or
+                pending.get("strategy_version") != PROFILE or
+                not isinstance(pending.get("sector"), str) or
+                len(pending["sector"].strip()) < 2):
+            raise MorningEntryError("UNVERIFIED_PENDING_FILL_RESERVATIONS")
+        outstanding = pending["quantity"] - pending["filled_quantity"]
+        if type(outstanding) is not int or outstanding < 1:
+            raise MorningEntryError("INVALID_PENDING_FILL_REMAINDER")
+        upper = dec(pending["max_fill_price_inr"])
+        if upper <= 0:
+            raise MorningEntryError("INVALID_PENDING_FILL_PRICE")
+        reserved_value = upper * outstanding
+        other_notional += reserved_value
+        other_tickers.add(pending["ticker"])
+        if pending["sector"] == order["sector"]:
+            other_sector_notional += reserved_value
+            sector_names.add(pending["ticker"])
+
+    future_names = set(by_ticker) | other_tickers | {order["ticker"]}
+    if len(future_names) > slots:
+        return 0, "FILL_TIME_PORTFOLIO_SLOTS_EXCEEDED"
+    if len(sector_names | {order["ticker"]}) > 2:
+        return 0, "FILL_TIME_SECTOR_NAME_LIMIT"
+    # Pending SELLS do not release any capacity; only actual fills do.
+    remaining = min(
+        equity * Decimal(".985") - total_held - other_notional,
+        equity * Decimal(".40") - sector_held - other_sector_notional,
+        min(equity * Decimal(".20"), equity / slots) - own_held,
+    )
+    # Do not count the current order's still-unfilled reservation as an
+    # independent second position. Future partials are rechecked anew.
+    count = max(0, int((remaining / executable).to_integral_value(
+        rounding=ROUND_FLOOR)))
+    if count < 1:
+        return 0, "FILL_TIME_CONCENTRATION_CAP"
+    return min(requested, count), "READY"
+
+
 def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
                   *, quantity=None, evidence_date=None):
     """Queue EOD-authorized SELL, never a tick-derived structural stop."""

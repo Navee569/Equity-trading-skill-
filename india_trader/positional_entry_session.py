@@ -147,6 +147,20 @@ def _pending_entry_valid(plan, quote, state):
     return None
 
 
+def _fresh_flags_match(plan, audited):
+    """The research-time sector is not permission to buy after reclassification."""
+    return bool(
+        isinstance(audited, dict) and
+        audited.get("adjusted_prices_verified") is True and
+        audited.get("surveillance_verified") is True and
+        audited.get("circuit_history_verified") is True and
+        isinstance(audited.get("sector"), str) and
+        audited.get("sector") == plan.get("sector") and
+        audited.get("asm_stage") == 0 and
+        audited.get("gsm_stage") == 0 and
+        audited.get("t2t") is False)
+
+
 def process(root, state, broker, manager, now, real_clock, quote_loader,
             bar_loader, *, real_time=False):
     """Apply staged weekly Clenow deltas on the next *eligible* NSE session.
@@ -224,6 +238,14 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                            "MOMENTUM_ENTRY_WINDOW_CLOSED"),
                 "batch_id": batch["id"]})
             continue
+        if momentum and side == "BUY":
+            from .market_session_runtime import current_window
+            proof = current_window(now.date(), root=account_root, now=now)
+            if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
+                outcomes.append({"ticker": ticker, "side": side,
+                                 "status": "FRESH_NORMAL_NSE_SESSION_REQUIRED",
+                                 "batch_id": batch["id"]})
+                continue
         identifier = PREFIX + batch["id"] + "|" + side + "|" + ticker
         order = next((o for o in state["orders"] if o.get("id") == identifier), None)
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
@@ -231,13 +253,7 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             continue
         if side == "BUY" and momentum:
             audited = (fresh_flags or {}).get(ticker)
-            if (not isinstance(audited, dict) or
-                    audited.get("adjusted_prices_verified") is not True or
-                    audited.get("surveillance_verified") is not True or
-                    audited.get("circuit_history_verified") is not True or
-                    audited.get("asm_stage") != 0 or
-                    audited.get("gsm_stage") != 0 or
-                    audited.get("t2t") is not False):
+            if not _fresh_flags_match(plan, audited):
                 if order is not None and order["status"] in ("PENDING", "PARTIAL"):
                     broker.cancel(order, real_clock().astimezone(IST),
                                   "FRESH_EOD_ELIGIBILITY_UNAVAILABLE")
@@ -305,6 +321,24 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                 not bounds[0] <= current.time() < bounds[1]):
             outcomes.append({"ticker": ticker, "status": "ENTRY_SESSION_CLOSED"})
             continue
+        if momentum:
+            # A 500-stock pass may cross 11:00 between symbols. Check the
+            # action's actual clock, not only the snapshot taken at start.
+            instant_bounds = nse_session(
+                current.date(), now=current, root=account_root)
+            if not window_ok(current, instant_bounds, side):
+                outcomes.append({"ticker": ticker, "side": side,
+                                 "status": "MOMENTUM_EXECUTION_WINDOW_CLOSED"})
+                continue
+            if side == "BUY":
+                from .market_session_runtime import current_window
+                instant_proof = current_window(
+                    current.date(), root=account_root, now=current)
+                if (not isinstance(instant_proof, dict) or
+                        instant_proof.get("kind") != "NORMAL"):
+                    outcomes.append({"ticker": ticker, "side": side,
+                                     "status": "FRESH_NORMAL_NSE_SESSION_REQUIRED"})
+                    continue
         halted = read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]
         if side == "BUY" and halted:
             if order is not None and order["status"] in ("PENDING", "PARTIAL"):
@@ -350,10 +384,33 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             continue
         if side == "BUY":
             reason = (None if momentum else _pending_entry_valid(plan, quote, state))
-            if momentum and not _entry_spread_ok(quote):
-                reason = "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+            if momentum:
+                # A partially filled month-end order is never exempt from
+                # the gap/spread recheck just because it was once approved.
+                # The originally staged signal close is the immutable anchor.
+                try:
+                    reference = dec(plan["reference_close"])
+                    observed = dec(quote["price"])
+                    maximum_gap = dec(_policy(state)["max_gap_pct"])
+                    if reference <= 0 or observed <= 0 or (
+                            abs(observed / reference - 1) * 100 > maximum_gap):
+                        reason = "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE"
+                    elif not _entry_spread_ok(quote):
+                        reason = "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+                except (ValueError, KeyError, TypeError):
+                    reason = "POSITIONAL_GAP_OR_SPREAD_EVIDENCE_UNAVAILABLE"
             if reason:
-                if order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
+                if momentum and order is not None and order["status"] in (
+                        "PENDING", "PARTIAL") and reason in (
+                        "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE",
+                        "POSITIONAL_GAP_OR_SPREAD_EVIDENCE_UNAVAILABLE",
+                        "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"):
+                    # A new later-session quote may be safe again, but this
+                    # old submitted order has now lost its entry authorization.
+                    # Do not revive cancelled shares without a new review.
+                    broker.cancel(order, current, reason)
+                    _save(root, state)
+                elif order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
                     broker.cancel(order, current, reason)
                     _save(root, state)
                 outcomes.append({"ticker": ticker, "status": reason})

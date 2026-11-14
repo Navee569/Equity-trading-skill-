@@ -20,9 +20,14 @@ def is_month_end(day, *, root=".", now=None):
     from datetime import timedelta
     cursor = day + timedelta(days=1)
     while cursor.month == day.month:
-        valid, _ = trading_day(cursor, now=now, root=root)
+        valid, reason = trading_day(cursor, now=now, root=root)
         if valid:
             return False
+        if "not verified" in str(reason).lower() or (
+                "unverified" in str(reason).lower()):
+            # Unknown future exchange holidays/sessions are NOT evidence
+            # that this was the final month-end trading day.
+            raise MomentumError("MONTH_END_CALENDAR_UNVERIFIED")
         cursor += timedelta(days=1)
     return True
 
