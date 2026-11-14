@@ -73,6 +73,7 @@ def _account(row, version, amount, horizon):
     closed = 0
     total_net = Decimal(0)
     fast = []
+    unknown_holding_duration = []
     for trade in row["trades"]:
         if not isinstance(trade, dict):
             raise ObservationError("BAD_CLOSED_TRADE")
@@ -88,12 +89,17 @@ def _account(row, version, amount, horizon):
                 raise ObservationError("TRADING_TIME_REVERSED")
             if seconds <= 120 and trade.get("source_strategy") in ("swing", "positional"):
                 fast.append(trade.get("ticker", "UNKNOWN"))
+        elif horizon in ("swing", "positional"):
+            # Existing trade rows may omit opening timestamp; missing
+            # evidence is not proof that a premature sell did not occur.
+            unknown_holding_duration.append(trade.get("ticker", "UNKNOWN"))
     return {"cash_inr":float(rup(cash)), "marked_equity_inr":float(net),
             "open_positions":len(row["positions"]), "closed_trades":closed,
             "closed_net_pnl_inr":float(rup(total_net)),
             "net_expectancy_inr":float(rup(total_net/closed)) if closed else None,
             "sector_exposure_inr": {k:float(rup(v)) for k,v in sector_exposure.items()},
-            "suspicious_sub_two_minute_overnight_exits": fast}
+            "suspicious_sub_two_minute_overnight_exits": fast,
+            "unverifiable_holding_period_trades": unknown_holding_duration}
 
 
 def observe(record):
