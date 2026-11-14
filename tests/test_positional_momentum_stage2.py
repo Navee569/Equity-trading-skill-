@@ -122,7 +122,7 @@ class MomentumEODTest(unittest.TestCase):
         close = data[names[0]][-1]["close"]
         pos = {"ticker": names[0], "quantity": 100, "strategy_version": PROFILE,
                "initial_fill_inr": close, "opened_at": DAY.isoformat(),
-               "stop_inr": close * .8}
+               "stop_inr": close * .8, "sector": "INDUSTRIAL"}
         out = decisions(DAY, [pos], {names[0]: data[names[0]]},
                         bars(-.002), names, cash_inr=10000)
         self.assertEqual(out["regime"]["state"], "RISK-OFF")
