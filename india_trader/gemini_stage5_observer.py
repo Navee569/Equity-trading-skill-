@@ -35,7 +35,7 @@ def _stamp(value):
     raise ObservationError("UNVERIFIED_OBSERVATION_TIMESTAMP")
 
 
-def _account(row, version, amount):
+def _account(row, version, amount, horizon):
     if not isinstance(row, dict) or row.get("mode") != "PAPER_ONLY" or (
             row.get("orders_possible") is not False or
             row.get("active_strategy_version") != version):
@@ -55,8 +55,7 @@ def _account(row, version, amount):
         if position.get("strategy_version") not in (version,):
             # Historical positions with their own legitimate policy versions
             # stay visible and sellable, but are not relabelled on transition.
-            if position.get("strategy_version") not in (
-                    LEGACY["intraday"], LEGACY["swing"], LEGACY["positional"]):
+            if position.get("strategy_version") != LEGACY[horizon]:
                 raise ObservationError("UNKNOWN_HISTORICAL_POSITION_VERSION")
         ticker, qty = position.get("ticker"), position.get("quantity")
         if type(qty) is not int or qty < 1 or ticker not in row["last_marks"]:
@@ -116,10 +115,13 @@ def observe(record):
     if not isinstance(observations, list) or not observations:
         return {"status":"WAITING_FOR_PARALLEL_PAPER_OBSERVATIONS",
                 "mode":"PAPER_ONLY", "sample_gates":TARGETS}
+    capture = _stamp(record["captured_at"])
     previous = None
     series = []
     for point in observations:
         at = _stamp(point["as_of"])
+        if at > capture:
+            raise ObservationError("FUTURE_DATED_PAPER_SNAPSHOT")
         if previous is not None and at <= previous:
             raise ObservationError("NONCHRONOLOGICAL_OBSERVATION")
         previous = at
@@ -132,7 +134,7 @@ def observe(record):
             if not isinstance(accounts, dict) or set(accounts) != set(HORIZONS):
                 raise ObservationError("MISSING_PARALLEL_SLEEVE")
             summary[label] = {
-                h:_account(accounts[h], expected[h], D(sleeves[h]))
+                h:_account(accounts[h], expected[h], D(sleeves[h]), h)
                 for h in HORIZONS}
         series.append({"as_of":at.isoformat(),"profiles":summary})
     current = series[-1]["profiles"]
@@ -142,9 +144,18 @@ def observe(record):
         for horizon in HORIZONS:
             result=current[label][horizon]
             n=result["closed_trades"]
+            months = None
+            if horizon == "positional":
+                proof = record.get("monthly_rebalances", {}).get(label)
+                if isinstance(proof, list) and all(
+                        isinstance(m, str) and len(m) == 7 and m[4] == "-"
+                        for m in proof) and proof == sorted(set(proof)):
+                    months = len(proof)
             progress[label][horizon]={
-                "count":n, "target":TARGETS[horizon],
-                "sample_gate_met":n>=TARGETS[horizon] if horizon != "positional" else False,
+                "count":months if horizon=="positional" else n,
+                "target":TARGETS[horizon],
+                "sample_gate_met":(months is not None and months>=TARGETS[horizon])
+                                   if horizon=="positional" else n>=TARGETS[horizon],
                 "equity_inr":result["marked_equity_inr"],
                 "remark":("POSITIONAL_GATE_REQUIRES_DISTINCT_MONTHLY_REBALANCE_PROOFS"
                           if horizon=="positional" else
