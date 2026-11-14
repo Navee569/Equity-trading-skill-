@@ -131,6 +131,11 @@ def migrate_policy_metadata(state, *, horizon=None, now=None):
         return state,False
     if REGISTRY in state or MIGRATION in state:
         raise PolicyMigrationError("PARTIALLY_MIGRATED_POLICY_STATE")
+    pre_active=state.get("active_strategy_version",LEGACY[horizon])
+    old_contract=contract(horizon,pre_active)
+    if (state.get("active_policy_versions") is not None and
+            state["active_policy_versions"]!=old_contract):
+        raise PolicyMigrationError("PREMIGRATION_ACTIVE_POLICY_MISMATCH")
     # All old submitted orders/trades and their actual amounts must survive.
     before=financial_fingerprint(state)
     when=_time(now)
