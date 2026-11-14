@@ -52,53 +52,76 @@ live protection, order fee schedule and weekly review treatment.
   special continuous session for risk exits only. Stale/missing data
   creates a visible blocker, not a fabricated fill.
 
-## Data requirement — mandatory
+## Daily eligibility evidence — automated with conservative exclusions
 
-Current GitHub source DOES NOT contain a verified daily ASM/GSM/T2T, circuit
-event, adjustment and sector audit service. For safety, the new strategy
-requires an external reliable dated JSON evidence artifact:
+A new **isolated paper-only** \`positional_evidence\` Docker Compose worker runs
+\`python -m india_trader.positional_eligibility_auto run --interval 900\`.
+It is intentionally separate from market-hours SELL protection and trading
+orchestration, so an NSE archive outage cannot prevent exit monitoring.
+
+The complete-source builder
+\`python -m india_trader.positional_eligibility_auto once --root .\`
+collects and fingerprints:
+
+1. Same-day official Nifty 500 constituents and their \`Industry\` bucket
+   from \`ind_nifty500list.csv\`. This is the risk-group taxonomy used for
+   the sector limits; never mix third-party sector classifications.
+2. The exact-date NSE \`REG1_IND{DDMMYY}.csv\` regulatory indicator.
+   **NSE GSM 100 means not applicable, but GSM 0 means identified**.
+   Unknown stage, unsupported security status or missing constituent blocks
+   the entire report. ASM/T2T exclusions are explicit.
+3. Dated NSE \`sec_list_DDMMYYYY.csv\` price bands together with
+   \`sec_bhavdata_full_DDMMYYYY.csv\` for the last 126 verified Nifty 500
+   index sessions. The immutable per-date SHA256 snapshots make restarts
+   resume a partially completed lookback. Missing dated files or stock
+   coverage never become zero hits. **F&O stocks with no fixed band remain
+   circuit-history-unverified**, because NSE's dynamic price limits can flex.
+4. Authenticated read-only Upstox corporate actions for every current
+   constituent ISIN, over the complete 260-session scoring history.
+   Stock splits, bonuses, consolidations, mergers, rights and ambiguous
+   capital actions inside that period block new entries. An identity-only
+   history with no reported adjustment-requiring actions is labelled such.
+   **No historical price series is silently back-adjusted.** The provider
+   API documentation does not independently establish exhaustive historical
+   coverage; validate against official corporate-action records before
+   considering those flags production-authoritative.
+5. Upstox **Nifty 500** completed index daily history, no Nifty 50
+   substitution. The index's actual last 126 trading dates anchor the
+   NSE archive lookback.
+
+The writer produces one **immutable**, dated full-index artifact:
 
 \`trader/state/overnight/eligibility/YYYY-MM-DD.json\`
 
-Required top-level keys:
-- schema = 1
-- as_of = YYYY-MM-DD
-- benchmark = NIFTY500
-- orders_possible = false
-- source_kind = DATED_EXCHANGE_AND_ADJUSTMENT_AUDIT
-- captured_at = timezone-aware ISO timestamp, no earlier than 17:00 IST
-- universe_sha256 = SHA256 of sorted Nifty 500 tickers joined with LF
-- source: strings of reliable source/provenance references
-  under sector, surveillance, circuit, adjustments
-- stocks: all current symbols as keys; each row must have
-  as_of, adjusted_prices_verified=true,
-  surveillance_verified=true, circuit_history_verified=true,
-  asm_stage=0, gsm_stage=0, t2t=false, sector string,
-  circuit_hits_126 as int, circuit_hits_5 as int.
-  Excluded symbols must still carry dated trustworthy data so ranking
-  coverage is not made to appear complete by silently dropping them.
+Each record has independent \`adjusted_prices_verified\`,
+\`surveillance_verified\`, \`circuit_history_verified\` flags, original
+NSE raw indicator codes, sector classification, the 126/5-session hits,
+corporate-action provenance and source SHA256. Excluded and missing-input
+stocks remain represented with *negative/unknown* evidence rather than being
+quietly dropped. The existing \`positional_eligibility.load\` contract
+continues to be authoritative for the month-end scanner and next-session
+entry recheck. **The first morning as well as every retry must recheck the
+previous completed NSE session's index regime and eligibility; no monthly
+research plan is a permanent order authorization.**
 
-The implementation also includes a strict audited-file importer:
-`python -m india_trader.positional_eligibility_import --root . --as-of YYYY-MM-DD --csv /secure/audit.csv --source-sector OFFICIAL-SECTOR-REFERENCE --source-surveillance NSE-SURVEILLANCE-REPORT --source-circuit NSE-PRICE-BAND-HISTORY --source-adjustments VERIFIED-CORPORATE-ACTION-AUDIT`.
-Input CSV columns are: ticker, as_of, sector, adjusted_prices_verified,
-surveillance_verified, circuit_history_verified, asm_stage, gsm_stage,
-t2t, circuit_hits_126, circuit_hits_5. Bool values must be explicit uppercase
-TRUE/FALSE, stage/counts explicit integers. The importer verifies all current
-index members, fingerprints the input and writes the dated artifact once.
-**This importer validates the format and completeness, not the truth of the
-operator's external sources.** It does not independently download or
-authenticate NSE surveillance/corporate action files.
+Manual audited CSV ingestion remains an opt-in fallback:
+\`python -m india_trader.positional_eligibility_import --root . --as-of YYYY-MM-DD --csv /secure/audit.csv --source-sector OFFICIAL-SECTOR-REFERENCE --source-surveillance NSE-SURVEILLANCE-REPORT --source-circuit NSE-PRICE-BAND-HISTORY --source-adjustments VERIFIED-CORPORATE-ACTION-AUDIT\`.
+The importer checks shape and coverage, **not the truth of its external data**.
+Never write guessed TRUE flags, and never overwrite a dated audit to force
+a buy.
 
-Official source discovery (formats must be independently confirmed):
-- https://www.nseindia.com/static/regulations/additional-surveillance-measure
-- https://www.nseindia.com/static/regulations/graded-surveillance-measure
-- https://www.nseindia.com/all-reports (surveillance indicator / price band).
+Read-only diagnostics:
+- \`python -m india_trader.positional_eligibility_auto status --root .\`
+- \`python -m india_trader.positional_momentum_control --root . --readiness\`
 
-Never fabricate these flags or write true merely to make buys execute.
-If an audit is missing, the screener fails closed. Existing held positions
-remain managed under EOD protective rules when available; missing
-surveillance proof is visibly flagged. The source file is not an exchange
-signature; deployment operator must verify and secure its provenance.
+**Operational limitations:** No actual exchange report downloads or Upstox
+credentials have been exercised in this GitHub-only implementation session.
+NSE endpoint availability/CSV revisions, corporate-action historical
+coverage, dynamic-band histories, full-data restart timing and ledger
+compatibility require Codex QA plus an authorized VM staging run. Until
+every required per-stock evidence flag is verified, that stock must be
+excluded; no fabricated BUY is permitted. The pipeline may produce zero
+eligible stocks when NSE historical evidence cannot be proven.
 
 ## Deployment and activation
 
@@ -112,8 +135,10 @@ signature; deployment operator must verify and secure its provenance.
 4. Explicitly opt into NEW positional signals with
    \`python -m india_trader.positional_momentum_control --root . --activate\`
    only once outstanding legacy BUYs/staged batches are finished.
-5. Load legitimate dated eligibility data and Upstox Nifty500 benchmark;
-   do not place actual live broker orders.
+5. Run the isolated `positional_evidence` sync and verify its immutable
+   daily report and source hashes; activate new BUY signals only after
+   Codex QA and legitimate NSE/Upstox data are verified. Never place live
+   broker orders.
 
 The legacy \`overnight_risk_policy\` and \`overnight_cost_schedule\` remain
 unchanged in Stage 2. Versioned cost-model reconciliation belongs to Stage 5.
@@ -144,7 +169,9 @@ Do not misrepresent the schedule as the verified updated Upstox fee schedule.
   evidence of positive expectancy. Stage 5 includes proper PIT
   composition, net-fee comparison and chronological backtests.
 
-**Status**: Source implementation committed. Codex QA NOT RUN. VM deployment
-NOT PERFORMED. Daily external eligibility source NOT CONNECTED.
-The live Gemini positional profile remains inactive without an explicit
-operator activation. Stage 3 has NOT started.
+**Status**: Automated official-source ingestion, versioned monthly strategy,
+entry rechecks and EOD protection committed to Stage 2. Code not yet validated
+by Codex. VM staging/deployment and live provider connectivity NOT VERIFIED.
+The Gemini positional profile remains inactive without an explicit operator
+activation; no existing positions or deployed ledgers were changed.
+Stage 3 has NOT started.
