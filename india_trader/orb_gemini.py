@@ -423,10 +423,14 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
                        dec(p.get("entry_fees_inr", 0)))
         if cost_schedule is not None:
             from .stage5_paper_fee_bridge import anticipated_fees
+            pending_exit = next((
+                o for o in state["orders"] if
+                o.get("ticker") == name and o.get("side") == "SELL"
+                and o.get("status") in ("PENDING", "PARTIAL")), None)
             unrealized -= dec(anticipated_fees(
                 state, "intraday", p["strategy_version"], "SELL",
                 name, p["quantity"], mark["price_inr"], now,
-                cost_schedule)["total_inr"])
+                cost_schedule, existing_order=pending_exit)["total_inr"])
         if p.get("sector") == order["sector"]:
             held_sector += value
         if name == order["ticker"]:
