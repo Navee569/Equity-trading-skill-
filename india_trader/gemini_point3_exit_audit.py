@@ -117,14 +117,22 @@ def recalculate_exit_signals(data, generated, evidence):
         (label,horizon):PositionCycleCursor(evidence,label,horizon)
         for label in ("baseline","gemini")
         for horizon in ("swing","positional")}
+    # A baseline swing position may hit its stop/target and SELL during
+    # today's session. Such a position is absent from an 18:30-only
+    # snapshot, so preserve its separate pre-open inventory chronology.
+    baseline_open=PositionCycleCursor(evidence,"baseline","swing")
     for d in data.sessions:
         if data.kind[d]!="NORMAL":
             continue
         cutoff=_at(d)
+        before_open=_at(d,9,15)
+        baseline_at_open=baseline_open.before(before_open)
         members=set(data.members_at(cutoff))
         for label in ("baseline","gemini"):
             for horizon in ("swing","positional"):
-                cycles=cursors[(label,horizon)].before(cutoff)
+                end_of_day=cursors[(label,horizon)].before(cutoff)
+                cycles=(baseline_at_open if label=="baseline" and
+                        horizon=="swing" else end_of_day)
                 for ticker,position in sorted(cycles.items()):
                     source=_entry_source(generated,label,horizon,position)
                     opened=clock(position["opened_at"])
@@ -187,6 +195,9 @@ def recalculate_exit_signals(data, generated, evidence):
                                 "strategy_version":CANDIDATES[horizon],
                             })
                     elif label=="baseline" and horizon=="swing":
+                        # Only holdings that existed at the session OPEN may
+                        # create same-day stop/target entry evidence. The
+                        # original 09:20 entry cannot trigger a 09:15 exit.
                         # Pinned live source uses stop and T1/T2 target
                         # crossings. A data source quote may prove a price
                         # crossing, but NOT actual completion or partial
