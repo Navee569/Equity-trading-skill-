@@ -139,9 +139,23 @@ def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
         raise MorningEntryError("INVALID_EOD_SELL_QUANTITY")
     if broker.pending(position["ticker"], "SELL"):
         pending = broker.pending(position["ticker"], "SELL")[0]
-        if pending["quantity"] - pending["filled_quantity"] < qty:
+        if (pending.get("source_strategy") != "positional" or
+                pending.get("strategy_version") != PROFILE):
+            raise MorningEntryError("CROSS_VERSION_PENDING_SELL_CONFLICT")
+        terminal = {"EOD_STRUCTURAL_STOP", "EOD_MEMBERSHIP_EXIT",
+                    "EOD_SURVEILLANCE_EXIT"}
+        if reason in terminal and pending.get("reason") == "EOD_REGIME_TRIM":
+            # A newly confirmed full structural exit outranks a partially
+            # completed previous risk-off reduction. Cancel the remainder
+            # first and submit against only shares actually still held.
+            broker.cancel(pending, now, "STRUCTURAL_EOD_EXIT_SUPERSEDES_TRIM")
+        elif pending.get("reason") in terminal:
+            return pending  # never downgrade an outstanding terminal exit
+        elif (pending.get("reason") == reason and
+              pending["quantity"] - pending["filled_quantity"] >= qty):
+            return pending
+        else:
             raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
-        return pending
     order_id = ("POSITIONALM|" + position["signal_id"] + "|" +
                 reason + "|" + position["opened_at"])
     if any(o.get("id") == order_id for o in state["orders"]):
