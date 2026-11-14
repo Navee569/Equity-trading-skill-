@@ -172,6 +172,10 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
     if now.tzinfo is None or now.utcoffset() is None:
         raise MorningEntryError("MOMENTUM_FILL_CLOCK_UNVERIFIED")
     clock = now.astimezone(IST)
+    from .market_session_runtime import current_window
+    witness = current_window(clock.date(), root=session_root, now=clock)
+    if (not isinstance(witness, dict) or witness.get("kind") != "NORMAL"):
+        raise MorningEntryError("MOMENTUM_FILL_REQUIRES_FRESH_NORMAL_PROOF")
     if not window_ok(clock, exchange_session(
             clock.date(), now=clock, root=session_root), "BUY"):
         raise MorningEntryError("MOMENTUM_FILL_OUTSIDE_VERIFIED_MORNING_WINDOW")
