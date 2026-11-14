@@ -356,6 +356,7 @@ class LocalPaperBroker:
                 orb_quote(
                     quote, now=now_local, expected=order["ticker"],
                     previous_close=order["prior_close_inr"],
+                    opening_price=order["session_open_price_inr"],
                     verified_normal=True)
                 marker = self.state["orb_gemini_live_index_proof"]
                 observed = datetime.fromisoformat(marker["at"])
