@@ -71,6 +71,8 @@ def _selected(lifecycle, now, clean, raw):
     if (selection is None or selection["sector"] != clean["sector"] or
             dec(selection["prev_close"]) != dec(clean["prior_close"])):
         raise ORBGeminiError("ORB_NOT_VERIFIED_IN_TOP25")
+    from .orb_gemini import validate_nightly
+    validate_nightly(watch["market"], selection)
     return watch, selection
 
 
