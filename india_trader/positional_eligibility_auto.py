@@ -98,7 +98,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
                 "members": len(saved), "paper_only": True,
                 "orders_possible": False}
     industries = verified_industries(base, now=at)
-    feed = manager if manager is not None else MarketDataManager(now=at)
+    feed = manager if manager is not None else MarketDataManager(now=at, root=base)
     index = feed.fetch_daily_history("^NIFTY500", as_of)
     if not isinstance(index, dict) or index.get("provider") != "UPSTOX":
         raise AutoEligibilityError("NIFTY500_INDEX_BENCHMARK_NOT_VERIFIED")
