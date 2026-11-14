@@ -294,3 +294,53 @@ def test_f04_untrusted_share_counts_fail_before_cash_arithmetic(quantity):
     tape["profiles"]["gemini"]=[row]
     with pytest.raises(ReplayError,match="INVALID_REPLAY_FILL_IDENTITY"):
         replay(Evidence(tape),"gemini")
+
+
+def test_f04_pending_buy_identity_sum_must_reconcile_to_reserved_cash():
+    tape=bundle()
+    row=fill("swing","gemini",NAMES[0],"BUY","one")
+    row["reservation_at_fill"]["other_orders_reserved_inr"]=500
+    # The alleged cash is not explained by any source journal order.
+    row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(
+            ReplayError,match="PENDING_ORDER_IDENTITIES_DISAGREE"):
+        replay(Evidence(tape),"gemini")
+
+
+def test_f05_pending_five_swing_buys_reserve_position_slots():
+    tape=bundle()
+    row=fill("swing","gemini",NAMES[0],"BUY","new")
+    pending=[{
+        "order_id":f"pending_{i}",
+        "ticker":NAMES[i+1],
+        "sector":f"PENDING_SECTOR_{i}",
+        "remaining_quantity":1,
+        "max_fill_price_inr":101,
+        "reserved_inr":101,
+    } for i in range(5)]
+    row["reservation_at_fill"]["other_pending_buys"]=pending
+    row["reservation_at_fill"]["other_orders_reserved_inr"]=505
+    row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(ReplayError,match="STRATEGY_MAX_OPEN_POSITIONS"):
+        replay(Evidence(tape),"gemini")
+
+
+def test_f05_pending_positional_orders_count_against_dynamic_eleven_slots():
+    tape=bundle()
+    row=fill("positional","gemini",NAMES[0],"BUY","new")
+    pending=[{
+        "order_id":f"pending_{i}",
+        "ticker":NAMES[i+1],
+        "sector":f"PENDING_SECTOR_{i}",
+        "remaining_quantity":1,
+        "max_fill_price_inr":101,
+        "reserved_inr":101,
+    } for i in range(11)]
+    row["reservation_at_fill"]["other_pending_buys"]=pending
+    row["reservation_at_fill"]["other_orders_reserved_inr"]=1111
+    row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(ReplayError,match="STRATEGY_MAX_OPEN_POSITIONS"):
+        replay(Evidence(tape),"gemini")
