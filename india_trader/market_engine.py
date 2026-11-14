@@ -460,6 +460,8 @@ class ContinuousMarketEngine:
                 verified = load(root, now, current_nifty500_master(root, now=now))
                 selected = next(row for row in verified["watchlist"]
                                 if row["ticker"] == ticker)
+                from .orb_gemini import validate_nightly
+                validate_nightly(verified["market"], selected)
                 gemini = first_signal(
                     five["bars"], now, session_normal=bool(
                         isinstance(proof, dict) and proof.get("kind") == "NORMAL"))
