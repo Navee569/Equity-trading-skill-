@@ -170,6 +170,20 @@ services:
       retries: 3
       start_period: 25m
 
+  # Stage 2: isolated NSE/Upstox EOD evidence builder for Nifty 500
+  # positional BUY eligibility. It never handles paper fills, legacy holdings
+  # or broker orders. Source failure remains BLOCKED, not a clean-stock guess.
+  positional_evidence:
+    <<: *paper-service
+    stop_grace_period: 25m
+    command: ["python", "-m", "india_trader.positional_eligibility_auto", "run", "--interval", "900"]
+    volumes:
+      - trader_data:/app/trader
+      - codex_home:/data/codex
+    depends_on:
+      nifty500_refresh:
+        condition: service_started
+
   universe:
     <<: *paper-service
     stop_grace_period: 25m
