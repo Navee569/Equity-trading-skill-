@@ -315,7 +315,14 @@ def replay(evidence, label, slippage_bps=0):
             bid, ask = D(row["bid_inr"]), D(row["ask_inr"])
             multiplier = (Decimal(1) + D(slippage_bps)/10000 if row["side"] == "BUY"
                           else Decimal(1) - D(slippage_bps)/10000)
-            exec_price = rup((ask if row["side"] == "BUY" else bid)*multiplier)
+            modeled_price = rup((ask if row["side"] == "BUY" else bid)*multiplier)
+            # A valid historical executed fill may be worse than its L1
+            # quote. Never erase that adverse slippage by replacing it with
+            # an optimistic best-ask/bid hypothetical.
+            actual_price = D(row["price_inr"])
+            exec_price = (max(rup(actual_price), modeled_price)
+                          if row["side"] == "BUY" else
+                          min(rup(actual_price), modeled_price))
             if exec_price <= 0:
                 _fail("NONEXECUTABLE_STRESS_PRICE")
             # Feed truth: source reported modeled fill must not be better than
