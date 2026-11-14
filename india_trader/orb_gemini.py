@@ -401,8 +401,11 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
         name = p["ticker"]
         if name in names:
             raise ORBGeminiError("ORB_DUPLICATE_POSITION")
+        if (not isinstance(p.get("sector"), str) or
+                len(p["sector"].strip()) < 2):
+            raise ORBGeminiError("ORB_EXISTING_HOLDING_SECTOR_UNVERIFIED")
         names.add(name)
-        sectors.add(p.get("sector"))
+        sectors.add(p["sector"])
         mark = marks.get(name)
         if not isinstance(mark, dict):
             raise ORBGeminiError("ORB_MARK_MISSING")
@@ -432,8 +435,11 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
     pending = [o for o in state["orders"] if o.get("side") == "BUY"
                and o.get("status") in ("PENDING", "PARTIAL")
                and o.get("id") != order["id"]]
+    if any(not isinstance(o.get("sector"), str) or
+           len(o["sector"].strip()) < 2 for o in pending):
+        raise ORBGeminiError("ORB_OTHER_PENDING_SECTOR_UNVERIFIED")
     names.update(o["ticker"] for o in pending)
-    sectors.update(o.get("sector") for o in pending)
+    sectors.update(o["sector"] for o in pending)
     day = now.astimezone(IST).date().isoformat()
     if any(o["ticker"] == order["ticker"] and
            o.get("side") == "BUY" and
