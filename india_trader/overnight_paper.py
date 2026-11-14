@@ -189,7 +189,12 @@ def initialize(root, strategy, capital, *, now=None):
                 "portfolio_id": state["portfolio_id"], "orders_possible": False}
 
 
-def _report_actions(report, strategy, state, clock):
+def _report_actions(report, strategy, state, clock, *, root="."):
+    from .strategy_contracts import CANDIDATES
+    if (strategy == "positional" and isinstance(report, dict) and
+            report.get("strategy_version") == CANDIDATES["positional"]):
+        from .positional_momentum_stage import admit
+        return admit(report, state, clock, root=root)
     if not isinstance(report, dict) or report.get("strategy") != STRATEGIES[strategy] or (
             report.get("upstream_revision") != PINS[strategy]) or (
             report.get("mode") != "PAPER_RESEARCH_ONLY") or (
@@ -335,7 +340,8 @@ def stage(root, strategy, report, *, now=None):
     clock = _clock(now)
     with _state_lock(path):
         state = _load(path, strategy)
-        session, source_created, actions = _report_actions(report, strategy, state, clock)
+        session, source_created, actions = _report_actions(
+            report, strategy, state, clock, root=root)
         from .strategy_contracts import stamp
         stamp(report, strategy)
         if any(item["side"] == "BUY" for item in actions):
@@ -358,6 +364,13 @@ def stage(root, strategy, report, *, now=None):
         for action in actions:
             stamp(action, strategy, source=report)
         for item in state["overnight_batches"]:
+            if (strategy == "positional" and
+                    report.get("strategy_version") == CANDIDATES["positional"] and
+                    item.get("source_date", "")[:7] == session.isoformat()[:7] and
+                    item.get("strategy_version") == CANDIDATES["positional"]):
+                return {"status": "ALREADY_MONTHLY_REVIEWED",
+                        "batch_id": item["id"], "strategy": strategy,
+                        "orders_possible": False}
             if item["id"] == identifier:
                 return {"status": "ALREADY_" + item["status"], "batch_id": identifier,
                         "strategy": strategy, "orders_possible": False}
@@ -378,7 +391,14 @@ def stage(root, strategy, report, *, now=None):
             # Capture the strategy-specific execution mode at staging.
             # No existing batch is converted when settings change.
             from .overnight_settings import load as load_overnight_settings
-            batch["execution_model"] = load_overnight_settings(root)[strategy + "_entry_model"]
+            batch["execution_model"] = (
+                "NEXT_SESSION_INTRADAY_PAPER" if (
+                    strategy == "positional" and
+                    batch["strategy_version"] == CANDIDATES["positional"])
+                else load_overnight_settings(root)[strategy + "_entry_model"])
+            if (strategy == "positional" and
+                    batch["strategy_version"] == CANDIDATES["positional"]):
+                batch["rebalance_month"] = session.isoformat()[:7]
         state["overnight_batches"].append(batch)
         if review_only:
             # A valid source review with no orders is still a completed
