@@ -236,6 +236,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                 "id": identifier, "ticker": ticker, "side": "BUY",
                 "instrument_id": "NSE:" + ticker[:-3] + "-EQ",
                 "signal_id": identifier, "source_strategy": "swing",
+                **{key: item[key] for key in (
+                    "strategy_id", "strategy_version", "risk_policy_version",
+                    "cost_policy_version", "exit_policy_version") if key in item},
                 "reason": "SWING_NEXT_SESSION_INTRADAY_PAPER",
                 "quantity": qty, "reserved_inr": float(reserve),
                 "reserve_per_share_inr": float(reserve_unit),
