@@ -45,7 +45,7 @@ def _time(raw):
         raise ORBGeminiError("ORB_BAR_TIMESTAMP_UNVERIFIED") from exc
 
 
-def _history(doc, as_of, minimum=21):
+def _history(doc, as_of, minimum=21, *, require_volume=True):
     if (not isinstance(doc, dict) or
             doc.get("provider") not in ("UPSTOX", "FYERS", "NSE") or
             not isinstance(doc.get("bars"), list) or
@@ -58,13 +58,16 @@ def _history(doc, as_of, minimum=21):
     for bar in rows:
         try:
             day = date.fromisoformat(bar["date"])
-            values = [dec(bar[k]) for k in ("open", "high", "low", "close", "volume")]
+            values = [dec(bar[k]) for k in ("open", "high", "low", "close")]
+            values.append(dec(bar["volume"]) if require_volume else
+                          dec(bar.get("volume") or 0))
         except (ValueError, TypeError, KeyError) as exc:
             raise ORBGeminiError("ORB_DAILY_PRICE_PROOF_INVALID") from exc
         opening, high, low, close, vol = values
         if (min(opening, high, low, close) <= 0 or
                 low > min(opening, close) or high < max(opening, close)
-                or vol <= 0 or not all(x.is_finite() for x in values)):
+                or (require_volume and vol <= 0) or
+                not all(x.is_finite() for x in values)):
             raise ORBGeminiError("ORB_DAILY_OHLCV_INVALID")
         if day <= as_of:
             finished.append((day, opening, high, low, close, vol))
@@ -76,8 +79,8 @@ def _history(doc, as_of, minimum=21):
 
 
 def benchmark(day, index, vix):
-    index_rows = _history(index, day, 51)
-    vol_rows = _history(vix, day, 1)
+    index_rows = _history(index, day, 51, require_volume=False)
+    vol_rows = _history(vix, day, 1, require_volume=False)
     close = index_rows[-1][4]
     sma50 = sum((x[4] for x in index_rows[-50:]), Decimal(0)) / 50
     vix_latest = vol_rows[-1][4]
