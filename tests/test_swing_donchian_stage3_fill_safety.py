@@ -34,6 +34,7 @@ def holding(ticker, sector="OTHER", shares=1, price=1000):
     return {
         "ticker": ticker, "quantity": shares, "sector": sector,
         "strategy_version": PROFILE, "signal_id": ticker + "-old",
+        "opened_at": AT.isoformat(),
         "average_cost_inr": price, "stop_inr": price - 50,
         "trailing_stop_inr": price - 50,
     }
@@ -151,6 +152,23 @@ class DonchianPartialFillSafety(TestCase):
                     DonchianEntryError,
                     "SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
                 self.checked(state, state["orders"][0])
+
+    def test_older_swing_holdings_need_verified_preopen_action_audit(self):
+        item = entry()
+        old = holding("OLDER.NS")
+        old["opened_at"] = "2026-11-13T09:22:00+05:30"
+        state = ledger(holdings=[old], entries=[item])
+        with self.assertRaisesRegex(
+                DonchianEntryError,
+                "SWING_FILL_PREOPEN_CORPORATE_AUDIT_REQUIRED"):
+            self.checked(state, state["orders"][0])
+        state["swing_corporate_preopen"] = {
+            "date": AT.date().isoformat(),
+            "status": "VERIFIED", "paper_only": True,
+        }
+        qty, reason = self.checked(state, state["orders"][0])
+        self.assertGreaterEqual(qty, 0)
+        self.assertIn(reason, ("READY", "SWING_FILL_EXPOSURE_OR_STOP_RISK_CAP"))
 
     def test_drawdown_daily_audit_must_match_source_day(self):
         item = entry()
