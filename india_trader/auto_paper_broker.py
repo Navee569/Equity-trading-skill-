@@ -73,7 +73,9 @@ class LocalPaperBroker:
             return True
         return any(
             prior.get("side") == "SELL" and
-            prior.get("reason") in ("STOP_OR_TRAIL", "TARGET") and
+            prior.get("reason") in (
+                "STOP_OR_TRAIL", "TARGET", "EOD_STRUCTURAL_STOP",
+                "EOD_MEMBERSHIP_EXIT", "EOD_SURVEILLANCE_EXIT") and
             prior.get("id", "").startswith(("SWINGM|", "POSITIONALM|")) and
             prior.get("signal_id") == signal_id
             for prior in self.state["orders"])
@@ -92,7 +94,9 @@ class LocalPaperBroker:
                 exit_order.get("ticker") != ticker or
                 exit_order.get("signal_id") != signal_id or
                 exit_order.get("source_strategy") != strategy or
-                exit_order.get("reason") not in ("STOP_OR_TRAIL", "TARGET")):
+                exit_order.get("reason") not in (
+                    "STOP_OR_TRAIL", "TARGET", "EOD_STRUCTURAL_STOP",
+                    "EOD_MEMBERSHIP_EXIT", "EOD_SURVEILLANCE_EXIT")):
             raise ValueError("invalid terminal paper exit invalidation")
         blocked = self.state["blocked_signal_ids"]
         to_block = {signal_id}
