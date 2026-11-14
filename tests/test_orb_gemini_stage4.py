@@ -159,23 +159,32 @@ class GeminiORBMath(TestCase):
     def test_spread_and_gap_freshness_are_final_quote_rules(self):
         self.assertLess(
             entry_quote(quote(), now=NOW, expected="TEST1.NS",
-                        previous_close=101, verified_normal=True)["spread_pct"],
+                        previous_close=101, opening_price=101.0,
+                        verified_normal=True)["spread_pct"],
             Decimal(".12"))
         with self.assertRaisesRegex(ORBGeminiError, "SPREAD"):
             entry_quote(
                 quote(bid=101, ask=102.5), now=NOW,
                 expected="TEST1.NS", previous_close=101,
-                verified_normal=True)
+                opening_price=101.0, verified_normal=True)
         with self.assertRaisesRegex(ORBGeminiError, "OPENING_GAP"):
             entry_quote(
                 quote(price=103.8, bid=103.79, ask=103.81),
                 now=NOW, expected="TEST1.NS", previous_close=101,
-                verified_normal=True)
+                opening_price=103.5, verified_normal=True)
+        # A stock can rally 3% AFTER an acceptable opening gap. The
+        # entry gap must follow the 09:15 open, not the later traded price.
+        self.assertGreater(
+            entry_quote(
+                quote(price=104, bid=103.96, ask=104.04),
+                now=NOW, expected="TEST1.NS", previous_close=101,
+                opening_price=101.0, verified_normal=True)["price"],
+            Decimal("103"))
         with self.assertRaisesRegex(ORBGeminiError, "TEN_SECONDS"):
             entry_quote(
                 quote(time=(NOW-timedelta(seconds=11)).isoformat()),
                 now=NOW, expected="TEST1.NS", previous_close=101,
-                verified_normal=True)
+                opening_price=101.0, verified_normal=True)
 
 
 class GeminiORBDailyAndRisk(TestCase):
