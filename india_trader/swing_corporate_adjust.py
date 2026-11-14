@@ -349,13 +349,10 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                 root, compose_dir="/run/secrets", now=clock).get(
                     "UPSTOX_ANALYTICS_TOKEN", "")
             from .swing_official_prevclose import collect as official_prevclose
-            official_bhav = official_prevclose(
-                root, clock.date(), tickers, now=clock)
-            if (not isinstance(official_bhav, dict) or
-                    set(official_bhav.get("closes", {})) != set(tickers) or
-                    not isinstance(official_bhav.get("sha256"), str) or
-                    len(official_bhav["sha256"]) != 64):
-                raise CorporateNormalizationError("OFFICIAL_PRE_EX_CLOSE_REQUIRED")
+            official_bhav = None
+            # Most mornings contain NO capital ex-date. The extra official
+            # pre-ex bhavcopy is mandatory only when a real adjustment is
+            # confirmed, not a global new-BUY dependency on quiet days.
             if not token and upstox_fetch is None:
                 raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
             outcome = []
@@ -396,6 +393,15 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                         "NSE_UPSTOX_CORPORATE_ACTION_KIND_MISMATCH")
                 verified_ratio = corroborated_upstox_ratio(
                     provider, provider_events[0], kind, factor)
+                if official_bhav is None:
+                    official_bhav = official_prevclose(
+                        root, clock.date(), tickers, now=clock)
+                    if (not isinstance(official_bhav, dict) or
+                            set(official_bhav.get("closes", {})) != set(tickers) or
+                            not isinstance(official_bhav.get("sha256"), str) or
+                            len(official_bhav["sha256"]) != 64):
+                        raise CorporateNormalizationError(
+                            "OFFICIAL_PRE_EX_CLOSE_REQUIRED")
                 approved = {**official_action, "sha256": source["sha256"],
                             "kind": kind, "upstox_verified_ratio": verified_ratio,
                             "pre_ex_session": official_bhav["as_of"],
