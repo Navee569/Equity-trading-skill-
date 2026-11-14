@@ -1,0 +1,341 @@
+"""Stage 4 Gemini ORB: version-gated local paper entry and independent exit.
+
+This module supplements PaperLifecycle; it does not modify historical Clenow,
+swing, positional or legacy intraday holdings. Existing SELLs always take
+priority, including during index/surveillance/news outages. No live broker.
+"""
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta
+from decimal import Decimal, ROUND_FLOOR
+import math
+
+from .auto_paper_broker import money, dec
+from .core import IST
+from .entry_control import read_control, control_path
+from .orb_gemini import (
+    PROFILE, ORBGeminiError, first_signal, entry_quote,
+    actual_bracket, risk_room, trailing, FLAT, SPREAD_PCT, MAX_TRADE_RISK)
+from .paper_costs import fill_charges
+from .paper_lifecycle import _verified_snapshot, _stamp, _save
+from .intraday_orb_universe import load as load_watch
+from .market_session_runtime import current_window
+from .nifty500_universe import current_nifty500_master
+
+
+def _root(lifecycle):
+    return lifecycle.state_path.parents[2]
+
+
+def _approved_quote(lifecycle, now, clean, quote):
+    root = _root(lifecycle)
+    witness = current_window(now.date(), root=root, now=now)
+    verified = isinstance(witness, dict) and witness.get("kind") == "NORMAL"
+    return entry_quote(quote, now=now, expected=clean["ticker"],
+                       previous_close=clean["prior_close"],
+                       verified_normal=verified)
+
+
+def _market_index(lifecycle, now, official_close):
+    """Intraday -1.5% Nifty 500 new-entry halt with fresh quote provenance."""
+    index = lifecycle.manager.fetch_quote(
+        "^NIFTY500", require_fresh=True, max_age_seconds=10)
+    if (not isinstance(index, dict) or
+            index.get("provider") != "UPSTOX" or
+            index.get("entry_ready") is not True):
+        raise ORBGeminiError("ORB_LIVE_NIFTY500_INDEX_UNVERIFIED")
+    stamp = _stamp(index["time"])
+    if stamp.date() != now.date() or not 0 <= (now-stamp).total_seconds() <= 10:
+        raise ORBGeminiError("ORB_LIVE_NIFTY500_INDEX_STALE")
+    current = dec(index["price"])
+    if current <= 0 or dec(official_close) <= 0:
+        raise ORBGeminiError("ORB_LIVE_NIFTY500_INDEX_INVALID")
+    if current/dec(official_close)-1 <= Decimal("-.015"):
+        raise ORBGeminiError("ORB_INDEX_FELL_MORE_THAN_1_5PCT")
+    return {"at": stamp.isoformat(), "price": float(current),
+            "official_previous_close": float(dec(official_close)),
+            "provider": "UPSTOX", "paper_only": True}
+
+
+def _selected(lifecycle, now, clean, raw):
+    root = _root(lifecycle)
+    watch = load_watch(root, now, current_nifty500_master(root, now=now))
+    if (raw.get("strategy_version") != PROFILE or
+            clean.get("strategy_version") != PROFILE or
+            raw.get("entry_research_date") != watch["research_date"] or
+            raw.get("entry_research_sha256") != watch["index_sha256"]):
+        raise ORBGeminiError("ORB_VERSIONED_RESEARCH_HANDOFF_MISMATCH")
+    selection = next((r for r in watch["watchlist"]
+                      if r["ticker"] == clean["ticker"]), None)
+    if (selection is None or selection["sector"] != clean["sector"] or
+            dec(selection["prev_close"]) != dec(clean["prior_close"])):
+        raise ORBGeminiError("ORB_NOT_VERIFIED_IN_TOP25")
+    return watch, selection
+
+
+def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
+    """Called under the existing shared paper ledger lock."""
+    ticker = clean["ticker"]
+    broker = lifecycle._broker(state)
+    root = _root(lifecycle)
+    try:
+        if state.get("active_strategy_version") != PROFILE:
+            raise ORBGeminiError("ORB_GEMINI_PROFILE_NOT_ACTIVE")
+        if read_control(control_path(lifecycle.state_path))["halted"]:
+            raise ORBGeminiError("ORB_NEW_ENTRIES_HALTED")
+        today = now.date().isoformat()
+        if any(o.get("ticker") == ticker and o.get("side") == "BUY" and
+               o.get("submitted_at", "")[:10] == today
+               for o in state["orders"]):
+            raise ORBGeminiError("ORB_ONE_ENTRY_PER_STOCK_PER_DAY")
+        if broker.position(ticker) or broker.pending(ticker, "BUY"):
+            raise ORBGeminiError("ORB_ALREADY_HELD_OR_PENDING")
+        watch, selected = _selected(lifecycle, now, clean, raw)
+        snap = _verified_snapshot(
+            lifecycle.manager, ticker, now,
+            max_quote_age=min(10, lifecycle.cfg["max_quote_age_seconds"]),
+            need_five=True, clock_fn=clock_fn)
+        current = snap["verified_at"]
+        _approved_quote(lifecycle, current, clean, snap["quote"])
+        if current >= _stamp(raw["expires_at"]):
+            raise ORBGeminiError("ORB_SIGNAL_NEXT_BAR_EXPIRED")
+        five = lifecycle.manager.fetch_candles(
+            ticker, "5d", interval=5,
+            require_entry_ready=True, allow_yahoo=False)
+        if five.get("provider") not in ("UPSTOX", "FYERS") or (
+                five.get("entry_ready") is not True):
+            raise ORBGeminiError("ORB_ATR_PROVIDER_NOT_VERIFIED")
+        proof = current_window(current.date(), root=root, now=current)
+        expected = first_signal(
+            five["bars"], current,
+            session_normal=isinstance(proof, dict) and
+            proof.get("kind") == "NORMAL")
+        if (_stamp(expected["trigger_at"]) != _stamp(raw["trigger_at"]) or
+                dec(expected["or_high"]) != dec(raw["opening_range_high"]) or
+                dec(expected["or_low"]) != dec(raw["opening_range_low"]) or
+                abs(dec(expected["stop_inr"]) - dec(raw["initial_stop_inr"])) >
+                Decimal(".01")):
+            raise ORBGeminiError("ORB_FINAL_FIRST_QUALIFIED_BAR_CHANGED")
+        signal_at = _stamp(raw["trigger_at"])
+        if not 0 <= (current-signal_at).total_seconds() < 300:
+            raise ORBGeminiError("ORB_EXPIRED_FIRST_SIGNAL")
+        if not signal_at.time() <= current.time() <= time(13, 35):
+            raise ORBGeminiError("ORB_OUTSIDE_FIRST_BREAKOUT_VALIDITY")
+        # The nightly index regime is immutable, but today's live market
+        # can invalidate a BUY at any moment (not a protective SELL).
+        live_index = _market_index(
+            lifecycle, current, watch["market"]["nifty500_close"])
+        state["orb_gemini_live_index_proof"] = live_index
+        stop = dec(expected["stop_inr"])
+        ask = dec(snap["quote"]["ask"])
+        worst = money(ask*(1+dec(lifecycle.cfg["slippage_bps_per_side"])/10000))
+        _, target, risk = actual_bracket(worst, stop)
+        estimated_fee = dec(fill_charges(
+            lifecycle.cfg["cost_schedule"], "BUY", worst)["total_inr"])
+        qty_hint = max(1, int((dec(state["cash_inr"]) /
+                               max(worst, Decimal(".01"))).to_integral_value(
+                                   rounding=ROUND_FLOOR)))
+        order = {
+            "id": "BUY|" + clean["candidate_id"],
+            "ticker": ticker,
+            "instrument_id": clean["instrument_id"], "sector": selected["sector"],
+            "signal_id": clean["candidate_id"], "side": "BUY",
+            "source_strategy": "intraday",
+            "strategy_version": PROFILE,
+            "quantity": qty_hint, "filled_quantity": 0, "status": "PENDING",
+            "submitted_at": current.isoformat(),
+            "stop_inr": float(stop), "target_inr": float(target),
+            "initial_atr14_5m": expected["atr14_5m"],
+            "source_completed_five_at": expected["at"],
+            "source_date": watch["research_date"],
+            "source_index_sha256": watch["index_sha256"],
+            "source_signal_close": expected["signal_close"],
+            "max_fill_price_inr": float(money(worst*Decimal("1.0025"))),
+            "risk_cap_inr": float(
+                money(MAX_TRADE_RISK*(dec(state["cash_inr"])+sum(
+                    dec(state["last_marks"][p["ticker"]]["price_inr"]) *
+                    p["quantity"] for p in state["positions"])))),
+            "filled_risk_inr": 0,
+            "reserved_inr": 0.0,
+            "entry_spread_limit_pct": float(SPREAD_PCT),
+            "expires_at": expected["expires_at"], "paper_only": True,
+        }
+        allowed, reason = risk_room(state, order, current, worst, estimated_fee)
+        if allowed < 1:
+            raise ORBGeminiError(reason)
+        qty = min(qty_hint, allowed)
+        order["quantity"] = qty
+        # Allocate cash for the modeled worst fill AND sufficient configured
+        # round-trip fee buffer before a single paper order can be submitted.
+        fee_allowance = max(
+            dec(lifecycle.cfg["risk_fee_buffer_inr"]),
+            estimated_fee)
+        per_share = money(order["max_fill_price_inr"] + fee_allowance/qty)
+        order["reserve_per_share_inr"] = float(per_share)
+        order["reserved_inr"] = float(money(per_share*qty))
+        if order["reserved_inr"] > float(broker.available_cash()):
+            raise ORBGeminiError("ORB_CASH_RESERVATION_TOO_HIGH")
+        if read_control(control_path(lifecycle.state_path))["halted"]:
+            raise ORBGeminiError("ORB_OPERATOR_HALTED_BEFORE_SUBMIT")
+        final_clock = (clock_fn() if clock_fn is not None else current).astimezone(IST)
+        if final_clock >= _stamp(order["expires_at"]):
+            raise ORBGeminiError("ORB_ORDER_EXPIRED_BEFORE_SUBMISSION")
+        approved = _approved_quote(lifecycle, final_clock, clean, snap["quote"])
+        broker.submit(order, final_clock)
+        state["seen_signals"].append(clean["candidate_id"])
+        state["last_marks"][ticker] = {
+            "price_inr": snap["quote"]["price"],
+            "at": snap["quote"]["time"],
+            "provider": snap["quote"]["provider"],
+            "mark_kind": "LIVE_INTRADAY_BROKER"}
+        _save(lifecycle.state_path, state)
+        fill_at = (clock_fn() if clock_fn is not None else current).astimezone(IST)
+        simulated = broker.fill(
+            order, fill_at, snap["quote"],
+            snap["bar"]["volume"], snap["bar_start"])
+        if simulated:
+            report["fills"].append(simulated)
+        else:
+            report["entry_wait"].append({
+                "ticker": ticker, "reason":
+                order.get("pending_reason", "AWAITING_PAPER_DEPTH")})
+        _save(lifecycle.state_path, state)
+        lifecycle._record_decision(
+            raw, now, "GEMINI_ORB", "PAPER_ORDER_SUBMITTED",
+            "VERSIONED_FIRST_VOLUME_CONFIRMED_ORB",
+            order_id=order["id"],
+            max_trade_risk_inr=order["risk_cap_inr"],
+            source_date=watch["research_date"])
+    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, ORBGeminiError) else type(exc).__name__
+        report["entry_wait"].append({"ticker": ticker, "reason": reason})
+        lifecycle._record_decision(
+            raw, now, "GEMINI_ORB", "ENTRY_BLOCKED", reason[:120])
+
+
+def _flat(now, lifecycle):
+    bound = lifecycle._session_bounds(now)
+    if bound:
+        return min(
+            FLAT,
+            (datetime.combine(now.date(), bound[1], IST) -
+             timedelta(minutes=5)).time())
+    return FLAT
+
+
+def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
+    """Protect existing Gemini positions, without ANY new-entry dependency."""
+    broker = lifecycle._broker(state)
+    ticker = position["ticker"]
+    observed = (clock_fn() if clock_fn is not None else now).astimezone(IST)
+    quote, bar, bar_start = None, None, None
+    five = []
+    try:
+        snap = _verified_snapshot(
+            lifecycle.manager, ticker, observed,
+            lifecycle.cfg["max_quote_age_seconds"], clock_fn=clock_fn)
+        quote, bar, bar_start = snap["quote"], snap["bar"], snap["bar_start"]
+        observed = snap["verified_at"]
+    except (ValueError, TypeError, KeyError, IndexError, OSError):
+        try:
+            lifecycle.manager.now = None if clock_fn else now
+            quote = lifecycle.manager.fetch_quote(
+                ticker, require_fresh=True,
+                max_age_seconds=lifecycle.cfg["max_quote_age_seconds"])
+            when = _stamp(quote["time"])
+            if (quote.get("ticker") != ticker or
+                    quote.get("provider") not in ("UPSTOX", "FYERS") or
+                    quote.get("entry_ready") is not True or
+                    not 0 <= (observed-when).total_seconds() <=
+                        lifecycle.cfg["max_quote_age_seconds"]):
+                quote = None
+        except (ValueError, TypeError, KeyError, OSError):
+            quote = None
+    if quote is not None:
+        state["last_marks"][ticker] = {
+            "price_inr": quote["price"], "at": quote["time"],
+            "provider": quote["provider"],
+            "mark_kind": "LIVE_INTRADAY_BROKER"}
+        # A missing 5m feed never licenses fabricated intrabar trail values.
+        try:
+            record = lifecycle.manager.fetch_candles(
+                ticker, "1d", interval=5,
+                require_entry_ready=True, allow_yahoo=False)
+            from .orb_gemini import _minutes
+            five = [r for r in _minutes(record["bars"], observed)
+                    if r["at"].date() == observed.date() and
+                    r["at"] >= _stamp(position["opened_at"])]
+        except (ValueError, TypeError, KeyError, OSError):
+            five = []
+        try:
+            theoretical_exit_fee = dec(fill_charges(
+                lifecycle.cfg["cost_schedule"], "SELL",
+                dec(quote["price"])*position["quantity"])["total_inr"])
+            qty = position["quantity"]
+            required5 = len(five) >= 2 or (
+                dec(position["high_water_inr"]) <
+                dec(position["initial_fill_inr"]) +
+                Decimal("1.5")*dec(position["initial_risk_inr"]))
+            if required5:
+                trail = trailing(
+                    position, quote, five,
+                    exit_fee_per_share=theoretical_exit_fee/qty)
+                position["high_water_inr"] = trail["high_water_inr"]
+                position["trailing_stop_inr"] = trail["trailing_stop_inr"]
+                position["last_orb_r_multiple"] = trail["r_multiple"]
+        except (ValueError, TypeError, KeyError):
+            # Even without a current completed 5m low, the previously
+            # persisted stop and time-exit intent remain fully active.
+            pass
+        _save(lifecycle.state_path, state)
+    pending = broker.pending(ticker, "SELL")
+    if pending and pending[0]["quantity"]-pending[0]["filled_quantity"] > position["quantity"]:
+        broker.cancel(pending[0], observed, "ORB_GEMINI_HOLDING_CHANGED")
+        pending = []
+        _save(lifecycle.state_path, state)
+    if pending:
+        order = pending[0]
+    else:
+        reason = ("ORB_GEMINI_TIME_1505" if observed.time() >= _flat(observed, lifecycle)
+                  else "ORB_GEMINI_STOP_TRAIL" if quote is not None and
+                       dec(quote["bid"]) <= dec(position["trailing_stop_inr"])
+                  else "ORB_GEMINI_TARGET_2R" if quote is not None and
+                       dec(quote["bid"]) >= dec(position["target_inr"])
+                  else None)
+        if reason is None:
+            if quote is None:
+                report["exit_data_unavailable"].append({
+                    "ticker": ticker, "reason": "ORB_PROTECTIVE_QUOTE_UNAVAILABLE"})
+            return
+        for buy in broker.pending(ticker, "BUY"):
+            broker.cancel(buy, observed, "ORB_GEMINI_PROTECTIVE_SELL_PRIORITY")
+        order = broker.submit({
+            "id": "EXIT|" + position["signal_id"] + "|" +
+                  observed.isoformat(), "ticker": ticker,
+            "instrument_id": position["instrument_id"],
+            "signal_id": position["signal_id"], "side": "SELL",
+            "quantity": position["quantity"], "reserved_inr": 0,
+            "reason": reason, "source_strategy": "intraday",
+            "risk_fingerprint": position["signal_id"],
+        }, observed)
+        _save(lifecycle.state_path, state)
+    if quote is None or bar is None:
+        report["exit_unfilled"].append({
+            "ticker": ticker,
+            "reason": "PROTECTIVE_EXIT_PERSISTED_CANDLE_UNAVAILABLE"})
+        return
+    try:
+        filled = broker.fill(
+            order, (clock_fn() if clock_fn else observed).astimezone(IST),
+            quote, bar["volume"], bar_start)
+        if filled:
+            report["fills"].append(filled)
+        else:
+            report["exit_unfilled"].append({
+                "ticker": ticker,
+                "reason": order.get("pending_reason", "INSUFFICIENT_PAPER_DEPTH")})
+        _save(lifecycle.state_path, state)
+    except ValueError as exc:
+        report["exit_data_unavailable"].append({
+            "ticker": ticker, "reason": str(exc)[:120],
+            "exit_intent_persisted": True})
