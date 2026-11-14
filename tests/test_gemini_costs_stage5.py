@@ -71,3 +71,15 @@ def test_2026_note_comparison_does_not_auto_switch_policy():
     wrong = reconcile_contract_note(history, {"total_fees_inr":0})
     assert wrong["status"] == "MISMATCH"
     assert SCHEDULE["contract_note_reconciled"] is False
+
+
+def test_crossing_tariff_boundary_preserves_historical_counterfactual():
+    old = fill("old","old-buy","BUY",date="2026-02-27")
+    history, older, _ = apply_fill([],old,counterfactual=True)
+    newer = fill("new","new-buy","BUY",date="2026-03-03")
+    crossed, recent, _ = apply_fill(history,newer)
+    assert len(crossed)==2
+    assert crossed[0]["cost_scenario"]=="RETROSPECTIVE_2026_TARIFF"
+    assert crossed[1]["cost_scenario"]=="2026_PUBLIC_TARIFF_ESTIMATE"
+    assert crossed[0]["charges"] == older
+    assert crossed[1]["charges"] == recent
