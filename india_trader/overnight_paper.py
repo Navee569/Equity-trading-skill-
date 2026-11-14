@@ -849,12 +849,33 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             return {"status":"BLOCKED_MISSING_VERIFIED_EOD","strategy":strategy,
                     "orders_possible":False}
         working=copy.deepcopy(state)
+        from .strategy_contracts import CANDIDATES
+        candidate = CANDIDATES["positional"]
+        momentum_plan = None
+        if strategy == "positional" and any(
+                p.get("strategy_version") == candidate
+                for p in working["positions"]):
+            from .positional_momentum_eod import verified_daily_decisions
+            try:
+                momentum_plan = verified_daily_decisions(
+                    root, working, feed, cutoff, clock)
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                return {"status": "BLOCKED_MOMENTUM_EOD_EVIDENCE",
+                        "strategy": strategy,
+                        "error_category": type(exc).__name__,
+                        "orders_possible": False, "paper_only": True}
         triggers=[]
         stop_count=0
         target_count=0
         for pos in working["positions"]:
             quote=quotes[pos["ticker"]]
             last=quote["close"]
+            if (strategy == "positional" and
+                    pos.get("strategy_version") == candidate):
+                # No legacy 8% trailing, intraday low stop or synthetic target.
+                pos["high_water_inr"] = float(max(
+                    _num(pos["high_water_inr"], "high_water"), last))
+                continue
             previous_high=_num(pos["high_water_inr"],"high_water")
             base=_num(pos["stop_inr"],"stop")
             prior_stop=max(base,_num(pos.get("trailing_stop_inr",base),"trail"),
@@ -888,6 +909,15 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                     "expected_held_shares":pos["quantity"],
                     "source_date":cutoff.isoformat(),
                 })
+        momentum_queue = {"queued": [], "pending": [], "blocked": []}
+        if momentum_plan is not None:
+            from .positional_momentum_eod import enqueue_risk_exits
+            broker = LocalPaperBroker(working, _broker_settings(working))
+            momentum_queue = enqueue_risk_exits(
+                working, broker, momentum_plan, clock)
+            if momentum_queue["blocked"]:
+                working["positional_momentum_eod_alerts"] = (
+                    momentum_queue["blocked"][-20:])
         working["last_marks"]={
             **working["last_marks"],
             **{ticker:{"price_inr":float(info["close"]),
@@ -928,13 +958,19 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             })
         reconcile(working)
         _save(path,working)
-        status=("STOP_EXITS_STAGED" if stop_count and not target_count else
-                "TARGET_EXITS_STAGED" if target_count and not stop_count else
-                "MIXED_EOD_EXITS_STAGED" if triggers else "EOD_MONITORED")
+        new_exits = len(momentum_queue["queued"])
+        status=("BLOCKED_MOMENTUM_EXIT_CONFLICT" if momentum_queue["blocked"]
+                else "STOP_EXITS_STAGED" if (stop_count or new_exits) and
+                     not target_count else
+                "TARGET_EXITS_STAGED" if target_count and not (stop_count or new_exits)
+                else "MIXED_EOD_EXITS_STAGED" if triggers else "EOD_MONITORED")
         return {"status":status,
                 "strategy":strategy,"session":cutoff.isoformat(),
-                "triggers":len(triggers),"stop_exits":stop_count,
+                "triggers":len(triggers) + new_exits,
+                "stop_exits":stop_count + new_exits,
                 "target_exits":target_count,
+                "momentum_eod_exits_queued": new_exits,
+                "momentum_exit_conflicts": momentum_queue["blocked"],
                 "orders_possible":False,"paper_only":True}
 
 
