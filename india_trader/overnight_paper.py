@@ -1205,7 +1205,8 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
             "last_monthly_review": state.get("last_monthly_review"),
             "batches": [{key: b.get(key) for key in
                          ("id", "status", "source_date", "settlement_session", "simulated_fills",
-                          "cancel_reason", "execution_model")}
+                          "cancel_reason", "execution_model", "strategy_version",
+                          "rebalance_month", "retry_exhausted")}
                         for b in state["overnight_batches"]],
         }
 
