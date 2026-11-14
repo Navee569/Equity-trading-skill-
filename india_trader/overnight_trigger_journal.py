@@ -179,7 +179,7 @@ def _event_for(position, strategy, quote, received, running_high):
     payload = [strategy, quote['ticker'], signal, position['opened_at'],
                reason, quote['provider'], quote['time'], bid]
     event_id = hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
-    return {
+    event = {
         'id': event_id, 'strategy': strategy, 'ticker': quote['ticker'],
         'signal_id': signal, 'opened_at': position['opened_at'],
         'reason': reason, 'provider': quote['provider'],
@@ -191,6 +191,9 @@ def _event_for(position, strategy, quote, received, running_high):
         'orders_possible': False,
         'evidence_kind': 'TRIGGER_ONLY_NOT_EXECUTABLE',
     }
+    from .strategy_contracts import stamp
+    stamp(event, strategy, source=position)
+    return event
 
 
 def capture_crossings(state_dir, quote, received):
@@ -256,6 +259,8 @@ def capture_crossings(state_dir, quote, received):
                             'opened_at': position['opened_at'],
                             'source_quote_at': quote['time'], 'high_water': high,
                         }
+                        from .strategy_contracts import stamp
+                        stamp(stored[identity], strategy, source=position)
                         changed = True
                     event = _event_for(position, strategy, quote, received, high)
                     if event is not None:
