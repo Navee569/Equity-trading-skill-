@@ -4,8 +4,9 @@ This never runs normal stop checks on live quote ticks. Future paper fills
 require fresh next-session evidence and separate OMS confirmation.
 """
 from __future__ import annotations
-from decimal import Decimal, ROUND_CEILING
-from .positional_momentum import PROFILE, _bars, index_regime, stock_metrics
+from datetime import datetime
+from decimal import Decimal
+from .positional_momentum import PROFILE, _bars, index_regime
 
 
 class PositionalEODError(ValueError):
@@ -19,7 +20,7 @@ def structural_reason(position, daily_bars, as_of, *, member=True,
     if not member:
         return "EOD_MEMBERSHIP_EXIT"
     if surveillance is not None and (
-            surveillance.get("asm_stage", 0) >= 2 or
+            surveillance.get("asm_stage", 0) >= 1 or
             surveillance.get("gsm_stage", 0) > 0 or
             surveillance.get("t2t") is True):
         return "EOD_SURVEILLANCE_EXIT"
@@ -31,10 +32,16 @@ def structural_reason(position, daily_bars, as_of, *, member=True,
         raise PositionalEODError("MISSING_INITIAL_FILL_ANCHOR")
     if Decimal(str(close[-1])) <= entry * Decimal(".80"):
         return "EOD_STRUCTURAL_STOP"
-    # Actual last 3 completed closes each checked against its OWN 200-SMA.
-    if all(close[-lag] < sum(close[-lag-199:len(close)-lag+1] if lag > 1
-                            else close[-200:]) / 200
-           for lag in (3, 2, 1)):
+    # Require three *post-entry*, completed daily closes. The lookback must
+    # end on the inspected session, not use today's SMA for past closes.
+    try:
+        opened = datetime.fromisoformat(position["opened_at"]).date()
+    except (KeyError, ValueError, TypeError) as exc:
+        raise PositionalEODError("OPENED_AT_REQUIRED_FOR_THREE_CLOSE_EXIT") from exc
+    if opened <= frame[-3]["date"] and all(
+            close[-1-offset] <
+            sum(close[len(close)-200-offset:len(close)-offset]) / 200
+            for offset in (0, 1, 2)):
         return "EOD_STRUCTURAL_STOP"
     return None
 
