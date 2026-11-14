@@ -356,6 +356,12 @@ def risk_room(state, order, now, price, fee_budget=0):
                and o.get("id") != order["id"]]
     names.update(o["ticker"] for o in pending)
     sectors.update(o.get("sector") for o in pending)
+    day = now.astimezone(IST).date().isoformat()
+    if any(o["ticker"] == order["ticker"] and
+           o.get("side") == "BUY" and
+           o.get("submitted_at", "")[:10] == day and
+           o["id"] != order["id"] for o in state["orders"]):
+        return 0, "ORB_ONE_BUY_PER_TICKER_DAY"
     existing_sectors = {p.get("sector") for p in holdings
                         if p["ticker"] != order["ticker"]} | sectors
     if (len(names | {order["ticker"]}) > MAX_SLOTS or
@@ -363,12 +369,6 @@ def risk_room(state, order, now, price, fee_budget=0):
             not isinstance(order.get("sector"), str) or
             len(order["sector"].strip()) < 2):
         return 0, "ORB_SLOT_OR_ONE_SECTOR_RULE"
-    day = now.astimezone(IST).date().isoformat()
-    if any(o["ticker"] == order["ticker"] and
-           o.get("side") == "BUY" and
-           o.get("submitted_at", "")[:10] == day and
-           o["id"] != order["id"] for o in state["orders"]):
-        return 0, "ORB_ONE_BUY_PER_TICKER_DAY"
     pending_value = sum((
         dec(o["max_fill_price_inr"])*(o["quantity"]-o["filled_quantity"])
         for o in pending), Decimal(0))
