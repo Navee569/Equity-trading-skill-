@@ -180,9 +180,11 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
         return [{"status": ("NOT_ELIGIBLE_MONTHLY_RETRY_SESSION" if momentum
                             else "NOT_ELIGIBLE_NEXT_SESSION"),
                  "batch_id": batch["id"]}]
+    # Research staged after a session opened cannot enter that session;
+    # it may still recover on a later verified session of the same month.
     if _stamp(batch["source_generated_at"]) >= datetime.combine(
-            eligible, time(9, 15), IST):
-        return [{"status": "POSITIONAL_SOURCE_CREATED_TOO_LATE",
+            now.date(), bounds[0] if bounds else time(9, 15), IST):
+        return [{"status": "POSITIONAL_RETRY_SOURCE_CREATED_AFTER_SESSION_OPEN",
                  "batch_id": batch["id"]}]
 
     outcomes = []
@@ -211,15 +213,17 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
     # independently and are never disabled by this BUY window.
     if momentum:
         from .positional_momentum_entry import window_ok
-        if not window_ok(now, bounds, "BUY"):
-            return [{"status": "WAIT_MOMENTUM_10_11_WINDOW" if
-                     now.time() < time(10, 0) else
-                     "MOMENTUM_ENTRY_WINDOW_CLOSED",
-                     "batch_id": batch["id"]}]
     # The original staged order is SELL-before-BUY; never recalculate
     # the weekly momentum ranking or resize proposal during this session.
     for plan in batch["actions"]:
         ticker, side = plan["ticker"], plan["side"]
+        if momentum and not window_ok(now, bounds, side):
+            outcomes.append({"ticker": ticker, "side": side,
+                "status": ("WAIT_MOMENTUM_10_11_WINDOW" if
+                           now.time() < time(10, 0) else
+                           "MOMENTUM_ENTRY_WINDOW_CLOSED"),
+                "batch_id": batch["id"]})
+            continue
         identifier = PREFIX + batch["id"] + "|" + side + "|" + ticker
         order = next((o for o in state["orders"] if o.get("id") == identifier), None)
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
