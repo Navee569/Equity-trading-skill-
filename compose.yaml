@@ -198,6 +198,20 @@ services:
       nifty500_refresh:
         condition: service_started
 
+  # Stage 4: complete preceding NSE cash EOD -> first 25 high-relative-
+  # volume Nifty 500 stocks. Dated source/audit failure blocks new Gemini
+  # ORB BUYs; it never changes positions, orders or legacy exits.
+  intraday_orb_preselect:
+    <<: *paper-service
+    stop_grace_period: 25m
+    command: ["python", "-m", "india_trader.intraday_orb_universe", "run", "--interval", "900"]
+    volumes:
+      - trader_data:/app/trader
+      - codex_home:/data/codex
+    depends_on:
+      nifty500_refresh:
+        condition: service_started
+
   universe:
     <<: *paper-service
     stop_grace_period: 25m
