@@ -119,6 +119,21 @@ class Nifty500NightlyORBFixtures(TestCase):
                     ORBGeminiError, "STALE_OR_CORRUPT_PRESELECTION"):
                 load(folder, MORNING, SYMBOLS)
 
+    def test_missing_single_completed_stock_session_blocks_entire_rank(self):
+        def missing_bar(ticker, as_of):
+            doc = daily(ticker, as_of)
+            if ticker == "TEST303.NS":
+                doc["bars"].pop(-4)
+            return doc
+        with TemporaryDirectory() as folder:
+            report = self.run_report(folder, fetcher=missing_bar)
+            self.assertEqual(report["status"], "DATA_INCOMPLETE")
+            self.assertEqual(report["coverage"]["source_failures"], 1)
+            self.assertEqual(report["watchlist"], [])
+            self.assertEqual(
+                report["source_failures"]["TEST303.NS"],
+                "ORB_DAILY_STOCK_BENCHMARK_SESSION_MISMATCH")
+
     def test_old_session_research_never_reused_on_next_trading_day(self):
         with TemporaryDirectory() as folder:
             self.run_report(folder)
