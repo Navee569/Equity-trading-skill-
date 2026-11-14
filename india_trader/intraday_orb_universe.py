@@ -117,8 +117,11 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
     coverage = {"universe": len(members), "checked": len(members),
                 "qualified": len(qualified), "excluded": len(excluded),
                 "source_failures": len(missing), "selected": len(selected)}
+    outcome = (
+        "DATA_INCOMPLETE" if missing else
+        "READY" if selected else "NO_ELIGIBLE_STOCKS")
     result = {
-        "schema": 1, "status": "READY" if not missing else "DATA_INCOMPLETE",
+        "schema": 1, "status": outcome,
         "profile": PROFILE, "paper_only": True, "orders_possible": False,
         "research_date": as_of.isoformat(), "entry_date": day.isoformat(),
         "generated_at": clock.isoformat(), "index_sha256": _digest(members),
