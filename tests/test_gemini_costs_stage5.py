@@ -67,7 +67,20 @@ def test_history_before_tariff_requires_explicit_counterfactual():
 def test_2026_note_comparison_does_not_auto_switch_policy():
     history, charges, _ = apply_fill([], fill("a","buy","BUY"))
     note = reconcile_contract_note(history, {"total_fees_inr":charges["total_inr"]})
-    assert note["status"] == "MATCH" and note["cost_policy_version"] == POLICY
+    assert note["status"] == "TOTAL_ONLY_COMPONENTS_UNVERIFIED"
+    actual = {k:v for k,v in charges.items() if k != "total_inr"}
+    matched = reconcile_contract_note(history, {
+        "total_fees_inr":charges["total_inr"], "components":actual})
+    assert matched["status"] == "MATCH" and matched["cost_policy_version"] == POLICY
+    assert matched["account_specific_tariff_verified"] is True
+    # Two wrong item amounts can exactly cancel. They must not earn MATCH.
+    offset={**actual,
+            "brokerage_inr":actual["brokerage_inr"]+1,
+            "stt_inr":actual["stt_inr"]-1}
+    if offset["stt_inr"] >= 0:
+        wrong_parts=reconcile_contract_note(history, {
+            "total_fees_inr":charges["total_inr"],"components":offset})
+        assert wrong_parts["status"] == "MISMATCH"
     wrong = reconcile_contract_note(history, {"total_fees_inr":0})
     assert wrong["status"] == "MISMATCH"
     assert SCHEDULE["contract_note_reconciled"] is False
