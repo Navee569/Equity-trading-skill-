@@ -45,6 +45,7 @@ def ledger(*, cash=100000, holdings=(), entries=(), marked=AT):
         "mode": "PAPER_ONLY", "orders_possible": False,
         "account_kind": "OVERNIGHT_PAPER", "overnight_strategy": "swing",
         "active_strategy_version": PROFILE, "swing_drawdown_paused": False,
+        "swing_drawdown_last_as_of": "2026-11-13",
         "positions": data, "orders": [dict(item) for item in entries],
         "cash_inr": float(cash),
         "swing_event_proof": {"as_of": "2026-11-13"},
@@ -150,6 +151,15 @@ class DonchianPartialFillSafety(TestCase):
                     DonchianEntryError,
                     "SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
                 self.checked(state, state["orders"][0])
+
+    def test_drawdown_daily_audit_must_match_source_day(self):
+        item = entry()
+        state = ledger(entries=[item])
+        state["swing_drawdown_last_as_of"] = "2026-11-12"
+        with self.assertRaisesRegex(
+                DonchianEntryError,
+                "SWING_FILL_LATEST_EOD_DRAWDOWN_AUDIT_REQUIRED"):
+            self.checked(state, state["orders"][0])
 
     def test_event_proof_must_match_original_research_date(self):
         item = entry()
