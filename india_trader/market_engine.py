@@ -447,6 +447,8 @@ class ContinuousMarketEngine:
                 from .nifty500_universe import current_nifty500_master
                 root = self.state_path.parents[2]
                 proof = current_window(now.date(), root=root, now=now)
+                from .orb_macro_blackout import entry_clear
+                macro = entry_clear(now.date(), root=root, now=now)
                 verified = load(root, now, current_nifty500_master(root, now=now))
                 selected = next(row for row in verified["watchlist"]
                                 if row["ticker"] == ticker)
@@ -534,6 +536,7 @@ class ContinuousMarketEngine:
                     "entry_research_date": verified["research_date"],
                     "entry_research_sha256": verified["index_sha256"],
                     "market_regime": verified["market"],
+                    "macro_entry_clear": macro["status"] == "CLEAR_FOR_ENTRY_RESEARCH",
                     "nifty500_top25_verified": True,
                     "prior_close": selected["prev_close"],
                     "session_open_price": gemini["session_open_price"],
