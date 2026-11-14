@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 
 from india_trader.gemini_stage5_replay import (
-    Evidence, ReplayError, compare, replay, _chronological_partitions)
+    Evidence, ReplayError, compare, replay, _chronological_partitions, _digest)
 from india_trader.strategy_contracts import CANDIDATES, LEGACY
 
 NAMES = [f"MOCK{i:03d}.NS" for i in range(500)]
@@ -51,6 +51,8 @@ def fill(horizon, label, ticker, side, name, *,
             "own_remaining_after_fill_inr":0,
             "other_orders_reserved_inr":0,
         }
+        output["reservation_source_sha256"]=_digest(
+            output["reservation_at_fill"])
     return output
 
 
@@ -98,6 +100,7 @@ def test_f04_real_at_fill_other_orders_not_future_eod_total():
     tape=bundle()
     row=fill("swing","gemini",NAMES[0],"BUY","one")
     row["reservation_at_fill"]["other_orders_reserved_inr"]=99999
+    row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
     tape["profiles"]["gemini"]=[row]
     with pytest.raises(ReplayError,match="SHARED_CASH_OR_PENDING_ORDER"):
         replay(Evidence(tape),"gemini")
@@ -118,6 +121,8 @@ def test_f04_bad_or_missing_fill_time_proof_fails_closed(fault):
         proof["other_orders_reserved_inr"]=-1
     else:
         proof["own_remaining_after_fill_inr"]=proof["own_reserved_before_fill_inr"]+1
+    if "reservation_at_fill" in row:
+        row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
     tape["profiles"]["gemini"]=[row]
     with pytest.raises(ReplayError,match="RESERVATION"):
         replay(Evidence(tape),"gemini")
@@ -232,6 +237,7 @@ def test_f04_original_cash_snapshot_must_cover_actual_source_fill():
     tape=bundle()
     row=fill("swing","gemini",NAMES[0],"BUY","one")
     row["reservation_at_fill"]["cash_before_inr"]=10
+    row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
     tape["profiles"]["gemini"]=[row]
     with pytest.raises(
             ReplayError,match="ORIGINAL_BUY_FILL_RESERVATION_CASH_PROOF"):
