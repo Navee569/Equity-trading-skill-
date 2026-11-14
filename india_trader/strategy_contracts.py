@@ -152,12 +152,10 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     if schema != SCHEMA_VERSION:
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
     active = state.setdefault("active_strategy_version", LEGACY[horizon])
-    contract(horizon, active)  # fail closed on unknown profile
-    if active != LEGACY[horizon]:
-        # Merely declaring new profiles must never activate a partially
-        # implemented exit/cost engine. Later stages must explicitly lift
-        # this gate after their new execution and protection paths exist.
-        raise ContractError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
+    contract(horizon, active)  # identify separately from held-position rules
+    # If an operator prematurely changes active entry metadata, keep the
+    # legacy ledger readable so existing protective SELLs can still run.
+    # LocalPaperBroker.submit blocks new candidate BUYs in Stage 1.
     policy_versions = state.setdefault("active_policy_versions", contract(horizon, active))
     if policy_versions != contract(horizon, active):
         raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
