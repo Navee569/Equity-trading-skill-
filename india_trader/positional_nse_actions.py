@@ -79,6 +79,11 @@ def parse(raw, document, first, last, members):
     if (not isinstance(document, list) or len(document) > 100_000 or
             not isinstance(raw, bytes) or not 2 <= len(raw) <= MAX_BYTES):
         raise NSEActionError("NSE_CORPORATE_ACTION_UNEXPECTED_SCHEMA")
+    # A one-year full-market equity action query returning only a handful
+    # of rows is likely a truncated/default-range API response, not proof
+    # that all 500 stocks had no actions. Refuse such source evidence.
+    if (last - first).days >= 200 and len(document) < 50:
+        raise NSEActionError("NSE_CORPORATE_ACTION_RESPONSE_SUSPICIOUSLY_SHORT")
     result = {symbol: [] for symbol in expected}
     for row in document:
         if not isinstance(row, dict):
