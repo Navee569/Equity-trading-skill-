@@ -32,7 +32,7 @@ def readiness(root, as_of):
     current = datetime.now(IST)
     try:
         account = overview(root, "positional")
-        active = account["strategy_contracts"]["active_strategy_version"]
+        active = account["strategy_contracts"]["active_contract"]["strategy_version"]
         report["checks"]["profile_activated"] = (
             active == "positional-momentum-gemini-v1")
     except (OSError, ValueError, TypeError, KeyError):
@@ -75,9 +75,13 @@ def readiness(root, as_of):
     report["checks"]["all_500_stock_history_qa"] = "NOT_CHECKED"
     report["checks"]["codex_regression_qa"] = "NOT_CHECKED"
     report["ready"] = False
-    report["status"] = ("BLOCKED" if not all(v is True for v in
-                        list(report["checks"].values())[:5])
-                        else "SOURCE_INPUTS_PRESENT_UNVALIDATED")
+    essential = ("profile_activated", "fresh_official_index_membership",
+                 "dated_complete_eligibility_artifact",
+                 "explicit_surveillance_circuit_adjustment_proof",
+                 "fresh_nifty500_benchmark_history")
+    report["status"] = ("SOURCE_INPUTS_PRESENT_UNVALIDATED" if
+                        all(report["checks"][name] is True for name in essential)
+                        else "BLOCKED")
     return report
 
 def main(argv=None):
