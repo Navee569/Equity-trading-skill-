@@ -26,9 +26,15 @@ Scope: **Stage 5 only**, PAPER_ONLY, no live route or deployment, no capital res
   active strategy identities, marked equity and samples. It will return
   WAITING if no real observations have been supplied; it does **not**
   create paper orders or auto-activate the candidate strategies.
+- `india_trader/gemini_stage5_capture.py`: operator-run read-only capture
+  from six unique independently simulated paper ledgers into a new
+  owner-private observation file. Enforces paper-only, expected versions,
+  explicit allocations, distinct source paths and original file hashes.
+  Does NOT start/enable any of the simulators or mutate the sources.
 - `tests/test_gemini_costs_stage5.py`,
   `tests/test_gemini_stage5_replay.py`,
-  `tests/test_gemini_stage5_observer.py`: regression fixtures authored
+  `tests/test_gemini_stage5_observer.py`,
+  `tests/test_gemini_stage5_capture.py`: regression fixtures authored
   for Codex (not executed while preparing this branch).
 
 ## Fixed fee assumptions — explicit source and uncertainty
@@ -93,7 +99,8 @@ nor authenticated VM state/actual Upstox contract notes.
 
 ```bash
 python -m india_trader.gemini_stage5_replay --evidence /private/read-only/stage5-evidence.json --output /private/outputs/stage5-results.json
-python -m india_trader.gemini_stage5_observer --snapshots /private/read-only/parallel-paper-snapshots.json --output /private/outputs/paper-observation.json
+python -m india_trader.gemini_stage5_capture --manifest /private/read-only/six-paper-ledgers-manifest.json --output /private/outputs/capture-2026-11-14.json
+python -m india_trader.gemini_stage5_observer --snapshots /private/outputs/capture-2026-11-14.json --output /private/outputs/paper-observation.json
 ```
 
 These commands create an output file only at a NEW, explicitly chosen
@@ -108,7 +115,7 @@ source-to-action audit and valid historical tapes establish that link.
 
 ```bash
 python -m compileall -q india_trader tests
-python -m pytest -q tests/test_gemini_costs_stage5.py tests/test_gemini_stage5_replay.py tests/test_gemini_stage5_observer.py
+python -m pytest -q tests/test_gemini_costs_stage5.py tests/test_gemini_stage5_replay.py tests/test_gemini_stage5_observer.py tests/test_gemini_stage5_capture.py
 python -m pytest -q
 docker compose config -q
 ```
@@ -145,3 +152,54 @@ account state and explicitly authorize any future activation.
 No source test pass, live provider integration, profitability, account
 migration, VM deployment, or actual paper observation is claimed.
 Do not advance beyond Stage 5.
+
+## Six-ledger capture manifest
+
+These are **placeholder paths only**, not detected VM paths. Create a private
+operator-owned JSON manifest outside the GitHub repository and substitute
+the real six existing independent paper ledger files:
+
+```json
+{
+  "mode": "PAPER_ONLY",
+  "capital_inr": 100000,
+  "sleeves_inr": {"intraday": 30000, "swing": 35000, "positional": 35000},
+  "accounts": {
+    "baseline": {
+      "intraday": "/private/legacy-intraday/ledger.json",
+      "swing": "/private/legacy-swing/ledger.json",
+      "positional": "/private/legacy-positional/ledger.json"
+    },
+    "gemini": {
+      "intraday": "/private/gemini-intraday/ledger.json",
+      "swing": "/private/gemini-swing/ledger.json",
+      "positional": "/private/gemini-positional/ledger.json"
+    }
+  }
+}
+```
+
+The sample INR 100,000 is illustrative, **not** a detected account balance
+or instruction to reset or allocate actual capital. Six distinct existing
+paper ledgers are required. Where baseline and candidate profiles share a
+single currently active ledger, the collector rejects it rather than
+pretending two independent simulations exist.
+
+For repeated observation, use a new unique output each time and supply
+`--previous /private/outputs/earlier-capture.json`. Never commit the
+manifest, source ledgers, or capture outputs. Source files are read and
+fingerprinted, not changed. Active workers may write concurrently; the
+capture performs a pre/post read stat check, but for a coherent moment-in-time
+snapshot stop the paper simulation briefly or use the platform's filesystem
+snapshot under the operator's control, without altering balances.
+
+## Chronological replay protections added during source review
+
+- Pre-March-2026 historical fills remain explicitly tagged as 2026-tariff
+  counterfactuals even when a replay continues into post-March dates.
+- Intraday sector-cap admission uses last already-known completed EOD marks
+  and same-session executed prices; it does **not** use the later close to
+  authorize a morning buy.
+- If a historical modeled fill is worse than the available quote, replay
+  retains that adverse price rather than replacing it with an optimistic
+  best-ask/bid fill when applying shared stresses.
