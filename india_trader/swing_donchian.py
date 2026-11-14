@@ -196,8 +196,12 @@ def screen(as_of, members, histories, index_history, vix_history, eligibility,
             "latest_date": as_of.isoformat(),
             "provider": (histories[ticker].get("provider") if isinstance(
                 histories.get(ticker), dict) else "UNKNOWN"),
-            "corporate_actions_verified": True,
-            "surveillance_verified": True, "circuit_history_verified": True,
+            "corporate_actions_verified": (
+                eligibility[ticker].get("adjusted_prices_verified") is True),
+            "surveillance_verified": (
+                eligibility[ticker].get("surveillance_verified") is True),
+            "circuit_history_verified": (
+                eligibility[ticker].get("circuit_history_verified") is True),
         } for ticker in sorted(members) if ticker in histories and
             ticker in eligibility and ticker not in incomplete},
         "universe_coverage": {
