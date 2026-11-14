@@ -29,6 +29,7 @@ from . import positional_nse_surveillance as surveillance
 from . import positional_nse_circuits as circuits
 from . import positional_upstox_actions as actions
 from . import positional_nse_actions as nse_actions
+from . import positional_upstox_sectors as sectors
 
 DEST = Path("trader/state/overnight/eligibility")
 MAX_BYTES = 2_000_000
@@ -115,9 +116,12 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         oldest, as_of + timedelta(days=3), members, opener=opener)
     reconciliation = nse_actions.reconcile(
         corporate, official_actions, first=oldest, as_of=as_of)
+    company_sectors = sectors.collect(
+        base, as_of, members, token=token, opener=opener)
     stocks = {}
     excluded = {"surveillance": 0, "corporate_action": 0,
-                "circuit_unverified": 0, "corporate_feed_missing": 0}
+                "circuit_unverified": 0, "corporate_feed_missing": 0,
+                "sector_unverified": 0}
     for ticker in sorted(members):
         regs = reg["stocks"][ticker]
         ci = circuit["stocks"][ticker]
@@ -132,13 +136,19 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             excluded["circuit_unverified"] += 1
         if regs["asm_stage"] or regs["gsm_stage"] or regs["t2t"]:
             excluded["surveillance"] += 1
-        sector = industries[ticker]
-        # The current official index CSV calls this Industry; it is the
-        # risk bucket used by this portfolio, not a fabricated S&P sector.
+        sector_proof = company_sectors["stocks"].get(ticker)
+        if sector_proof is None:
+            excluded["sector_unverified"] += 1
+        # The official index's Industry remains as separate provenance.
+        # Use ONLY the real Upstox company-profile 'sector' for the
+        # concentration rule; missing provider data excludes the stock.
         stocks[ticker] = {
             "as_of": as_of.isoformat(),
-            "sector": sector,
-            "sector_taxonomy": "OFFICIAL_NIFTY500_INDUSTRY",
+            "sector": sector_proof["sector"] if sector_proof else "",
+            "sector_taxonomy": "UPSTOX_COMPANY_PROFILE_SECTOR",
+            "official_index_industry": industries[ticker],
+            "sector_profile_sha256":
+                sector_proof.get("response_sha256") if sector_proof else None,
             "adjusted_prices_verified": verified_corp,
             "surveillance_verified": True,
             "circuit_history_verified": ci["circuit_history_verified"],
@@ -172,7 +182,8 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         "captured_at": at.isoformat(), "universe_sha256": digest,
         "orders_possible": False, "paper_only": True,
         "source": {
-            "sector": "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+            "sector": "https://upstox.com/developer/api-documentation/get-company-profile/" +
+                      " (index Industry: https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv)",
             "surveillance": reg["source_url"],
             "circuit": "NSE_BHAVCOPY_BANDS_126_SESSIONS_SHA256:" + circuit["sha256"],
             "adjustments": official_actions["source_url"] + " AND " +
@@ -183,6 +194,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
                              "nse_corporate_actions_sha256": official_actions["sha256"]},
         "source_day_count": len(dates), "stock_count": len(members),
         "unavailable_corporate_action_tickers": sorted(corporate["missing"]),
+        "unavailable_sector_profile_tickers": sorted(company_sectors["missing"]),
         "exclusions": excluded, "stocks": stocks,
     }
     _write_once(target, audit)
