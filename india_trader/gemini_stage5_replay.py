@@ -359,10 +359,21 @@ def replay(evidence, label, slippage_bps=0):
                     D(v["known_price_inr"])*v["qty"]
                     for v in positions.values() if v["sector"] == row["sector"])
                 equity_at_decision = sum(cash.values()) + marked_before
+                stock_cap = (Decimal(".25") if horizon == "intraday"
+                             else Decimal(".20"))
+                existing_stock = (D(positions[key]["known_price_inr"])*
+                                  positions[key]["qty"] if key in positions else Decimal(0))
+                if existing_stock + gross > equity_at_decision*stock_cap:
+                    _fail("SHARED_PORTFOLIO_SYMBOL_CONCENTRATION_CAP")
                 if (other_sector + gross > equity_at_decision*Decimal(".40") or
-                        sum(v["sector"] == row["sector"] for v in positions.values()) >= 2 and
-                        key not in positions):
+                        (sum(v["sector"] == row["sector"] for v in positions.values()) >=
+                         (1 if horizon == "intraday" else 2) and
+                         key not in positions)):
                     _fail("SHARED_PORTFOLIO_SECTOR_CAP")
+                held_names = sum(h == horizon for h, _ in positions)
+                if key not in positions and held_names >= (
+                        2 if horizon=="intraday" else 5):
+                    _fail("STRATEGY_MAX_OPEN_POSITIONS")
                 entry = positions.setdefault(
                     key, {"qty": 0, "basis": Decimal(0), "entry_fees": Decimal(0),
                           "sector": row["sector"], "known_price_inr": exec_price})
