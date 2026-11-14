@@ -60,6 +60,27 @@ class LocalPaperBroker:
         reserved = sum((dec(o["reserved_inr"]) for o in self.pending(side="BUY")), Decimal(0))
         return money(dec(self.state["cash_inr"]) - reserved)
 
+    _DONCHIAN_TERMINALS = frozenset((
+        "SWING_CATASTROPHE", "EOD_SWING_ATR_TRAIL_EXIT",
+        "EOD_SWING_10DAY_LOW_EXIT", "EOD_SWING_TIME_15_EXIT",
+        "EOD_SWING_MEMBERSHIP_EXIT", "EOD_SWING_SURVEILLANCE_EXIT",
+    ))
+
+    @staticmethod
+    def _is_terminal_exit(order):
+        from .strategy_contracts import CANDIDATES
+        original = {
+            "STOP_OR_TRAIL", "TARGET", "EOD_STRUCTURAL_STOP",
+            "EOD_MEMBERSHIP_EXIT", "EOD_SURVEILLANCE_EXIT",
+        }
+        reason = order.get("reason")
+        if reason in original:
+            return True
+        return bool(
+            reason in LocalPaperBroker._DONCHIAN_TERMINALS and
+            order.get("source_strategy") == "swing" and
+            order.get("strategy_version") == CANDIDATES["swing"])
+
     def entry_invalidated(self, signal_id, order_id=None):
         """Persistent overnight entry tombstone, isolated from Intraday paper.
 
@@ -73,9 +94,7 @@ class LocalPaperBroker:
             return True
         return any(
             prior.get("side") == "SELL" and
-            prior.get("reason") in (
-                "STOP_OR_TRAIL", "TARGET", "EOD_STRUCTURAL_STOP",
-                "EOD_MEMBERSHIP_EXIT", "EOD_SURVEILLANCE_EXIT") and
+            self._is_terminal_exit(prior) and
             prior.get("id", "").startswith(("SWINGM|", "POSITIONALM|")) and
             prior.get("signal_id") == signal_id
             for prior in self.state["orders"])
@@ -94,9 +113,7 @@ class LocalPaperBroker:
                 exit_order.get("ticker") != ticker or
                 exit_order.get("signal_id") != signal_id or
                 exit_order.get("source_strategy") != strategy or
-                exit_order.get("reason") not in (
-                    "STOP_OR_TRAIL", "TARGET", "EOD_STRUCTURAL_STOP",
-                    "EOD_MEMBERSHIP_EXIT", "EOD_SURVEILLANCE_EXIT")):
+                not self._is_terminal_exit(exit_order)):
             raise ValueError("invalid terminal paper exit invalidation")
         blocked = self.state["blocked_signal_ids"]
         to_block = {signal_id}
