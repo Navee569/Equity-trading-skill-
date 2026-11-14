@@ -107,8 +107,10 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         except ValueError:
             # The 09:35 live announcement state is never assumed identical
             # to yesterday's EOD board/earnings/corporate-action records.
+            from datetime import date
+            research_day = date.fromisoformat(watch["research_date"])
             fresh_events = collect_events(
-                root, now.date()-timedelta(days=1), sorted(members),
+                root, research_day, sorted(members),
                 entry_day=now.date(), now=now)
             if fresh_events.get("as_of") != watch["research_date"]:
                 raise ORBGeminiError("ORB_EVENT_EOD_SOURCE_DATE_MISMATCH")
