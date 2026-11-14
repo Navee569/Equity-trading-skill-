@@ -605,6 +605,8 @@ def _gemini_intraday(data,session,previous,members):
     from .orb_gemini import (
         benchmark,daily_candidate,first_signal,ORBGeminiError)
     previous_decision=_at(previous)
+    if tuple(members)!=tuple(data.members_at(_at(session,9,15))):
+        fail("ORB_NIGHTLY_PIT_MEMBERSHIP_CHANGED_BEFORE_MARKET_OPEN")
     for asset in ("^NIFTY500","^INDIAVIX"):
         if data.source_provider(asset,previous)!="UPSTOX":
             fail("STAGE4_PREMARKET_SOURCE_MUST_NOT_BE_FAKE_UPSTOX")
@@ -729,8 +731,11 @@ def independently_generate(data, tape=None, *, sleeves=None):
                 pos=(_baseline_positional(
                     data,session,decision,members,tape,label,weekly_reviews)
                      if _weekly_end(session,following) else [])
+                # The original broad scanner admits only constituents
+                # actually known at TODAY'S open, not tomorrow's universe
+                # or an obsolete prior-month stock list.
                 intra=(_baseline_intraday(
-                    data,session,data.members_at(_at(previous)))
+                    data,session,data.members_at(_at(session,9,15)))
                        if previous else [])
             else:
                 swing=_gemini_swing(
