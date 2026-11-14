@@ -79,3 +79,21 @@ def test_positional_gate_uses_distinct_monthly_rebalances_not_closed_trade_count
     result=observe(doc)
     assert result["sample_progress"]["gemini"]["positional"]["sample_gate_met"]
     assert result["sample_progress"]["gemini"]["positional"]["count"]==3
+
+
+def test_candidate_sample_does_not_count_legacy_closes_after_switch():
+    doc=_record()
+    account=doc["observations"][-1]["profiles"]["gemini"]["swing"]
+    account["trades"]=[
+        {"ticker":"OLD.NS","net_pnl_inr":-400,
+         "closed_at":"2026-11-13T10:00:00+05:30",
+         "strategy_version":LEGACY["swing"]},
+        {"ticker":"NEW.NS","net_pnl_inr":130,
+         "closed_at":"2026-11-13T10:05:00+05:30",
+         "strategy_version":CANDIDATES["swing"]},
+    ]
+    result=observe(doc)["profiles"]["gemini"]["swing"]
+    assert result["closed_trades"]==1
+    assert result["closed_net_pnl_inr"]==130
+    assert result["historical_all_versions_net_pnl_inr"]==-270
+    assert result["legacy_closed_trades_excluded_from_candidate_sample"]==1
