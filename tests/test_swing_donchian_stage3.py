@@ -44,7 +44,8 @@ def flags(*, asm=0):
             "surveillance_verified": True,
             "circuit_history_verified": True, "asm_stage": asm,
             "gsm_stage": 0, "t2t": False, "sector": "INDUSTRIALS",
-            "circuit_hits_126": 0, "circuit_hits_5": 0,
+            "circuit_hits_126": 0, "circuit_hits_120": 0,
+            "circuit_hits_5": 0,
             "future_price_actions": []}
 
 
@@ -75,6 +76,21 @@ class DonchianMathTests(TestCase):
         record["circuit_hits_5"] = 1
         with self.assertRaisesRegex(DonchianError, "CIRCUIT"):
             candidate("TEST1.NS", bars(), DAY, record)
+
+    def test_120_session_circuit_evidence_is_independent(self):
+        chart = bars()
+        approved = flags()
+        approved["circuit_hits_120"] = 5
+        candidate("TEST1.NS", chart, DAY, approved)
+        blocked = dict(approved, circuit_hits_120=6)
+        with self.assertRaisesRegex(
+                DonchianError, "120_SESSION_CIRCUIT_EXCLUSION"):
+            candidate("TEST1.NS", chart, DAY, blocked)
+        unknown = dict(approved)
+        del unknown["circuit_hits_120"]
+        with self.assertRaisesRegex(
+                DonchianError, "CIRCUIT_120_SESSION_PROOF_REQUIRED"):
+            candidate("TEST1.NS", chart, DAY, unknown)
 
     def test_vix_gate_and_nifty_sma_crossover(self):
         chart = bars(sudden_breakout=False, base=20000, rate=3)
