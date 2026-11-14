@@ -117,7 +117,8 @@ class FullAuditTests(TestCase):
                               "nse_short_asm_code": 100, "nse_series": "EQ",
                               "nse_status": "A"} for t in NAMES}}
         ci = {"sha256": "b" * 64,
-              "stocks": {t: {"circuit_hits_126": 0, "circuit_hits_5": 0,
+              "stocks": {t: {"circuit_hits_126": 0, "circuit_hits_120": 0,
+                             "circuit_hits_5": 0,
                              "circuit_history_verified": True} for t in NAMES}}
         action = {"stocks": {t: {"adjusted_prices_verified": t != "S0000.NS",
                                 "response_sha256": "c" * 64,
