@@ -265,7 +265,8 @@ def _checked_fill_reservations(row):
     if not isinstance(snap, dict) or set(snap) != {
             "as_of", "order_id", "source", "cash_before_inr",
             "own_reserved_before_fill_inr",
-            "own_remaining_after_fill_inr", "other_orders_reserved_inr"}:
+            "own_remaining_after_fill_inr", "other_orders_reserved_inr",
+            "other_pending_buys"}:
         _fail("MISSING_FILL_TIME_RESERVATION_PROOF")
     if (snap.get("source") != "PAPER_LEDGER_ATOMIC_PRE_FILL" or
             snap.get("order_id") != row["order_id"] or
@@ -299,6 +300,41 @@ def _checked_fill_reservations(row):
             amounts["other_orders_reserved_inr"] +
             amounts["own_remaining_after_fill_inr"]):
         _fail("ORIGINAL_BUY_FILL_RESERVATION_CASH_PROOF_INCONSISTENT")
+    # Exact contemporary pending-order identities (not just gross cash).
+    # A large positional paper account may have 11 slots, but 10 currently
+    # filled and a pending 11th still prevent another new BUY.
+    pending = snap["other_pending_buys"]
+    if not isinstance(pending, list) or len(pending) > 1000:
+        _fail("INVALID_FILL_TIME_PENDING_ORDER_EVIDENCE")
+    seen = set()
+    normalized = []
+    total_reservation = Decimal(0)
+    for doc in pending:
+        if (not isinstance(doc, dict) or set(doc) != {
+                "order_id", "ticker", "sector", "remaining_quantity",
+                "reserved_inr", "max_fill_price_inr"} or
+                not isinstance(doc["order_id"], str) or
+                not doc["order_id"] or doc["order_id"] == original_order or
+                doc["order_id"] in seen or
+                not isinstance(doc["ticker"], str) or
+                not doc["ticker"].endswith(".NS") or
+                not isinstance(doc["sector"], str) or
+                len(doc["sector"].strip()) < 2 or
+                type(doc["remaining_quantity"]) is not int or
+                doc["remaining_quantity"] < 1):
+            _fail("MISSING_PENDING_BUY_POSITION_OR_SECTOR_PROVENANCE")
+        seen.add(doc["order_id"])
+        reserved_amount = D(doc["reserved_inr"])
+        limit_price = D(doc["max_fill_price_inr"])
+        if reserved_amount < 0 or limit_price <= 0:
+            _fail("INVALID_PENDING_BUY_RESERVATION_OR_LIMIT")
+        total_reservation += reserved_amount
+        normalized.append({
+            **doc, "reserved_inr": reserved_amount,
+            "max_fill_price_inr": limit_price})
+    if rup(total_reservation) != rup(amounts["other_orders_reserved_inr"]):
+        _fail("PENDING_ORDER_IDENTITIES_DISAGREE_WITH_RESERVED_CASH")
+    amounts["other_pending_buys"] = normalized
     return amounts
 
 
@@ -514,6 +550,17 @@ def replay(evidence, label, slippage_bps=0):
                 other_sector = sum(
                     D(v["known_price_inr"])*v["qty"]
                     for v in positions.values() if v["sector"] == row["sector"])
+                pending_docs = reserved["other_pending_buys"]
+                held_tickers = {stock for _, stock in positions}
+                pending_sector_exposure = sum(
+                    (p["max_fill_price_inr"]*p["remaining_quantity"]
+                     for p in pending_docs if p["sector"] == row["sector"]),
+                    Decimal(0))
+                pending_new_tickers = {
+                    p["ticker"] for p in pending_docs
+                    if p["ticker"] not in held_tickers}
+                if row["ticker"] in pending_new_tickers:
+                    _fail("DUPLICATE_PENDING_BUY_ON_SAME_STOCK")
                 equity_at_decision = sum(cash.values()) + marked_before
                 stock_cap = (Decimal(".25") if horizon == "intraday"
                              else Decimal(".20"))
@@ -521,8 +568,15 @@ def replay(evidence, label, slippage_bps=0):
                                   positions[key]["qty"] if key in positions else Decimal(0))
                 if existing_stock + gross > equity_at_decision*stock_cap:
                     _fail("SHARED_PORTFOLIO_SYMBOL_CONCENTRATION_CAP")
-                if (other_sector + gross > equity_at_decision*Decimal(".40") or
-                        (sum(v["sector"] == row["sector"] for v in positions.values()) >=
+                pending_sector_names = {
+                    p["ticker"] for p in pending_docs
+                    if p["sector"] == row["sector"] and
+                    p["ticker"] not in held_tickers}
+                if (other_sector + pending_sector_exposure + gross >
+                        equity_at_decision*Decimal(".40") or
+                        (sum(v["sector"] == row["sector"]
+                             for v in positions.values()) +
+                         len(pending_sector_names) >=
                          (1 if horizon == "intraday" else 2) and
                          key not in positions)):
                     _fail("SHARED_PORTFOLIO_SECTOR_CAP")
@@ -542,7 +596,8 @@ def replay(evidence, label, slippage_bps=0):
                     slot_limit = RISK_POLICY["max_positions"]
                 else:
                     slot_limit = 2 if horizon == "intraday" else 5
-                if key not in positions and held_names >= slot_limit:
+                if (key not in positions and
+                        held_names + len(pending_new_tickers) >= slot_limit):
                     _fail("STRATEGY_MAX_OPEN_POSITIONS")
                 entry = positions.setdefault(
                     key, {"qty": 0, "basis": Decimal(0), "entry_fees": Decimal(0),
