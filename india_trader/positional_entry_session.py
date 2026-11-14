@@ -350,10 +350,33 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             continue
         if side == "BUY":
             reason = (None if momentum else _pending_entry_valid(plan, quote, state))
-            if momentum and not _entry_spread_ok(quote):
-                reason = "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+            if momentum:
+                # A partially filled month-end order is never exempt from
+                # the gap/spread recheck just because it was once approved.
+                # The originally staged signal close is the immutable anchor.
+                try:
+                    reference = dec(plan["reference_close"])
+                    observed = dec(quote["price"])
+                    maximum_gap = dec(_policy(state)["max_gap_pct"])
+                    if reference <= 0 or observed <= 0 or (
+                            abs(observed / reference - 1) * 100 > maximum_gap):
+                        reason = "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE"
+                    elif not _entry_spread_ok(quote):
+                        reason = "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
+                except (ValueError, KeyError, TypeError):
+                    reason = "POSITIONAL_GAP_OR_SPREAD_EVIDENCE_UNAVAILABLE"
             if reason:
-                if order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
+                if momentum and order is not None and order["status"] in (
+                        "PENDING", "PARTIAL") and reason in (
+                        "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE",
+                        "POSITIONAL_GAP_OR_SPREAD_EVIDENCE_UNAVAILABLE",
+                        "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"):
+                    # A new later-session quote may be safe again, but this
+                    # old submitted order has now lost its entry authorization.
+                    # Do not revive cancelled shares without a new review.
+                    broker.cancel(order, current, reason)
+                    _save(root, state)
+                elif order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
                     broker.cancel(order, current, reason)
                     _save(root, state)
                 outcomes.append({"ticker": ticker, "status": reason})
