@@ -88,12 +88,19 @@ def benchmark(day, index, vix):
         raise ORBGeminiError("ORB_NIFTY500_TREND_OR_VIX_OUTSIDE_LIMIT")
     return {"as_of": day.isoformat(), "nifty500_close": float(close),
             "nifty500_sma50": float(sma50),
+            "last_51_sessions": [row[0].isoformat()
+                                 for row in index_rows[-51:]],
             "vix": float(vix_latest), "provider": "UPSTOX"}
 
 
-def daily_candidate(ticker, doc, as_of, audit, event):
+def daily_candidate(ticker, doc, as_of, audit, event,
+                    *, expected_sessions=None):
     """Return rank evidence for exactly one official Nifty 500 stock."""
     rows = _history(doc, as_of, 51)
+    if expected_sessions is not None and [
+            row[0].isoformat() for row in rows[-51:]] != list(
+                expected_sessions):
+        raise ORBGeminiError("ORB_DAILY_STOCK_BENCHMARK_SESSION_MISMATCH")
     closes = [r[4] for r in rows]
     previous = rows[-1]
     close, vol = previous[4], previous[5]
@@ -141,6 +148,12 @@ def validate_nightly(market, selection):
     if (not isinstance(market, dict) or
             not isinstance(selection, dict) or
             market.get("provider") != "UPSTOX" or
+            not isinstance(market.get("last_51_sessions"), list) or
+            len(market["last_51_sessions"]) != 51 or
+            market["last_51_sessions"][-1] != selection.get("as_of") or
+            len(set(market["last_51_sessions"])) != 51 or
+            market["last_51_sessions"] != sorted(
+                market["last_51_sessions"]) or
             selection.get("strategy_version") != PROFILE or
             selection.get("nse_event_clear") is not True or
             not isinstance(selection.get("sector"), str) or
