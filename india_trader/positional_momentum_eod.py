@@ -103,3 +103,60 @@ def decisions(as_of, positions, daily_bars, benchmark, members,
             "equity_inr": float(equity),
             "risk_off_exposure_cap_inr": float(equity * Decimal(".40")),
             "as_of": as_of.isoformat(), "paper_only": True}
+
+
+def verified_daily_decisions(root, state, manager, as_of, now):
+    """Require fresh broker-index history and each holding's verified EOD."""
+    from .nifty500_universe import current_nifty500_master
+    if not hasattr(manager, "fetch_daily_history"):
+        raise PositionalEODError("DAILY_HISTORY_PROVIDER_REQUIRED")
+    try:
+        benchmark = manager.fetch_daily_history("^NIFTY500", as_of)
+        if benchmark.get("provider") != "UPSTOX":
+            raise PositionalEODError("NIFTY500_BENCHMARK_NOT_VERIFIED")
+        members = current_nifty500_master(root, now=now)
+        histories = {}
+        for position in state["positions"]:
+            ticker = position["ticker"]
+            doc = manager.fetch_daily_history(ticker, as_of)
+            if doc.get("provider") not in ("UPSTOX", "FYERS", "NSE"):
+                raise PositionalEODError("NONBROKER_CANDLE_CANNOT_AUTHORIZE_EOD_EXIT")
+            histories[ticker] = doc["bars"]
+        return decisions(
+            as_of, state["positions"], histories, benchmark["bars"], members,
+            cash_inr=state["cash_inr"])
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        if isinstance(exc, PositionalEODError):
+            raise
+        raise PositionalEODError("VERIFIED_MOMENTUM_EOD_DATA_UNAVAILABLE") from exc
+
+
+def enqueue_risk_exits(state, broker, plan, when):
+    """Atomic ledger caller stages independent SELL intents; no old batch changed."""
+    from .positional_momentum_entry import terminal_exit
+    from .strategy_contracts import CANDIDATES
+    result = {"queued": [], "pending": [], "blocked": []}
+    for action in plan["exits"]:
+        pos = broker.position(action["ticker"])
+        if pos is None or pos.get("strategy_version") != CANDIDATES["positional"]:
+            result["blocked"].append({
+                "ticker": action["ticker"], "reason": "HOLDING_NO_LONGER_MATCHES"})
+            continue
+        try:
+            order = terminal_exit(
+                state, pos, when, broker, action["source_action"],
+                quantity=action["quantity"], evidence_date=plan["as_of"])
+            if order["status"] in ("PENDING", "PARTIAL"):
+                result["queued"].append(order["id"])
+            else:
+                result["pending"].append(order["id"])
+            if action["source_action"] in (
+                    "EOD_STRUCTURAL_STOP", "EOD_MEMBERSHIP_EXIT",
+                    "EOD_SURVEILLANCE_EXIT") and (
+                    action["quantity"] == pos["quantity"]):
+                broker.invalidate_overnight_entry(
+                    pos["ticker"], pos["signal_id"], when, order)
+        except (ValueError, TypeError, KeyError) as exc:
+            result["blocked"].append({"ticker": action["ticker"],
+                                      "reason": type(exc).__name__})
+    return result
