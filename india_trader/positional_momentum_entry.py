@@ -56,13 +56,16 @@ def sizing(state, broker, plan, quote, current=None):
     sector_count = 0
     for p in holdings:
         stamp = known.get(p["ticker"], {})
-        quote_value = dec(stamp["price_inr"]) if (
-            stamp.get("as_of") == plan["source_date"] and
-            stamp.get("mark_kind") == "COMPLETED_EOD_BROKER_DAILY"
-        ) else dec(p["average_cost_inr"])
-        # Missing a fresh mark is not an eligibility pass.
-        if not stamp or quote_value <= 0:
+        eod = (stamp.get("as_of") == plan["source_date"] and
+               stamp.get("mark_kind") == "COMPLETED_EOD_BROKER_DAILY")
+        live = (stamp.get("mark_kind") == "LIVE_INTRADAY_BROKER" and
+                str(stamp.get("at", ""))[:10] == str(quote["time"])[:10] and
+                stamp.get("provider") in ("UPSTOX", "FYERS"))
+        if not (eod or live):
             raise MorningEntryError("EXPOSURE_MARK_UNAVAILABLE")
+        quote_value = dec(stamp["price_inr"])
+        if quote_value <= 0:
+            raise MorningEntryError("INVALID_MARK_FOR_RISK_SIZING")
         value = quote_value * p["quantity"]
         held_value += value
         if p.get("sector") == plan["sector"]:
@@ -108,7 +111,7 @@ def sizing(state, broker, plan, quote, current=None):
         reserve = money(qty * reserve_unit)
         stop = money(expected * Decimal(".8"))
         initial_risk = money(qty * (expected - stop) + fee + Decimal("1"))
-        if reserve <= available and reserve <= room + Decimal("10"):
+        if reserve <= available and reserve <= room:
             return qty, (reserve_unit, reserve, initial_risk, maximum), "READY"
         qty -= 1
     return 0, None, "POS_MOMENTUM_CASH_OR_CONCENTRATION_LIMIT"
