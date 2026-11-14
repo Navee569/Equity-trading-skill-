@@ -608,6 +608,26 @@ class LocalPaperBroker:
                 return None
             from hashlib import sha256 as _res_sha256
             import json as _res_json
+            # F05: freeze the *identities* of other pending BUYs too, so
+            # replay enforces portfolio/sector slot limits and reservations
+            # rather than checking only existing filled positions.
+            pending_buy_rows = []
+            for other in sorted(self.pending(side="BUY"),
+                                key=lambda item: item["id"]):
+                if other["id"] == order["id"]:
+                    continue
+                remaining_other = (
+                    other["quantity"] - other["filled_quantity"])
+                if remaining_other < 1:
+                    raise ValueError("CORRUPT_PENDING_BUY_QUANTITY")
+                pending_buy_rows.append({
+                    "order_id": other["id"],
+                    "ticker": other["ticker"],
+                    "sector": other.get("sector"),
+                    "remaining_quantity": remaining_other,
+                    "reserved_inr": float(money(other["reserved_inr"])),
+                    "max_fill_price_inr": other.get("max_fill_price_inr"),
+                })
             res_snapshot = {
                 "as_of": now.isoformat(),
                 "order_id": order["id"],
@@ -616,6 +636,7 @@ class LocalPaperBroker:
                 "own_reserved_before_fill_inr": float(money(order["reserved_inr"])),
                 "own_remaining_after_fill_inr": float(remaining_reservation),
                 "other_orders_reserved_inr": float(money(other_reservations)),
+                "other_pending_buys": pending_buy_rows,
             }
             stage5_reservation_record = {
                 "stage5_reservation_snapshot": res_snapshot,
