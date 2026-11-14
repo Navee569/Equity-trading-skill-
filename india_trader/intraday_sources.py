@@ -506,11 +506,17 @@ def upstox_daily_bars(ticker, isin, token, end_day=None, start_day=None):
     return rows
 
 
-def upstox_index_daily_bars(token, end_day, start_day):
-    """Read Nifty 50 daily candles using its documented NSE_INDEX key."""
+def upstox_index_daily_bars(token, end_day, start_day, *, index_name="Nifty 50"):
+    """Read specified NSE-index daily candles through Upstox V3.
+
+    The Nifty 500 key must resolve at the broker. A rejected or missing key
+    fails closed rather than falling back to Nifty 50 silently.
+    """
     if not token or not isinstance(end_day, date) or not isinstance(start_day, date):
         raise DataError("Upstox index history needs dates and a read-only token")
-    key = urllib.parse.quote("NSE_INDEX|Nifty 50", safe="")
+    if index_name not in ("Nifty 50", "Nifty 500"):
+        raise DataError("UNSUPPORTED_UPSTOX_INDEX_NAME")
+    key = urllib.parse.quote("NSE_INDEX|" + index_name, safe="")
     url = f"{UPSTOX}/{key}/days/1/{end_day.isoformat()}/{start_day.isoformat()}"
     req = urllib.request.Request(url, headers={**UPSTOX_HEADERS,
                                                "Authorization": "Bearer " + token})
