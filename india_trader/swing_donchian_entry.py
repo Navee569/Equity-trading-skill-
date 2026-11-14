@@ -203,6 +203,15 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
     witness = current_window(clock.date(), root=session_root, now=clock)
     if not isinstance(witness, dict) or witness.get("kind") != "NORMAL":
         raise DonchianEntryError("SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF")
+    from .swing_nse_events import check as check_scheduled
+    try:
+        event_clear, _ = check_scheduled(
+            state.get("swing_event_proof"), order["ticker"], clock.date(),
+            max_age_seconds=300, now=clock)
+    except ValueError as exc:
+        raise DonchianEntryError("SWING_FILL_FRESH_EVENT_PROOF_REQUIRED") from exc
+    if not event_clear:
+        raise DonchianEntryError("SWING_FILL_EARNINGS_OR_EX_ACTION_BLACKOUT")
     if (quote.get("ticker") != order.get("ticker") or
             quote.get("provider") not in ("UPSTOX", "FYERS")):
         raise DonchianEntryError("SWING_FILL_QUOTE_IDENTITY_INVALID")
