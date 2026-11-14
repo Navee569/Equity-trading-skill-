@@ -205,6 +205,25 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
         raise DonchianEntryError("SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF")
     if state.get("swing_drawdown_last_as_of") != order.get("source_date"):
         raise DonchianEntryError("SWING_FILL_LATEST_EOD_DRAWDOWN_AUDIT_REQUIRED")
+    from datetime import datetime
+    older_candidates = []
+    for position in state.get("positions", ()):
+        if position.get("strategy_version") != CANDIDATES["swing"]:
+            continue
+        try:
+            opened = datetime.fromisoformat(position["opened_at"])
+            if opened.tzinfo is None or opened.utcoffset() is None:
+                raise ValueError("NAIVE_OPEN_TIME")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DonchianEntryError("SWING_FILL_HELD_ENTRY_TIME_UNVERIFIED") from exc
+        if opened.astimezone(IST).date() < clock.date():
+            older_candidates.append(position["ticker"])
+    if older_candidates:
+        guard = state.get("swing_corporate_preopen")
+        if (not isinstance(guard, dict) or
+                guard.get("date") != clock.date().isoformat() or
+                guard.get("status") != "VERIFIED"):
+            raise DonchianEntryError("SWING_FILL_PREOPEN_CORPORATE_AUDIT_REQUIRED")
     from .swing_nse_events import check as check_scheduled
     book = state.get("swing_event_proof")
     if (not isinstance(book, dict) or
