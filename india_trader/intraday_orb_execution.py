@@ -16,7 +16,7 @@ from .entry_control import read_control, control_path
 from .orb_gemini import (
     PROFILE, ORBGeminiError, first_signal, entry_quote,
     actual_bracket, risk_room, trailing, FLAT, SPREAD_PCT, MAX_TRADE_RISK)
-from .paper_costs import fill_charges
+from .stage5_paper_fee_bridge import anticipated_fees
 from .paper_lifecycle import _verified_snapshot, _stamp, _save
 from .intraday_orb_universe import load as load_watch
 from .market_session_runtime import current_window
@@ -184,11 +184,15 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         ask = dec(snap["quote"]["ask"])
         worst = money(ask*(1+dec(lifecycle.cfg["slippage_bps_per_side"])/10000))
         _, target, risk = actual_bracket(worst, stop)
-        estimated_fee = dec(fill_charges(
-            lifecycle.cfg["cost_schedule"], "BUY", worst)["total_inr"])
         qty_hint = max(1, int((dec(state["cash_inr"]) /
-                               max(worst, Decimal(".01"))).to_integral_value(
-                                   rounding=ROUND_FLOOR)))
+                                max(worst, Decimal(".01"))).to_integral_value(
+                                    rounding=ROUND_FLOOR)))
+        # Reserve against full candidate sizing, not just one share:
+        # brokerage caps and paise rounding apply to order notional.
+        estimated_fee = dec(anticipated_fees(
+            state, "intraday", PROFILE, "BUY", ticker,
+            qty_hint, worst, current, lifecycle.cfg["cost_schedule"]
+        )["total_inr"])
         order = {
             "id": "BUY|" + clean["candidate_id"],
             "ticker": ticker,
@@ -226,6 +230,17 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         if allowed < 1:
             raise ORBGeminiError(reason)
         qty = min(qty_hint, allowed)
+        estimated_fee = dec(anticipated_fees(
+            state, "intraday", PROFILE, "BUY", ticker,
+            qty, worst, current, lifecycle.cfg["cost_schedule"]
+        )["total_inr"])
+        exact_room, exact_reason = risk_room(
+            state, order, current, worst, estimated_fee,
+            cost_schedule=lifecycle.cfg["cost_schedule"])
+        if exact_room < qty:
+            raise ORBGeminiError(
+                exact_reason if exact_room < 1 else
+                "ORB_STAGE5_FEE_ADJUSTED_RISK_RECHECK_REQUIRED")
         order["quantity"] = qty
         # Allocate cash for the modeled worst fill AND sufficient configured
         # round-trip fee buffer before a single paper order can be submitted.
@@ -348,9 +363,10 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
         except (ValueError, TypeError, KeyError, OSError):
             five = []
         try:
-            theoretical_exit_fee = dec(fill_charges(
-                lifecycle.cfg["cost_schedule"], "SELL",
-                dec(quote["price"])*position["quantity"])["total_inr"])
+            theoretical_exit_fee = dec(anticipated_fees(
+                state, "intraday", position["strategy_version"], "SELL",
+                ticker, position["quantity"], dec(quote["price"]),
+                observed, lifecycle.cfg["cost_schedule"])["total_inr"])
             qty = position["quantity"]
             # Apply the 1.2R cost-aware breakeven independently of the
             # 1.5R completed-low proof. Never skip an already-earned
