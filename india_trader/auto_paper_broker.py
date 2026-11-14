@@ -306,6 +306,28 @@ class LocalPaperBroker:
         if order["side"] == "BUY" and px > dec(order["max_fill_price_inr"]):
             self.cancel(order, now, "ENTRY_PRICE_CAP_EXCEEDED")
             return None
+        # Stage 2: a previously approved order is not permanent sector/slot
+        # permission. Recheck every partial fill atomically at the final
+        # simulated execution price, before touching cash or holdings.
+        if (order["side"] == "BUY" and
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"):
+            from .strategy_contracts import CANDIDATES
+            if order.get("strategy_version") == CANDIDATES["positional"]:
+                from .positional_momentum_entry import fill_room
+                try:
+                    permitted, reason = fill_room(
+                        self.state, self, order, now, quote, px, qty,
+                        session_root=self.settings.get("session_root", "."))
+                except ValueError as exc:
+                    # All raised reasons are static, credential-free local
+                    # safety categories. Keep the remainder pending until a
+                    # genuinely fresh risk proof succeeds or the batch ends.
+                    order["pending_reason"] = str(exc)
+                    return None
+                if permitted < 1:
+                    order["pending_reason"] = reason
+                    return None
+                qty = min(qty, permitted)
         gross = money(px * qty)
         if self.settings.get("cost_schedule"):
             from .paper_costs import fill_charges
