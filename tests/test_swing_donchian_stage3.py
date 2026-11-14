@@ -46,7 +46,8 @@ def flags(*, asm=0):
             "gsm_stage": 0, "t2t": False, "sector": "INDUSTRIALS",
             "circuit_hits_126": 0, "circuit_hits_120": 0,
             "circuit_hits_5": 0,
-            "future_price_actions": []}
+            "future_price_actions": [],
+            "nse_future_event_clear": True}
 
 
 class DonchianMathTests(TestCase):
@@ -73,7 +74,7 @@ class DonchianMathTests(TestCase):
         with self.assertRaisesRegex(DonchianError, "SURVEILLANCE"):
             candidate("TEST1.NS", bars(), DAY, flags(asm=1))
         record = flags()
-        record["circuit_hits_5"] = 1
+        record["circuit_hits_120"] = 6
         with self.assertRaisesRegex(DonchianError, "CIRCUIT"):
             candidate("TEST1.NS", bars(), DAY, record)
 
