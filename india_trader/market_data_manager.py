@@ -579,7 +579,7 @@ class MarketDataManager:
                                 index_name=("Nifty 500" if ticker == "^NIFTY500" else
                                              "India VIX" if ticker == "^INDIAVIX" else
                                              "Nifty 50"))
-                            if ticker in ("^NSEI", "^NIFTY500") else
+                            if ticker in ("^NSEI", "^NIFTY500", "^INDIAVIX") else
                             source.upstox_daily_bars(ticker, source.upstox_instrument(ticker, root=self.root),
                                                      token, end, start))
                 else:
