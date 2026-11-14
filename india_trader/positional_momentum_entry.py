@@ -18,15 +18,16 @@ def window_ok(now, bounds, side):
     # protective SELLs during the verified continuous session.
     if not bounds or not bounds[0] <= now.time() < bounds[1]:
         return False
-    if side == "SELL" and (
-            bounds[0].strftime("%H:%M") != "09:15" or
-            bounds[1].strftime("%H:%M") != "15:30"):
-        # Safely manage already-authorized EOD exits during a verified
-        # special session, without allowing any new BUY in that session.
+    # Session watcher restricts NORMAL NSE cash trading to the continuous
+    # 15:15 CAS-safe cutoff. Some verified calendar sources report 15:30.
+    # Both are normal; an observed SPECIAL session is never a new BUY day.
+    normal = (bounds[0].strftime("%H:%M") == "09:15" and
+              bounds[1].strftime("%H:%M") in ("15:15", "15:30"))
+    if side == "SELL" and not normal:
+        # Sell a pre-authorized EOD risk reduction during a verified special
+        # continuous window; do not widen new BUY permission.
         return True
-    if side == "BUY" and (
-            bounds[0].strftime("%H:%M") != "09:15" or
-            bounds[1].strftime("%H:%M") != "15:30"):
+    if side == "BUY" and not normal:
         return False
     return "10:00" <= now.time().strftime("%H:%M") < "11:00"
 
