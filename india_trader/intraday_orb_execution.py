@@ -184,6 +184,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         ask = dec(snap["quote"]["ask"])
         worst = money(ask*(1+dec(lifecycle.cfg["slippage_bps_per_side"])/10000))
         _, target, risk = actual_bracket(worst, stop)
+        fee_ceiling_price = money(worst * Decimal("1.0025"))
         qty_hint = max(1, int((dec(state["cash_inr"]) /
                                 max(worst, Decimal(".01"))).to_integral_value(
                                     rounding=ROUND_FLOOR)))
