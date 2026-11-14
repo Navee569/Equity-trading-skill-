@@ -6,6 +6,7 @@ integration, compiled Python and live market evidence remain Codex's QA gate.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+import math
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -15,7 +16,32 @@ from india_trader.positional_momentum_entry import (
     MorningEntryError, terminal_exit, window_ok)
 from india_trader.positional_momentum_eod import decisions, structural_reason
 from india_trader.positional_momentum_scan import recoverable_month_end
-from tests.test_positional_momentum_stage2 import DAY, bars, fixture
+DAY = date(2026, 11, 13)
+
+
+def bars(rate=.001, wiggle=.015, n=270, base=500, volume=1_000_000):
+    start = DAY - timedelta(days=n - 1)
+    result = []
+    for i in range(n):
+        value = base * math.exp(rate * i) * (1 + wiggle * math.sin(i * .19))
+        result.append({"date": (start + timedelta(days=i)).isoformat(),
+                       "open": value, "high": value * 1.01,
+                       "low": value * .99, "close": value, "volume": volume})
+    return result
+
+
+def fixture():
+    members = [f"TEST{i}.NS" for i in range(1, 7)]
+    history = {member: bars(.0006 + .00014 * i, .01 + .001 * i)
+               for i, member in enumerate(members)}
+    audit = {member: {
+        "as_of": DAY.isoformat(), "adjusted_prices_verified": True,
+        "surveillance_verified": True, "circuit_history_verified": True,
+        "asm_stage": 0, "gsm_stage": 0, "t2t": False,
+        "circuit_hits_126": 0, "circuit_hits_5": 0,
+        "sector": "INDUSTRIAL" if i <= 2 else f"SEC{i}",
+    } for i, member in enumerate(members)}
+    return members, history, audit
 
 
 class MonthlyHolidayReplayTests(TestCase):
@@ -99,7 +125,6 @@ class RetentionAndCapTests(TestCase):
     def test_daily_sector_40_percent_cap_uses_mark_value(self):
         members, histories, evidence = fixture()
         selected = members[:2]
-        marked = histories[selected[0]][-1]["close"]
         positions = [{
             "ticker": name, "quantity": 100,
             "strategy_version": PROFILE,
@@ -112,9 +137,6 @@ class RetentionAndCapTests(TestCase):
         self.assertEqual(plan["regime"]["state"], "RISK-ON")
         self.assertTrue(any(item["source_action"] == "EOD_SECTOR_TRIM"
                             for item in plan["exits"]))
-        remaining = {
-            item["ticker"]: positions[i]["quantity"] - item["quantity"]
-            for i, item in enumerate([])}
         remainder = sum(
             histories[pos["ticker"]][-1]["close"] *
             (pos["quantity"] - next((
