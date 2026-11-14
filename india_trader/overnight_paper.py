@@ -1126,7 +1126,7 @@ def activate_positional_momentum(root, *, now=None):
     No capital reset, no closed-trade rewrite, no changed fee schedule.
     In-flight BUYs must finish or be explicitly cancelled first.
     """
-    from .strategy_contracts import CANDIDATES, contract
+    from .strategy_contracts import CANDIDATES, active_contract_for_ledger
     path = _path(root, "positional")
     with _state_lock(path):
         state = _load(path, "positional")
@@ -1142,7 +1142,7 @@ def activate_positional_momentum(root, *, now=None):
                for batch in state["overnight_batches"]):
             raise OvernightError("PENDING_LEGACY_REBALANCE_BLOCKS_PROFILE_SWITCH")
         state["active_strategy_version"] = version
-        state["active_policy_versions"] = contract("positional", version)
+        state["active_policy_versions"] = active_contract_for_ledger(state, "positional", version)
         state["positional_momentum_activated_at"] = _clock(now).isoformat()
         _save(path, state)
         return {"status": "ACTIVATED_FOR_NEW_ENTRIES",
@@ -1155,7 +1155,7 @@ def activate_positional_momentum(root, *, now=None):
 
 def activate_swing_donchian(root, *, now=None):
     """Opt in only NEW swing paper BUYs; legacy holdings keep frozen exits."""
-    from .strategy_contracts import CANDIDATES, contract
+    from .strategy_contracts import CANDIDATES, active_contract_for_ledger
     path = _path(root, "swing")
     with _state_lock(path):
         state = _load(path, "swing")
@@ -1169,7 +1169,7 @@ def activate_swing_donchian(root, *, now=None):
         if any(b.get("status") == "STAGED" for b in state["overnight_batches"]):
             raise OvernightError("ACTIVE_LEGACY_SWING_RESEARCH_BLOCKS_UPGRADE")
         state["active_strategy_version"] = version
-        state["active_policy_versions"] = contract("swing", version)
+        state["active_policy_versions"] = active_contract_for_ledger(state, "swing", version)
         state["swing_donchian_activated_at"] = _clock(now).isoformat()
         state["swing_drawdown_paused"] = False
         # EOD marks establish an auditable fresh equity high-water baseline.
