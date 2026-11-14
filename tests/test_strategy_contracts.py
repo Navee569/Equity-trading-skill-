@@ -65,16 +65,17 @@ class StrategyContractsTest(unittest.TestCase):
         migrate_ledger(state)
         self.assertEqual(state, snapshot)
 
-    def test_existing_trade_never_relabelled_after_profile_switch(self):
+    def test_cannot_silently_activate_gemini_profile(self):
         state = ledger()
         migrate_ledger(state)
         state["active_strategy_version"] = CANDIDATES["swing"]
         state["active_policy_versions"] = contract("swing", CANDIDATES["swing"])
-        migrate_ledger(state)
+        with self.assertRaisesRegex(ContractError,
+                                    "CANDIDATE_STRATEGY_NOT_YET_ACTIVATED"):
+            migrate_ledger(state)
         self.assertEqual(state["trades"][0]["strategy_version"], LEGACY["swing"])
         self.assertEqual(state["positions"][0]["exit_policy_version"],
                          contract("swing")["exit_policy_version"])
-        self.assertTrue(summary(state)["strategy_switch_performed"])
 
     def test_exit_order_carries_held_position_contract(self):
         position = {}
