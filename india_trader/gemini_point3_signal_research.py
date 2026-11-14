@@ -156,7 +156,7 @@ class Point3Dataset:
                     not ticker.endswith(".NS")):
                 fail("NON_NSE_HISTORICAL_STOCK")
             _assert_dates(rows)
-            self.daily[ticker] = deepcopy(rows)
+            self.daily[ticker] = rows
             self._dates[ticker] = tuple(_as_date(x) for x in rows)
         self.eligibility = source["NSE_ELIGIBILITY"].get("sessions")
         self.adjustments = source["CORPORATE_ADJUSTMENTS"].get("sessions")
@@ -530,12 +530,36 @@ def _gemini_intraday(data,session,previous,members):
     selections=[]
     for ticker in members:
         proof=data.eligibility_at(previous,ticker,previous_decision)
-        event={"clear":proof.get("future_event_clear") is True}
-        selected=daily_candidate(
-            ticker, {"provider":"UPSTOX","bars":
-                     data.bars(ticker,previous,previous_decision)},
-            previous, proof,event,
-            expected_sessions=market["last_51_sessions"])
+        if type(proof.get("future_event_clear")) is not bool:
+            fail("MISSING_DATED_NSE_CORPORATE_EVENT_CLEARANCE_STATUS")
+        event={"clear":proof["future_event_clear"]}
+        try:
+            selected=daily_candidate(
+                ticker, {"provider":"UPSTOX","bars":
+                         data.bars(ticker,previous,previous_decision)},
+                previous, proof,event,
+                expected_sessions=market["last_51_sessions"])
+        except ORBGeminiError as exc:
+            # A verified eligibility/price rejection is an expected
+            # exclusion, not grounds to skip all 500 overnight screens.
+            # Missing or unaligned history still fails closed.
+            reason=str(exc)
+            if reason=="ORB_STOCK_PRICE_TREND_OR_LIQUIDITY_EXCLUSION":
+                continue
+            if reason=="ORB_FUTURE_EVENTS_UNVERIFIED_OR_BLOCKED" and (
+                    proof["future_event_clear"] is False):
+                continue
+            if reason=="ORB_DATED_NSE_ELIGIBILITY_UNVERIFIED" and (
+                    proof.get("surveillance_verified") is True and
+                    proof.get("circuit_history_verified") is True and
+                    proof.get("adjusted_prices_verified") is True and
+                    (proof.get("asm_stage") != 0 or
+                     proof.get("gsm_stage") != 0 or
+                     proof.get("t2t") is True or
+                     proof.get("circuit_hits_5") != 0 or
+                     proof.get("circuit_hits_120", 0) >= 6)):
+                continue
+            raise
         selections.append(selected)
     selections.sort(key=lambda x:(
         -float(x["prior_day_relative_volume"]), x["ticker"]))
