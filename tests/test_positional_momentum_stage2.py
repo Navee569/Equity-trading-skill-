@@ -151,5 +151,87 @@ class MonthlyStageTests(unittest.TestCase):
             admit(row, state, datetime(2026, 11, 13, 19, tzinfo=IST), root=".")
 
 
+class Stage2SafetyRegression(unittest.TestCase):
+    def test_structural_eod_exit_never_needs_index_benchmark(self):
+        from unittest.mock import patch
+        from india_trader.positional_momentum_eod import (
+            independently_verified_structural_exits)
+
+        names, history, _ = fixture()
+        ticker = names[0]
+        close = history[ticker][-1]["close"]
+
+        class StockOnlyFeed:
+            def fetch_daily_history(self, instrument, as_of):
+                if instrument == "^NIFTY500":
+                    raise RuntimeError("INDEX_PROVIDER_OUTAGE")
+                if instrument != ticker:
+                    raise KeyError(instrument)
+                return {"provider": "UPSTOX", "bars": history[instrument]}
+
+        state = {"positions": [{
+            "ticker": ticker, "quantity": 3,
+            "strategy_version": PROFILE,
+            "initial_fill_inr": close * 1.30,
+            "average_cost_inr": close * 1.30,
+            "opened_at": (DAY - timedelta(days=50)).isoformat(),
+            "signal_id": "candidate-1",
+        }]}
+        with patch("india_trader.nifty500_universe.current_nifty500_master",
+                   return_value={ticker: "SAMPLE"}), patch(
+            "india_trader.positional_eligibility.load",
+            return_value={ticker: {"as_of": DAY.isoformat(),
+                                  "asm_stage": 0, "gsm_stage": 0,
+                                  "t2t": False}}):
+            result = independently_verified_structural_exits(
+                ".", state, StockOnlyFeed(), DAY,
+                datetime(2026, 11, 13, 18, 30, tzinfo=IST))
+        self.assertEqual(result["missing_daily_tickers"], [])
+        self.assertEqual(len(result["exits"]), 1)
+        self.assertEqual(result["exits"][0]["source_action"],
+                         "EOD_STRUCTURAL_STOP")
+
+    def test_pending_new_buy_consumes_portfolio_slot(self):
+        from copy import deepcopy
+        from india_trader.positional_momentum_entry import (
+            sizing as paper_sizing, MorningEntryError)
+        from india_trader.overnight_paper import RISK_POLICY, DELIVERY_SCHEDULE
+
+        held = []
+        marks = {}
+        for index in range(4):
+            name = f"OWNED{index}.NS"
+            held.append({"ticker": name, "quantity": 1,
+                         "average_cost_inr": 2500,
+                         "sector": f"SEC{index}"})
+            marks[name] = {"price_inr": 2500, "provider": "UPSTOX",
+                           "mark_kind": "COMPLETED_EOD_BROKER_DAILY",
+                           "as_of": DAY.isoformat()}
+        state = {
+            "active_strategy_version": PROFILE,
+            "overnight_risk_policy": deepcopy(RISK_POLICY),
+            "overnight_cost_schedule": deepcopy(DELIVERY_SCHEDULE),
+            "positions": held, "last_marks": marks, "cash_inr": 90000,
+        }
+
+        class PendingOrderBroker:
+            def pending(self, side=None):
+                return [{"ticker": "OTHER.NS", "side": "BUY",
+                         "quantity": 1, "filled_quantity": 0,
+                         "status": "PENDING", "sector": "ANOTHER",
+                         "max_fill_price_inr": 500.0}]
+            def available_cash(self):
+                return 90000
+
+        plan = {"ticker": "NEW.NS", "quantity": 1,
+                "strategy_version": PROFILE, "sector": "UNIQUE",
+                "reference_close": 500, "source_date": DAY.isoformat()}
+        quote = {"price": 500, "bid": 499.9, "ask": 500,
+                 "time": DAY.isoformat() + "T10:02:00+05:30"}
+        with self.assertRaisesRegex(MorningEntryError,
+                                    "MAX_MOMENTUM_SLOTS_INCLUDING_PENDING"):
+            paper_sizing(state, PendingOrderBroker(), plan, quote)
+
+
 if __name__ == "__main__":
     unittest.main()
