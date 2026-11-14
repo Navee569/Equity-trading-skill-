@@ -27,6 +27,46 @@ def is_month_end(day, *, root=".", now=None):
     return True
 
 
+def recoverable_completed_month_end(completed_day, *, now, root="."):
+    """Return the latest actionable completed month-end for a cached scan.
+
+    Universe jobs run 00:30-08:45, *after* the previous day's final EOD.
+    Their wall-clock hour need not be >=18, only the research source day
+    must have truly completed. Recover the prior month on one of the first
+    three subsequent completed NSE trading sessions; never scan an unended
+    source day, invent an exchange holiday, or recover beyond the bound.
+    """
+    from datetime import date, datetime, time, timedelta
+    if not isinstance(completed_day, date) or isinstance(completed_day, datetime):
+        raise MomentumError("INVALID_RECOVERY_SOURCE_SESSION")
+    at = now.astimezone(IST)
+    if at < datetime.combine(completed_day, time(18, 0), IST):
+        return None
+    if not trading_day(completed_day, now=at, root=root)[0]:
+        return None
+    if is_month_end(completed_day, root=root, now=at):
+        return completed_day
+    first = completed_day.replace(day=1)
+    prior = first - timedelta(days=1)
+    if (completed_day - prior).days > 15:
+        return None
+    count = 0
+    cursor = first
+    while cursor <= completed_day:
+        if trading_day(cursor, now=at, root=root)[0]:
+            count += 1
+        cursor += timedelta(days=1)
+    if not 1 <= count <= 3:
+        return None
+    for _ in range(15):
+        if trading_day(prior, now=at, root=root)[0]:
+            return prior
+        prior -= timedelta(days=1)
+        if prior.month == first.month:
+            return None
+    return None
+
+
 def recoverable_month_end(now, *, root="."):
     """Resolve a bounded missed month-end research session after a restart.
 
@@ -65,7 +105,10 @@ def recoverable_month_end(now, *, root="."):
 def screen(symbols, *, root, now, as_of, paper_snapshot,
            manager=None, history_fetcher=None):
     clock = now.astimezone(IST)
-    if clock.time().hour < 17:
+    from datetime import time
+    # Current execution may run after midnight. Compare against the actual
+    # source session's final EOD timestamp, not the current wall-clock hour.
+    if clock < datetime.combine(as_of, time(18, 0), IST):
         raise MomentumError("MONTHLY_SCAN_REQUIRES_FINAL_EOD")
     if not is_month_end(as_of, root=root, now=clock):
         return {"status": "WAIT_MONTH_END", "as_of": as_of.isoformat(),
