@@ -960,8 +960,41 @@ def cancel_staged(root, strategy, batch_id, reason, *, now=None):
                 "reason": reason, "strategy": strategy, "orders_possible": False}
 
 
+def activate_positional_momentum(root, *, now=None):
+    """Explicit one-way upgrade of NEW positional entry signals only.
+
+    Legacy Clenow holdings and pending SELLs keep original versioned exits.
+    No capital reset, no closed-trade rewrite, no changed fee schedule.
+    In-flight BUYs must finish or be explicitly cancelled first.
+    """
+    from .strategy_contracts import CANDIDATES, contract
+    path = _path(root, "positional")
+    with _state_lock(path):
+        state = _load(path, "positional")
+        version = CANDIDATES["positional"]
+        if state["active_strategy_version"] == version:
+            return {"status": "ALREADY_ACTIVE", "strategy_version": version,
+                    "paper_only": True}
+        if any(order.get("side") == "BUY" and
+               order.get("status") in ("PENDING", "PARTIAL")
+               for order in state["orders"]):
+            raise OvernightError("UNSETTLED_LEGACY_BUY_BLOCKS_PROFILE_SWITCH")
+        if any(batch.get("status") == "STAGED"
+               for batch in state["overnight_batches"]):
+            raise OvernightError("PENDING_LEGACY_REBALANCE_BLOCKS_PROFILE_SWITCH")
+        state["active_strategy_version"] = version
+        state["active_policy_versions"] = contract("positional", version)
+        state["positional_momentum_activated_at"] = _clock(now).isoformat()
+        _save(path, state)
+        return {"status": "ACTIVATED_FOR_NEW_ENTRIES",
+                "strategy_version": version,
+                "legacy_positions": sum(p.get("strategy_version") != version
+                                        for p in state["positions"]),
+                "paper_only": True}
+
+
 def snapshot(root, strategy):
-    """Read-only shared-ledger view for Step 6 Clenow signal calculations."""
+    """Read-only shared-ledger view with immutable position versions."""
     path = _path(root, strategy)
     with _state_lock(path):
         state = _load(path, strategy)
@@ -972,6 +1005,18 @@ def snapshot(root, strategy):
                                          "entry_price": p["average_cost_inr"]}
                           for p in state["positions"]},
             "week_count": state["weekly_reviews"],
+            "active_strategy_version": state.get("active_strategy_version"),
+            "reserved_cash": float(sum((dec(o.get("reserved_inr", 0))
+                for o in state["orders"] if o.get("side") == "BUY" and
+                o.get("status") in ("PENDING", "PARTIAL")), Decimal(0))),
+            "position_records": [
+                {"ticker": p["ticker"], "quantity": p["quantity"],
+                 "entry_price": p["average_cost_inr"],
+                 "sector": p.get("sector"),
+                 "strategy_version": p.get("strategy_version"),
+                 "opened_at": p.get("opened_at"),
+                 "signal_id": p.get("signal_id")}
+                for p in state["positions"]],
         }
 
 
