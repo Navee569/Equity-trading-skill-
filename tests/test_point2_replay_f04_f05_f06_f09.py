@@ -226,3 +226,13 @@ def test_f09_complete_structural_window_still_needs_external_source_audit():
     assert row["status"]=="STRUCTURALLY_COVERED_SOURCE_UNAUDITED"
     assert row["calendar_independently_audited"] is False
     assert row["result_is_not_edge_evidence"] is True
+
+
+def test_f04_original_cash_snapshot_must_cover_actual_source_fill():
+    tape=bundle()
+    row=fill("swing","gemini",NAMES[0],"BUY","one")
+    row["reservation_at_fill"]["cash_before_inr"]=10
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(
+            ReplayError,match="ORIGINAL_BUY_FILL_RESERVATION_CASH_PROOF"):
+        replay(Evidence(tape),"gemini")
