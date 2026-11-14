@@ -211,6 +211,7 @@ def first_signal(bars, now, *, session_normal, previously_signalled=False):
             "trigger_at": bar_end.isoformat(),
             "or_high": float(opening_high),
             "or_low": float(opening_low),
+            "session_open_price": float(opening[0]["open"]),
             "signal_close": float(row["close"]),
             "atr14_5m": float(atr), "stop_inr": float(money(stop)),
             "volume_multiple": float(row["volume"]/average),
@@ -223,7 +224,7 @@ def first_signal(bars, now, *, session_normal, previously_signalled=False):
 
 
 def entry_quote(quote, *, now, expected, previous_close,
-                verified_normal, spread_limit=SPREAD_PCT):
+                opening_price, verified_normal, spread_limit=SPREAD_PCT):
     if (not verified_normal or now.tzinfo is None or
             now.utcoffset() is None or
             not START <= now.astimezone(IST).time() < LAST_FILL):
@@ -244,7 +245,13 @@ def entry_quote(quote, *, now, expected, previous_close,
     spread = (ask-bid)*100/((ask+bid)/2)
     if spread > dec(spread_limit):
         raise ORBGeminiError("ORB_SPREAD_OVER_12BPS")
-    gap = (price/dec(previous_close)-1)*100
+    # The report constrains the 09:15 *opening gap*, not the later
+    # profitable breakout quote. Using the current LAST as a proxy would
+    # incorrectly reject a breakout that rose beyond +2% after opening.
+    opened = dec(opening_price)
+    if opened <= 0:
+        raise ORBGeminiError("ORB_OFFICIAL_OPEN_UNVERIFIED")
+    gap = (opened/dec(previous_close)-1)*100
     if not Decimal("-.5") <= gap <= Decimal("2"):
         raise ORBGeminiError("ORB_OPENING_GAP_OUTSIDE_BAND")
     return {"price": price, "ask": ask, "bid": bid,
