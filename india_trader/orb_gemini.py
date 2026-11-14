@@ -324,7 +324,7 @@ def risk_room(state, order, now, price, fee_budget=0):
     marks = state.get("last_marks", {})
     if not isinstance(marks, dict):
         raise ORBGeminiError("ORB_HOLDING_MARKS_UNAVAILABLE")
-    held_value = held_sector = Decimal(0)
+    held_value = held_sector = own_value = Decimal(0)
     names, sectors = set(), set()
     unrealized = Decimal(0)
     for p in holdings:
@@ -346,13 +346,22 @@ def risk_room(state, order, now, price, fee_budget=0):
                        dec(p["average_cost_inr"])) * p["quantity"]
         if p.get("sector") == order["sector"]:
             held_sector += value
+        if name == order["ticker"]:
+            if (p.get("strategy_version") != PROFILE or
+                    p.get("signal_id") != order.get("signal_id")):
+                raise ORBGeminiError("ORB_CROSS_PROFILE_PARTIAL_FILL")
+            own_value += value
     pending = [o for o in state["orders"] if o.get("side") == "BUY"
                and o.get("status") in ("PENDING", "PARTIAL")
                and o.get("id") != order["id"]]
     names.update(o["ticker"] for o in pending)
     sectors.update(o.get("sector") for o in pending)
+    existing_sectors = {p.get("sector") for p in holdings
+                        if p["ticker"] != order["ticker"]} | sectors
     if (len(names | {order["ticker"]}) > MAX_SLOTS or
-            order["sector"] in sectors):
+            order["sector"] in existing_sectors or
+            not isinstance(order.get("sector"), str) or
+            len(order["sector"].strip()) < 2):
         return 0, "ORB_SLOT_OR_ONE_SECTOR_RULE"
     day = now.astimezone(IST).date().isoformat()
     if any(o["ticker"] == order["ticker"] and
@@ -372,13 +381,19 @@ def risk_room(state, order, now, price, fee_budget=0):
     if daily_realized + unrealized <= -MAX_DAILY_LOSS*equity:
         return 0, "ORB_COMBINED_DAILY_DRAWDOWN_LIMIT"
     room = min(
-        MAX_POSITION_VALUE*equity,
+        MAX_POSITION_VALUE*equity-own_value,
         Decimal(".985")*equity-held_value-pending_value,
         cash-pending_value-charges)
     per_r = px-dec(order["stop_inr"])
     if per_r <= 0:
         raise ORBGeminiError("ORB_FILL_STOP_BREACHED")
-    risk = MAX_TRADE_RISK*equity
+    risk = MAX_TRADE_RISK*equity - dec(order.get("filled_risk_inr", 0))
+    pending_risk = sum(
+        (dec(o.get("risk_cap_inr", 0)) - dec(o.get("filled_risk_inr", 0)))
+        for o in pending)
+    combined_cap = MAX_DAILY_LOSS*equity - max(
+        Decimal(0), -(daily_realized+unrealized)) - pending_risk
+    risk = min(risk, combined_cap)
     shares = min(
         int(max(Decimal(0), room/px).to_integral_value(rounding=ROUND_FLOOR)),
         int(max(Decimal(0), (risk-charges)/per_r)
