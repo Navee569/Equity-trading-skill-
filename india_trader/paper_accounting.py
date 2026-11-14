@@ -221,7 +221,9 @@ def report(state, date=None, now=None, max_mark_age_seconds=30):
             latest.get("unrealized_pnl_inr") is not None
     except (KeyError, TypeError, ValueError):
         mark_fresh = False
+    from .strategy_contracts import summary as contract_summary
     return {"mode": "PAPER_ONLY", "balance": balance,
+            "strategy_contracts": contract_summary(state),
             "initial_capital_inr": state["initial_capital_inr"],
             "realized_pnl_inr": state["realized_pnl_inr"],
             "unrealized_pnl_inr": (0.0 if not state["positions"] else
