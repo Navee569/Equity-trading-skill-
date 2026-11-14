@@ -221,6 +221,8 @@ def test_f09_complete_structural_window_still_needs_external_source_audit():
          "verified_from":"2005-01-01","verified_through":"2015-12-31",
          "sessions":["2005-01-03","2015-12-31"]}
     row=_partitions(cal)["TRAIN_2005_2015"]
-    assert row["complete_requested_history"] is True
+    assert row["complete_requested_history"] is False
+    assert row["structurally_covered_against_supplied_calendar"] is True
+    assert row["status"]=="STRUCTURALLY_COVERED_SOURCE_UNAUDITED"
     assert row["calendar_independently_audited"] is False
     assert row["result_is_not_edge_evidence"] is True
