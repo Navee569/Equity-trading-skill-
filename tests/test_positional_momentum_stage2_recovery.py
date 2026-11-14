@@ -1,0 +1,213 @@
+"""Stage 2 deterministic risk, calendar and EOD idempotence regression fixtures.
+
+These fixtures are intentionally independent of market connections. Full
+integration, compiled Python and live market evidence remain Codex's QA gate.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta
+from unittest import TestCase
+from unittest.mock import patch
+
+from india_trader.core import IST
+from india_trader.positional_momentum import PROFILE, rank
+from india_trader.positional_momentum_entry import (
+    MorningEntryError, terminal_exit, window_ok)
+from india_trader.positional_momentum_eod import decisions, structural_reason
+from india_trader.positional_momentum_scan import recoverable_month_end
+from tests.test_positional_momentum_stage2 import DAY, bars, fixture
+
+
+class MonthlyHolidayReplayTests(TestCase):
+    @staticmethod
+    def weekday(day, **_kwargs):
+        return (day.weekday() < 5, "WEEKEND" if day.weekday() >= 5 else "")
+
+    @patch("india_trader.positional_momentum_scan.trading_day")
+    def test_catchup_until_third_trading_session_only(self, calendar):
+        calendar.side_effect = self.weekday
+        # Oct 30, 2026 was the last weekday of October; Nov 1 Sunday.
+        self.assertEqual(
+            recoverable_month_end(
+                datetime(2026, 11, 2, 18, 20, tzinfo=IST)),
+            date(2026, 10, 30))
+        self.assertEqual(
+            recoverable_month_end(
+                datetime(2026, 11, 4, 19, 0, tzinfo=IST)),
+            date(2026, 10, 30))
+        self.assertIsNone(
+            recoverable_month_end(
+                datetime(2026, 11, 5, 19, 0, tzinfo=IST)))
+        self.assertIsNone(
+            recoverable_month_end(
+                datetime(2026, 11, 4, 16, 59, tzinfo=IST)))
+
+    @patch("india_trader.positional_momentum_scan.trading_day")
+    def test_catchup_skips_exchange_holidays(self, calendar):
+        def holiday(day, **kwargs):
+            return (day.weekday() < 5 and day != date(2026, 11, 3), "")
+        calendar.side_effect = holiday
+        # Nov 3 assumed a holiday in this deterministic replay fixture.
+        self.assertEqual(recoverable_month_end(
+            datetime(2026, 11, 5, 18, 30, tzinfo=IST)),
+            date(2026, 10, 30))
+        self.assertIsNone(recoverable_month_end(
+            datetime(2026, 11, 6, 18, 30, tzinfo=IST)))
+
+    def test_regular_session_buy_and_sell_window(self):
+        normal = (time(9, 15), time(15, 30))
+        early = datetime(2026, 11, 2, 9, 50, tzinfo=IST)
+        in_window = early.replace(hour=10, minute=30)
+        late = early.replace(hour=11, minute=5)
+        for side in ("BUY", "SELL"):
+            self.assertFalse(window_ok(early, normal, side))
+            self.assertTrue(window_ok(in_window, normal, side))
+            self.assertFalse(window_ok(late, normal, side))
+        special = (time(14, 20), time(15, 30))
+        self.assertFalse(window_ok(in_window, special, "BUY"))
+        self.assertTrue(window_ok(
+            datetime(2026, 11, 2, 14, 30, tzinfo=IST), special, "SELL"))
+
+
+class RetentionAndCapTests(TestCase):
+    def test_asm_stage_one_can_be_held_but_not_bought(self):
+        members, histories, evidence = fixture()
+        evidence[members[0]]["asm_stage"] = 1
+        ranked, excluded = rank(DAY, members, histories, evidence)
+        self.assertNotIn(members[0], excluded)
+        held = next(row for row in ranked if row["ticker"] == members[0])
+        self.assertFalse(held["can_enter"])
+        evidence[members[0]]["asm_stage"] = 2
+        ranked, excluded = rank(DAY, members, histories, evidence)
+        self.assertIn(members[0], excluded)
+
+    def test_asm_one_stays_asm_two_gets_eod_exit(self):
+        chart = bars()
+        position = {
+            "strategy_version": PROFILE,
+            "initial_fill_inr": chart[-1]["close"] * .95,
+            "opened_at": DAY.isoformat(),
+        }
+        self.assertIsNone(structural_reason(
+            position, chart, DAY,
+            surveillance={"asm_stage": 1, "gsm_stage": 0, "t2t": False}))
+        self.assertEqual(structural_reason(
+            position, chart, DAY,
+            surveillance={"asm_stage": 2, "gsm_stage": 0, "t2t": False}),
+            "EOD_SURVEILLANCE_EXIT")
+
+    def test_daily_sector_40_percent_cap_uses_mark_value(self):
+        members, histories, evidence = fixture()
+        selected = members[:2]
+        marked = histories[selected[0]][-1]["close"]
+        positions = [{
+            "ticker": name, "quantity": 100,
+            "strategy_version": PROFILE,
+            "initial_fill_inr": histories[name][-1]["close"] * .9,
+            "opened_at": DAY.isoformat(), "sector": "SAME_SECTOR"
+        } for name in selected]
+        plan = decisions(
+            DAY, positions, {name: histories[name] for name in selected},
+            bars(.001), set(selected), cash_inr=1000)
+        self.assertEqual(plan["regime"]["state"], "RISK-ON")
+        self.assertTrue(any(item["source_action"] == "EOD_SECTOR_TRIM"
+                            for item in plan["exits"]))
+        remaining = {
+            item["ticker"]: positions[i]["quantity"] - item["quantity"]
+            for i, item in enumerate([])}
+        remainder = sum(
+            histories[pos["ticker"]][-1]["close"] *
+            (pos["quantity"] - next((
+                item["quantity"] for item in plan["exits"]
+                if item["ticker"] == pos["ticker"]), 0))
+            for pos in positions)
+        self.assertLessEqual(remainder,
+                             plan["equity_inr"] * .40)
+
+    def test_riskoff_reports_legacy_exposure_beyond_allowed_cap(self):
+        members, histories, evidence = fixture()
+        first, second = members[:2]
+        chart = {first: histories[first], second: histories[second]}
+        positions = [
+            {"ticker": first, "quantity": 100,
+             "strategy_version": "positional-clenow-legacy-v1",
+             "sector": "LEGACY_SECTOR"},
+            {"ticker": second, "quantity": 100,
+             "strategy_version": PROFILE, "sector": "FRESH_SECTOR",
+             "opened_at": DAY.isoformat(),
+             "initial_fill_inr": histories[second][-1]["close"] * .9},
+        ]
+        plan = decisions(DAY, positions, chart, bars(-.002),
+                         members, cash_inr=1000)
+        self.assertEqual(plan["regime"]["state"], "RISK-OFF")
+        self.assertTrue(
+            plan["riskoff_cap_unachievable_with_legacy_exits_frozen"])
+        self.assertGreater(
+            plan["projected_post_sell_exposure_inr"],
+            plan["risk_off_exposure_cap_inr"])
+        self.assertFalse(plan["riskoff_target_clear_only_after_fills"])
+
+
+class RiskIntentReplayTests(TestCase):
+    @staticmethod
+    def position():
+        return {
+            "ticker": "TEST1.NS", "signal_id": "entry-replay-1",
+            "instrument_id": "NSE:TEST1-EQ", "quantity": 100,
+            "strategy_version": PROFILE, "opened_at": "2026-11-01T10:02:00+05:30",
+        }
+
+    class FakeBroker:
+        def __init__(self, ledger):
+            self.ledger = ledger
+
+        def pending(self, ticker=None, side=None):
+            return [order for order in self.ledger["orders"]
+                    if order["status"] in ("PENDING", "PARTIAL")
+                    and (ticker is None or order["ticker"] == ticker)
+                    and (side is None or order["side"] == side)]
+
+        def submit(self, order, now):
+            record = {**order, "status": "PENDING", "filled_quantity": 0}
+            self.ledger["orders"].append(record)
+            return record
+
+        def cancel(self, order, now, reason):
+            order["status"] = "CANCELLED"
+            order["cancel_reason"] = reason
+
+    def test_same_date_is_deduplicated_but_new_eod_can_trim_again(self):
+        ledger = {"orders": []}
+        broker = self.FakeBroker(ledger)
+        pos = self.position()
+        now = datetime(2026, 11, 13, 18, 30, tzinfo=IST)
+        first = terminal_exit(ledger, pos, now, broker, "EOD_REGIME_TRIM",
+                              quantity=30, evidence_date="2026-11-13")
+        same = terminal_exit(ledger, pos, now, broker, "EOD_REGIME_TRIM",
+                             quantity=30, evidence_date="2026-11-13")
+        self.assertEqual(first["id"], same["id"])
+        first["status"] = "FILLED"
+        second = terminal_exit(
+            ledger, pos, now + timedelta(days=3), broker, "EOD_REGIME_TRIM",
+            quantity=20, evidence_date="2026-11-16")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(len(ledger["orders"]), 2)
+
+    def test_new_eod_replaces_smaller_unfilled_risk_reduction(self):
+        ledger = {"orders": []}
+        broker = self.FakeBroker(ledger)
+        pos = self.position()
+        now = datetime(2026, 11, 13, 18, 30, tzinfo=IST)
+        old = terminal_exit(ledger, pos, now, broker, "EOD_REGIME_TRIM",
+                            quantity=10, evidence_date="2026-11-13")
+        new = terminal_exit(
+            ledger, pos, now + timedelta(days=3), broker, "EOD_REGIME_TRIM",
+            quantity=50, evidence_date="2026-11-16")
+        self.assertEqual(old["status"], "CANCELLED")
+        self.assertEqual(new["quantity"], 50)
+        self.assertNotEqual(old["id"], new["id"])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()
