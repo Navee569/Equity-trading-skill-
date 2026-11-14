@@ -16,7 +16,8 @@ from india_trader.positional_momentum_entry import (
     MorningEntryError, terminal_exit, window_ok)
 from india_trader.positional_momentum_eod import decisions, structural_reason
 from india_trader.positional_momentum_scan import (
-    recoverable_month_end, recoverable_completed_month_end, screen)
+    recoverable_month_end, recoverable_completed_month_end, is_month_end, screen)
+from india_trader.positional_momentum import MomentumError
 DAY = date(2026, 11, 13)
 
 
@@ -110,6 +111,17 @@ class MonthlyHolidayReplayTests(TestCase):
             })
         self.assertEqual(result["status"], "SCANNED")
         report.assert_called_once()
+
+    @patch("india_trader.positional_momentum_scan.trading_day")
+    def test_future_exchange_calendar_uncertainty_never_implies_month_end(
+            self, calendar):
+        calendar.return_value = (
+            False, "NSE holiday calendar not verified for 2027")
+        with self.assertRaisesRegex(
+                MomentumError, "MONTH_END_CALENDAR_UNVERIFIED"):
+            is_month_end(
+                date(2027, 1, 28), root=".",
+                now=datetime(2027, 1, 28, 18, 10, tzinfo=IST))
 
     @patch("india_trader.positional_momentum_scan.trading_day")
     def test_catchup_skips_exchange_holidays(self, calendar):
