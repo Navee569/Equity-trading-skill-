@@ -31,7 +31,7 @@ KINDS = frozenset((
 ))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
-MAX_DOC_BYTES = 150 * 1024 * 1024
+MAX_DOC_BYTES = 300 * 1024 * 1024
 
 
 def canonical(doc):
@@ -167,7 +167,8 @@ class AuditedArchive:
                                           trust)
         self.manifest_digest = sha256(raw_manifest).hexdigest()
         signed_at = clock(manifest["attestation"]["signed_at"])
-        self.documents = {}
+        self.documents = {kind: [] for kind in KINDS}
+        seen_paths = set()
         for receipt in manifest["documents"]:
             expected = {
                 "kind", "path", "sha256", "publisher", "source_locator",
@@ -177,8 +178,11 @@ class AuditedArchive:
             if not isinstance(receipt, dict) or set(receipt) != expected:
                 raise SourceAuditError("MISSING_ARCHIVAL_SOURCE_METADATA")
             kind = receipt["kind"]
-            if kind not in KINDS or kind in self.documents:
-                raise SourceAuditError("MISSING_OR_DUPLICATE_REQUIRED_ARCHIVE_KIND")
+            if kind not in KINDS:
+                raise SourceAuditError("UNKNOWN_ARCHIVAL_SOURCE_KIND")
+            if receipt["path"] in seen_paths:
+                raise SourceAuditError("DUPLICATE_ORIGINAL_SOURCE_FILE")
+            seen_paths.add(receipt["path"])
             if (not isinstance(receipt["sha256"], str) or
                     not HASH_RE.fullmatch(receipt["sha256"]) or
                     not isinstance(receipt["publisher"], str) or
@@ -201,35 +205,80 @@ class AuditedArchive:
                 raise SourceAuditError("SIGNED_SOURCE_HASH_DISAGREES_WITH_ORIGINAL_BYTES")
             if doc.get("schema") != 1 or doc.get("kind") != kind:
                 raise SourceAuditError("DOCUMENT_KIND_DISAGREES_WITH_SIGNED_MANIFEST")
-            self.documents[kind] = {"receipt": deepcopy(receipt),
-                                    "payload": doc, "original_sha256":
-                                    sha256(raw).hexdigest()}
-        if set(self.documents) != KINDS:
+            self.documents[kind].append({
+                "receipt": deepcopy(receipt),
+                "payload": doc,
+                "original_sha256": sha256(raw).hexdigest()})
+        if any(not rows for rows in self.documents.values()):
             raise SourceAuditError("INCOMPLETE_SEVEN_SOURCE_TYPE_ARCHIVE")
+        if len(self.documents["NSE_CALENDAR"]) != 1:
+            raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
         self.signed_at = signed_at
         self.dataset = manifest["dataset"]
         self.identity = digest({
             "manifest_sha256": self.manifest_digest,
             "trusted_reviewer": self.reviewer,
-            "sources": {name: record["original_sha256"]
-                        for name, record in self.documents.items()},
+            "sources": {name: [row["original_sha256"] for row in records]
+                        for name, records in sorted(self.documents.items())},
         })
 
     def content(self, kind, *, as_of=None):
-        if kind not in self.documents:
+        if kind not in self.documents or not self.documents[kind]:
             raise SourceAuditError("MISSING_REQUIRED_ARCHIVE_SOURCE_KIND")
+        docs = self.documents[kind]
         if as_of is not None:
             dt = clock(as_of) if isinstance(as_of, str) else as_of
             if not isinstance(dt, datetime) or dt.tzinfo is None:
                 raise SourceAuditError("INVALID_SOURCE_ASOF_CLOCK")
-            # Only historical availability attested by an external reviewer,
-            # never today's retrieval time, may authorize past decisions.
-            if clock(self.documents[kind]["receipt"]["published_at"]) > dt:
-                raise SourceAuditError("ORIGINAL_SOURCE_NOT_PUBLIC_AT_DECISION")
-        return deepcopy(self.documents[kind]["payload"])
+            for one in docs:
+                if clock(one["receipt"]["published_at"]) > dt:
+                    raise SourceAuditError("ORIGINAL_SOURCE_NOT_PUBLIC_AT_DECISION")
+        if len(docs) == 1:
+            return deepcopy(docs[0]["payload"])
+        # F10: hundreds of immutable source chunks can be signed separately:
+        # large Nifty500 archives must not need one unbounded 2+ GB JSON
+        # file. Merge only the expected data shape, rejecting duplicates.
+        field = ("events" if kind == "MEMBERSHIP" else
+                 "sessions" if kind == "NSE_CALENDAR" else
+                 "series" if kind == "DAILY_OHLCV" else "sessions")
+        combined = {"schema":1,"kind":kind,
+                    field: [] if kind in ("MEMBERSHIP","NSE_CALENDAR") else {}}
+        for item in docs:
+            obj = item["payload"]
+            if set(obj) != {"schema","kind",field}:
+                raise SourceAuditError("INCOMPATIBLE_PARTITIONED_SOURCE_SCHEMA")
+            values = obj[field]
+            if isinstance(combined[field], list):
+                if not isinstance(values, list):
+                    raise SourceAuditError("MALFORMED_PARTITIONED_SOURCE_LIST")
+                combined[field].extend(deepcopy(values))
+            else:
+                if not isinstance(values, dict):
+                    raise SourceAuditError("MALFORMED_PARTITIONED_SOURCE_MAP")
+                for key, value in values.items():
+                    if kind == "DAILY_OHLCV":
+                        if key in combined[field]:
+                            raise SourceAuditError("DUPLICATE_ARCHIVED_DAILY_TICKER")
+                        combined[field][key] = deepcopy(value)
+                    elif kind in ("NSE_ELIGIBILITY","CORPORATE_ADJUSTMENTS",
+                                  "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1"):
+                        if not isinstance(value, dict):
+                            raise SourceAuditError("MALFORMED_DATED_SOURCE_PARTITION")
+                        dest=combined[field].setdefault(key,{})
+                        for ticker, history in value.items():
+                            if ticker in dest:
+                                raise SourceAuditError("DUPLICATE_DATED_STOCK_ARCHIVE")
+                            dest[ticker]=deepcopy(history)
+                    else:
+                        raise SourceAuditError("UNSUPPORTED_PARTITIONED_SOURCE")
+        return combined
 
     def receipt(self, kind):
-        return deepcopy(self.documents[kind]["receipt"])
+        if kind not in self.documents or not self.documents[kind]:
+            raise SourceAuditError("MISSING_REQUIRED_ARCHIVE_SOURCE_KIND")
+        if len(self.documents[kind]) != 1:
+            raise SourceAuditError("PARTITIONED_SOURCE_HAS_NO_SINGLE_FILE_RECEIPT")
+        return deepcopy(self.documents[kind][0]["receipt"])
 
     def audit_summary(self):
         return {
@@ -240,8 +289,8 @@ class AuditedArchive:
             "manifest_sha256": self.manifest_digest,
             "archive_identity_sha256": self.identity,
             "source_sha256": {
-                kind: item["original_sha256"]
-                for kind, item in sorted(self.documents.items())},
+                kind: [item["original_sha256"] for item in records]
+                for kind, records in sorted(self.documents.items())},
             "limitations": [
                 "REVIEWER_SIGNATURE_IS_NOT_AN_EXCHANGE_SIGNATURE",
                 "REVIEWER_MUST_INDEPENDENTLY_CONFIRM_PUBLICATION_TIMES_AND_ADJUSTMENTS",
