@@ -254,3 +254,58 @@ def test_f02_migration_refuses_nonpaper_and_unknown_schema():
     state["paper_policy_schema_version"]=300
     with pytest.raises(PolicyMigrationError,match="UNKNOWN_PERSISTED"):
         migrate_policy_metadata(state,now=AT)
+
+
+def test_preexisting_unversioned_historical_rows_remain_unstamped_on_disk(tmp_path):
+    """F02 does not write Stage-1 read-side backfills into old saved journals."""
+    initialize(tmp_path,"swing",100000,now=AT)
+    ledger=Path(tmp_path)/"trader/state/overnight/swing/ledger.json"
+    original=json.loads(ledger.read_text(encoding="utf8"))
+    original["orders"].append({
+        "id":"old-cancelled","ticker":"TEST.NS","side":"BUY",
+        "quantity":1,"filled_quantity":0,"status":"CANCELLED",
+        "reserved_inr":0.0,
+    })
+    original["events"].append({
+        "kind":"SUBMITTED","order_id":"old-cancelled",
+        "ticker":"TEST.NS","at":AT.isoformat(),
+    })
+    ledger.write_text(json.dumps(original),encoding="utf8")
+    assert reconcile(original)["status"]=="BALANCED"
+    report=migrate_file(tmp_path,"swing",apply=True,now=AT)
+    assert report["status"]=="APPLIED"
+    after=json.loads(ledger.read_text(encoding="utf8"))
+    assert after["orders"]==original["orders"]
+    assert after["events"]==original["events"]
+    assert after["positions"]==original["positions"]
+    assert after["trades"]==original["trades"]
+    loaded=_load(ledger,"swing")
+    assert loaded["orders"][0]["strategy_version"]==LEGACY["swing"]
+
+
+@pytest.mark.parametrize("horizon,activate",[
+    ("swing","activate_swing_donchian"),
+    ("positional","activate_positional_momentum"),
+])
+def test_legacy_account_activation_after_schema2_upgrade_uses_new_cost_identity(
+        tmp_path,horizon,activate):
+    from india_trader import overnight_paper
+    initialize(tmp_path,horizon,100000,now=AT)
+    migrate_file(tmp_path,horizon,apply=True,now=AT)
+    activated=getattr(overnight_paper,activate)(tmp_path,now=AT)
+    assert activated["paper_only"] is True
+    ledger=Path(tmp_path)/"trader/state/overnight"/horizon/"ledger.json"
+    reloaded=_load(ledger,horizon)
+    assert reloaded["active_strategy_version"]==CANDIDATES[horizon]
+    assert reloaded["active_policy_versions"]["cost_policy_version"]==POLICY
+    assert reloaded["overnight_cost_schedule"]==DELIVERY_SCHEDULE
+    assert validate_registry(reloaded,horizon)
+
+
+def test_incorrect_v1_active_policy_is_not_silently_replaced():
+    state=make_state("swing")
+    state["active_policy_versions"]["cost_policy_version"]="MISMATCH"
+    before=deepcopy(state)
+    with pytest.raises(PolicyMigrationError,match="PREMIGRATION_ACTIVE"):
+        migrate_policy_metadata(state,now=AT)
+    assert state==before
