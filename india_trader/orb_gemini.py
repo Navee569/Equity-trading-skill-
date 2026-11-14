@@ -294,19 +294,22 @@ def trailing(position, quote, completed_five, *,
             raise ORBGeminiError("ORB_TRAILING_SHARES_UNKNOWN")
         cost = anchor + (fees / qty) + dec(exit_fee_per_share)
         stop = max(stop, money(cost))
+    missing_two_bar_evidence = False
     if high >= anchor + Decimal("1.5")*r:
         if (not isinstance(completed_five, (list, tuple)) or
                 len(completed_five) < 2):
-            raise ORBGeminiError("ORB_TWO_COMPLETED_FIVE_MIN_LOWS_REQUIRED")
-        lows = [dec(row["low"]) for row in completed_five[-2:]]
-        if min(lows) <= 0:
-            raise ORBGeminiError("ORB_FIVE_MIN_LOW_INVALID")
-        stop = max(stop, money(min(lows)))
-    # Conservative: never set a stop above current offer merely because
-    # the market has already moved past it; crossing triggers SELL intent.
+            # Do not discard a verified +1.2R breakeven improvement merely
+            # because two completed bars for the next tier are unavailable.
+            missing_two_bar_evidence = True
+        else:
+            lows = [dec(row["low"]) for row in completed_five[-2:]]
+            if min(lows) <= 0:
+                raise ORBGeminiError("ORB_FIVE_MIN_LOW_INVALID")
+            stop = max(stop, money(min(lows)))
     return {"trailing_stop_inr": float(stop),
             "high_water_inr": float(money(high)),
             "r_multiple": float((high-anchor)/r),
+            "two_completed_five_min_lows_missing": missing_two_bar_evidence,
             "exit_mode": "ORB_GEMINI_R_MILESTONES"}
 
 
