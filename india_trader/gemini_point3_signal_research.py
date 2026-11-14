@@ -841,6 +841,9 @@ def evaluate(archive,*,paper_tape=None):
     generated=independently_generate(data,evidence)
     matched=(audit_replayed_buy_signals(data,generated,evidence)
              if evidence is not None else [])
+    from .gemini_point3_exit_audit import audit_sell_causality
+    exit_audit=(audit_sell_causality(data,generated,evidence)
+                if evidence is not None else None)
     # A real archived fill book is necessary for P&L. A research signal is
     # NEVER converted to a fictitious buy/sell at the next day's open.
     result={
@@ -849,12 +852,15 @@ def evaluate(archive,*,paper_tape=None):
         "tape_to_source_cross_checks":source_to_tape,
         "signal_research":generated,
         "independently_matched_archived_buy_fills":matched,
+        "independent_sell_causality":exit_audit,
         "baseline_vs_gemini_fill_comparison":(
             compare(paper_tape) if evidence is not None else None),
         "comparison_readiness":(
-            "MATCHED_PAPER_FILLS_SOURCE_AUDIT_REQUIRES_EXIT_CAUSALITY_CHECK"
-            if evidence is not None else
-            "NO_EXECUTION_TAPE_PROVIDED_SIGNALS_ONLY_NO_RETURNS"),
+            "NO_EXECUTION_TAPE_PROVIDED_SIGNALS_ONLY_NO_RETURNS"
+            if evidence is None else
+            "DESCRIPTIVE_PAPER_FILLS_UNVERIFIED_SELLS_NOT_EDGE_EVIDENCE"
+            if exit_audit["unverified"] else
+            "SOURCE_MATCHED_PAPER_ACTIONS_NOT_INDEPENDENT_ALPHA_PROOF"),
         "no_hypothetical_or_fabricated_fills":True,
     }
     return result
