@@ -117,6 +117,31 @@ class Evidence:
                         _numbers(point["close_inr"]) <= 0):
                     _fail("EOD_MARK_OR_CORPORATE_ACTION_UNVERIFIED")
             self.sessions[day] = item
+        self.trading_calendar = None
+        # F09: a pair of observed endpoints is never proof of uninterrupted
+        # cash-session coverage. A separately sourced expected-session
+        # calendar is REQUIRED to claim a structurally complete window.
+        cal = tape.get("trading_calendar")
+        if cal is not None:
+            if (not isinstance(cal, dict) or
+                    set(cal) != {"source", "source_sha256",
+                                 "verified_from", "verified_through",
+                                 "sessions"} or
+                    cal["source"] != "NSE_CASH_OFFICIAL_CALENDAR_ARCHIVE" or
+                    not isinstance(cal["source_sha256"], str) or
+                    len(cal["source_sha256"]) != 64 or
+                    not isinstance(cal["sessions"], list)):
+                _fail("INVALID_EXPECTED_TRADING_CALENDAR_SOURCE")
+            start, end = _day(cal["verified_from"]), _day(cal["verified_through"])
+            dates = cal["sessions"]
+            if (start > end or not dates or dates != sorted(set(dates)) or
+                    any(not start <= _day(x) <= end for x in dates)):
+                _fail("EXPECTED_TRADING_SESSIONS_OUTSIDE_ATTESTED_WINDOW")
+            # Sessions in this replay must have verified NORMAL boundaries;
+            # special trading days need their own fill/session model.
+            if any(day.isoformat() not in dates for day in self.sessions):
+                _fail("REPLAY_SESSIONS_ABSENT_FROM_EXPECTED_NSE_CALENDAR")
+            self.trading_calendar = cal
         self.events = tape.get("membership_snapshots")
         if not isinstance(self.events, list) or not self.events:
             _fail("MISSING_POINT_IN_TIME_MEMBERSHIP")
@@ -190,6 +215,7 @@ class Evidence:
                     len(str(row["quote_source_sha256"])) != 64):
                 _fail("NO_AUDITABLE_LEVEL1_FILL")
             if row["side"] == "BUY":
+                _checked_fill_reservations(row)
                 if row["ticker"] not in self.members_at(decision):
                     _fail("BUY_OUTSIDE_HISTORICAL_NIFTY500")
                 if horizon in ("swing", "positional") and _day(row["signal_session"]) >= at.date():
@@ -214,6 +240,36 @@ class Evidence:
         return sorted(result, key=lambda r: (
             _stamp(r["timestamp"]), 0 if r["side"] == "SELL" else 1,
             r["horizon"], r["ticker"], r["fill_id"]))
+
+
+def _checked_fill_reservations(row):
+    """F04: require cash-reservation state captured for THIS actual BUY fill.
+
+    An end-of-day aggregate is NOT an entry-time fact. This proof comes from
+    the LocalPaperBroker SIMULATED_FILL journal at the same timestamp.
+    Missing historical evidence blocks a historical cash authorization.
+    """
+    snap = row.get("reservation_at_fill")
+    if not isinstance(snap, dict) or set(snap) != {
+            "as_of", "order_id", "source", "cash_before_inr",
+            "own_reserved_before_fill_inr",
+            "own_remaining_after_fill_inr", "other_orders_reserved_inr"}:
+        _fail("MISSING_FILL_TIME_RESERVATION_PROOF")
+    if (snap.get("source") != "PAPER_LEDGER_ATOMIC_PRE_FILL" or
+            snap.get("order_id") != row["order_id"] or
+            _stamp(snap["as_of"]) != _stamp(row["timestamp"])):
+        _fail("RESERVATION_PROOF_NOT_AT_FILL_DECISION_TIME")
+    amounts = {}
+    for name in ("cash_before_inr", "own_reserved_before_fill_inr",
+                 "own_remaining_after_fill_inr",
+                 "other_orders_reserved_inr"):
+        amounts[name] = D(snap[name])
+        if amounts[name] < 0:
+            _fail("NEGATIVE_FILL_TIME_RESERVATION")
+    if (amounts["own_remaining_after_fill_inr"] >
+            amounts["own_reserved_before_fill_inr"]):
+        _fail("RESERVATION_INCREASES_AFTER_EXECUTED_BUY")
+    return amounts
 
 
 def _metrics(points, trades, fees, turnover, initial):
@@ -256,6 +312,8 @@ def _metrics(points, trades, fees, turnover, initial):
         "return_pct": round((last/float(initial)-1)*100, 4),
         "max_drawdown_pct": round(max_dd*100, 4),
         "closed_trades": len(pnl),
+        "closed_sell_fills": sum(t.get("sell_fill_count", 1) for t in trades),
+        "trade_sample_basis": "CLOSED_FLAT_TO_FLAT_POSITIONS",
         "net_expectancy_inr": round(sum(pnl)/len(pnl), 2) if pnl else None,
         "win_rate_pct": round(wins*100/len(pnl), 3) if pnl else None,
         "profit_factor": round(gains/losses, 4) if losses else None,
@@ -270,8 +328,12 @@ def _metrics(points, trades, fees, turnover, initial):
 
 
 
-def _chronological_partitions(points, sessions):
-    """Immutable time-split reporting; never tune on locked data."""
+def _chronological_partitions(points, sessions, trading_calendar=None):
+    """F09: reject endpoint-only claims of historical window completeness.
+
+    An internally consistent NSE calendar archive is a COVERAGE reference;
+    only independent verification can certify the archive's authenticity.
+    """
     windows = (
         ("TRAIN_2005_2015", "2005-01-01", "2015-12-31"),
         ("OOS_2016_2020", "2016-01-01", "2020-12-31"),
@@ -295,14 +357,34 @@ def _chronological_partitions(points, sessions):
             max_dd = max(max_dd, (peak-point["equity_inr"])/peak if peak else 0)
         first_tri = D(sessions[_day(first["date"])]["nifty500_tri"])
         last_tri = D(sessions[_day(last["date"])]["nifty500_tri"])
+        calendar_spans = (
+            trading_calendar is not None and
+            trading_calendar["verified_from"] <= low and
+            trading_calendar["verified_through"] >= high)
+        expected = ([d for d in trading_calendar["sessions"]
+                     if low <= d <= high] if calendar_spans else [])
+        observed = {p["date"] for p in subset}
+        missing = [day for day in expected if day not in observed]
+        unexpected = ([day for day in sorted(observed)
+                       if day not in set(expected)] if calendar_spans else [])
+        complete = bool(calendar_spans and expected and not missing
+                        and not unexpected)
         result[name] = {
-            "status":"OBSERVED_WINDOW_NOT_INDEPENDENTLY_AUDITED",
+            "status": (
+                "CALENDAR_COVERED_BUT_SOURCE_UNAUDITED" if complete else
+                "MISSING_EXPECTED_NSE_SESSIONS" if calendar_spans else
+                "EXPECTED_CALENDAR_WINDOW_UNVERIFIED"),
             "sessions":len(subset), "start":first["date"], "end":last["date"],
             "return_pct":round((last["equity_inr"]/first["equity_inr"]-1)*100,4),
             "max_drawdown_pct":round(max_dd*100,4),
             "nifty500_tri_return_pct":float(rup((last_tri/first_tri-1)*100)),
-            "complete_requested_history": (
-                first["date"] <= low and last["date"] >= high),
+            "complete_requested_history": complete,
+            "expected_session_count":len(expected) if calendar_spans else None,
+            "missing_session_count":len(missing) if calendar_spans else None,
+            "missing_sessions_sample":missing[:20],
+            "unexpected_sessions_sample":unexpected[:20],
+            "calendar_independently_audited":False,
+            "result_is_not_edge_evidence":True,
         }
     return result
 
@@ -361,8 +443,13 @@ def replay(evidence, label, slippage_bps=0):
             gross = rup(exec_price*qty)
             turnover += gross
             if row["side"] == "BUY":
-                reserved = D(session["pending_buy_reservations_inr"])
-                if cash[horizon] < gross + fee + reserved:
+                reserved = _checked_fill_reservations(row)
+                # The source broker attested these amounts under its actual
+                # order lock, immediately BEFORE this fill. Using a session
+                # end-of-day total here would leak the day's future orders.
+                other = reserved["other_orders_reserved_inr"]
+                own_after = reserved["own_remaining_after_fill_inr"]
+                if cash[horizon] < gross + fee + other + own_after:
                     _fail("SHARED_CASH_OR_PENDING_ORDER_RESERVATION_EXCEEDED")
                 # Distinct horizons share the same account; no duplicate
                 # symbol can be independently counted as available inventory.
@@ -390,12 +477,28 @@ def replay(evidence, label, slippage_bps=0):
                          key not in positions)):
                     _fail("SHARED_PORTFOLIO_SECTOR_CAP")
                 held_names = sum(h == horizon for h, _ in positions)
-                if key not in positions and held_names >= (
-                        2 if horizon=="intraday" else 5):
+                if horizon == "positional" and label == "gemini":
+                    # F05: the production strategy's 5/10/15-slot rule
+                    # depends on the POSITIONAL SLEEVE's marked equity,
+                    # not on the sum of all three sleeves.
+                    from .positional_momentum import slots_for
+                    sleeve_equity = cash[horizon] + sum(
+                        D(v["known_price_inr"])*v["qty"]
+                        for (h, _), v in positions.items()
+                        if h == horizon)
+                    slot_limit = slots_for(sleeve_equity)
+                elif horizon in ("swing", "positional") and label == "baseline":
+                    from .overnight_paper import RISK_POLICY
+                    slot_limit = RISK_POLICY["max_positions"]
+                else:
+                    slot_limit = 2 if horizon == "intraday" else 5
+                if key not in positions and held_names >= slot_limit:
                     _fail("STRATEGY_MAX_OPEN_POSITIONS")
                 entry = positions.setdefault(
                     key, {"qty": 0, "basis": Decimal(0), "entry_fees": Decimal(0),
-                          "sector": row["sector"], "known_price_inr": exec_price})
+                          "sector": row["sector"], "known_price_inr": exec_price,
+                           "realized_partial_net": Decimal(0),
+                           "closed_sell_fills": 0})
                 if entry["sector"] != row["sector"]:
                     _fail("POSITION_SECTOR_CHANGED_WITHOUT_PROOF")
                 if entry["qty"]:
@@ -414,13 +517,24 @@ def replay(evidence, label, slippage_bps=0):
                 basis = rup(position["basis"]*qty/original_qty)
                 paid_entry = rup(position["entry_fees"]*qty/original_qty)
                 net = rup(gross - fee - basis - paid_entry)
-                closed.append({"session": day.isoformat(), "horizon": horizon,
-                               "ticker": row["ticker"], "net_pnl_inr": float(net)})
+                # F06: a partial SELL closes a slice of *inventory*, not a
+                # separate round-trip trade. Accumulate all realized slices
+                # in this flat-to-flat position lifecycle; only the final
+                # closing SELL produces one sample for win rate/expectancy.
+                position["realized_partial_net"] += net
+                position["closed_sell_fills"] += 1
                 cash[horizon] = rup(cash[horizon] + gross - fee)
                 position["qty"] -= qty
                 position["basis"] -= basis
                 position["entry_fees"] -= paid_entry
                 if position["qty"] == 0:
+                    closed.append({
+                        "session": day.isoformat(), "horizon": horizon,
+                        "ticker": row["ticker"],
+                        "net_pnl_inr": float(rup(position["realized_partial_net"])),
+                        "sell_fill_count": position["closed_sell_fills"],
+                        "close_basis": "ONE_FLAT_TO_FLAT_POSITION",
+                    })
                     del positions[key]
         held = Decimal(0)
         sector_weights = defaultdict(Decimal)
@@ -456,7 +570,7 @@ def replay(evidence, label, slippage_bps=0):
             "nifty500_tri_return_pct": float(rup((last_tri/first_tri-1)*100)),
             "points": points, "closed": closed,
             "chronological_partitions": _chronological_partitions(
-                points, evidence.sessions),
+                points, evidence.sessions, evidence.trading_calendar),
             "fee_book_digest": _digest(fee_book),
             "source_fill_count": len(fills)}
 
