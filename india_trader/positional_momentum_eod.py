@@ -20,7 +20,7 @@ def structural_reason(position, daily_bars, as_of, *, member=True,
     if not member:
         return "EOD_MEMBERSHIP_EXIT"
     if surveillance is not None and (
-            surveillance.get("asm_stage", 0) >= 1 or
+            surveillance.get("asm_stage", 0) >= 2 or
             surveillance.get("gsm_stage", 0) > 0 or
             surveillance.get("t2t") is True):
         return "EOD_SURVEILLANCE_EXIT"
