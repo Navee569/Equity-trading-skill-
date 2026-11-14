@@ -152,6 +152,11 @@ def persisted_high_water(state_dir, strategy, position, quote_at=None):
 
 
 def _event_for(position, strategy, quote, received, running_high):
+    from .strategy_contracts import CANDIDATES
+    if (strategy == "positional" and
+            position.get("strategy_version") == CANDIDATES["positional"]):
+        # Never generate tick-derived normal exits for a daily-close strategy.
+        return None
     if not isinstance(position, dict) or position.get('ticker') != quote['ticker']:
         return None
     if _instant(position['opened_at']) > _instant(quote['time']):
