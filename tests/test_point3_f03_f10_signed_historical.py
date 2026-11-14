@@ -235,3 +235,42 @@ def test_f03_prior_fill_costs_impact_subsequent_sizing_cash():
     assert held=={NAMES[0]:10}
     assert cash < 9000  # broker fees are subtracted as well
     assert basis[NAMES[0]]==100
+
+
+def test_f10_many_signed_archive_chunks_combine_unique_stock_histories(tmp_path):
+    root,manifest,trust,private=signed_fixture(tmp_path)
+    doc=json.loads(manifest.read_text(encoding="utf8"))
+    source={"schema":1,"kind":"DAILY_OHLCV","series":{
+        NAMES[0]:[{
+            "date":DAY1,"open":100,"high":102,"low":99,
+            "close":101,"volume":100000,
+            "available_at":f"{DAY1}T16:30:00+05:30",
+            "adjustment_known_at":f"{DAY1}T16:30:00+05:30",
+        }]}}
+    part=root/"raw/daily_stock_part_001.json"
+    part.write_bytes(canonical(source))
+    original=next(x for x in doc["documents"]
+                  if x["kind"]=="DAILY_OHLCV")
+    receipt={**original,"path":"raw/daily_stock_part_001.json",
+             "sha256":sha256(part.read_bytes()).hexdigest()}
+    doc["documents"].append(receipt)
+    payload={k:v for k,v in doc.items() if k!="attestation"}
+    doc["attestation"]["signature_base64"]=base64.b64encode(
+        private.sign(canonical(payload))).decode()
+    manifest.write_bytes(canonical(doc))
+    archived=AuditedArchive(root,manifest,trust)
+    assert NAMES[0] in archived.content("DAILY_OHLCV")["series"]
+    assert len(archived.audit_summary()["source_sha256"]["DAILY_OHLCV"])==2
+    # A second signed partition that repeats the ticker is rejected.
+    part2=root/"raw/daily_stock_part_002.json"
+    part2.write_bytes(canonical(source))
+    repeated={**receipt,"path":"raw/daily_stock_part_002.json",
+              "sha256":sha256(part2.read_bytes()).hexdigest()}
+    doc["documents"].append(repeated)
+    payload={k:v for k,v in doc.items() if k!="attestation"}
+    doc["attestation"]["signature_base64"]=base64.b64encode(
+        private.sign(canonical(payload))).decode()
+    manifest.write_bytes(canonical(doc))
+    duplicated=AuditedArchive(root,manifest,trust)
+    with pytest.raises(SourceAuditError,match="DUPLICATE_ARCHIVED_DAILY_TICKER"):
+        duplicated.content("DAILY_OHLCV")
