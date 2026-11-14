@@ -236,6 +236,19 @@ def rolling(root, days, members, *, now=None, opener=None):
         json.dumps(provenance, sort_keys=True).encode()).hexdigest()
     latest = days[-5:]
     recent = {ticker: 0 for ticker in members}
+    # Stage 3 Donchian has its own 120-session <6-hit rule. It must not
+    # quietly reuse the positional 126-session/15-percent threshold.
+    # All snapshots are immutable and individually dated; a missing hit
+    # is UNKNOWN, never zero, and poisons the entire verified circuit flag.
+    last120 = {ticker: 0 for ticker in members}
+    for day in days[-120:]:
+        record = collect_day(root, day, members, now=now, opener=opener)
+        for ticker in members:
+            value = record["hits"].get(ticker)
+            if value not in (0, 1):
+                complete[ticker] = False
+            else:
+                last120[ticker] += value
     for day in latest:
         record = collect_day(root, day, members, now=now, opener=opener)
         for ticker in members:
@@ -248,6 +261,7 @@ def rolling(root, days, members, *, now=None, opener=None):
             "source_kind": "NSE_BHAVCOPY_BANDS_126_SESSIONS",
             "sha256": history_fingerprint, "days": len(days),
             "stocks": {ticker: {"circuit_hits_126": counts[ticker],
+                                "circuit_hits_120": last120[ticker],
                                 "circuit_hits_5": recent[ticker],
                                 "circuit_history_verified": complete[ticker]}
                        for ticker in members},
