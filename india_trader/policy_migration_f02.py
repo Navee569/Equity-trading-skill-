@@ -168,7 +168,8 @@ def migrate_file(root,horizon,*,apply=False,now=None):
         path=location/"trader/state/paper-lifecycle.json"
     else:
         path=location/"trader/state/overnight"/horizon/"ledger.json"
-    if not path.is_file() or path.is_symlink():
+    if (not path.is_file() or
+            any(part.is_symlink() for part in (path,*path.parents))):
         raise PolicyMigrationError("REFUSE_MISSING_OR_SYMLINK_PAPER_LEDGER")
     from .paper_lifecycle import _state_lock, _state, _save, _read
     from .paper_accounting import reconcile
