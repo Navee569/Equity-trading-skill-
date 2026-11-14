@@ -152,6 +152,13 @@ class LocalPaperBroker:
             raise ValueError("overnight entry invalidated by terminal protective exit")
         if order["id"] in {o["id"] for o in self.state["orders"]}:
             raise ValueError("duplicate paper order ID")
+        from .strategy_contracts import LEGACY, horizon_for_ledger
+        horizon = horizon_for_ledger(self.state)
+        # Stage 1 registers proposed Gemini profiles but cannot activate them:
+        # every legacy execution/exit worker still uses legacy policy rules.
+        if (order["side"] == "BUY" and
+                order.get("strategy_version", LEGACY[horizon]) != LEGACY[horizon]):
+            raise ValueError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
         if order["side"] == "BUY" and reservation > self.available_cash():
             raise ValueError("insufficient available paper cash")
         if order["side"] == "SELL" and (not self.position(order["ticker"]) or
