@@ -12,7 +12,7 @@ def stock_names():
 
 
 def paper_fill(name, version, side, day, fid, price):
-    return {
+    row = {
         "fill_id":fid, "order_id":"order-"+fid, "ticker":name,
         "product":"D", "side":side,
         "timestamp":day+"T09:21:10+05:30", "quantity":100,
@@ -27,6 +27,17 @@ def paper_fill(name, version, side, day, fid, price):
         "quote_provider":"UPSTOX", "quote_source_sha256":"a"*64,
         "execution_evidence":"EXECUTABLE_LEVEL1_ARCHIVED", "mode":"PAPER_ONLY",
     }
+    if side=="BUY":
+        row["reservation_at_fill"]={
+            "as_of": row["timestamp"],
+            "order_id": row["order_id"],
+            "source": "PAPER_LEDGER_ATOMIC_PRE_FILL",
+            "cash_before_inr":35000,
+            "own_reserved_before_fill_inr":12000,
+            "own_remaining_after_fill_inr":0,
+            "other_orders_reserved_inr":0,
+        }
+    return row
 
 
 def fixture():
