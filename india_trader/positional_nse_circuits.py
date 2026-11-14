@@ -118,9 +118,12 @@ def daily(raw_bands, raw_bhav, members, day):
             continue
         band, bar = bands[key], candles[key]
         if band is None:
-            # Official band says no fixed circuit for this EQ instrument.
-            # Not a claim about the NSE's flexing dynamic price range.
-            observed[ticker] = 0
+            # NSE F&O equities can have a flexing dynamic price range even
+            # where the static band report says NO BAND. This report cannot
+            # establish their 126-session circuit-event history, so DO NOT
+            # record zero hits as though the instrument were verified clean.
+            # A separately proven dynamic-band audit would be needed.
+            observed[ticker] = None
             continue
         prev, high, low, close = bar
         upper = (prev * (1 + band / 100)).quantize(Decimal("0.01"))
