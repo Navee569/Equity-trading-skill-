@@ -108,7 +108,20 @@ def decisions(as_of, positions, daily_bars, benchmark, members,
                                "source_action": "EOD_REGIME_TRIM"}
     sector_audit = _enforce_hard_sector_caps(
         out, holdings, positions, marks, equity)
-    return {"sector_audit": sector_audit,
+    projected_exposure = sum((
+        marks[p["ticker"]] * (
+            p["quantity"] - out.get(p["ticker"], {}).get("quantity", 0))
+        for p in positions), Decimal(0))
+    regime_cap = equity * Decimal(".40")
+    riskoff_unresolved = index["state"] == "RISK-OFF" and (
+        projected_exposure > regime_cap)
+    return {
+            "projected_post_sell_exposure_inr": float(projected_exposure),
+            "riskoff_cap_unachievable_with_legacy_exits_frozen":
+                bool(riskoff_unresolved),
+            "riskoff_target_clear_only_after_fills":
+                bool(index["state"] != "RISK-OFF" or not riskoff_unresolved),
+            "sector_audit": sector_audit,
             "regime": index, "exits": sorted(
                 out.values(), key=lambda item: item["ticker"]),
             "equity_inr": float(equity),
@@ -129,6 +142,21 @@ def _enforce_hard_sector_caps(out, holdings, positions, marks, equity):
 
     cap = equity * Decimal(".395")  # room for subsequent delivery sell fees
     candidate = {ticker: item["position"] for ticker, item in holdings.items()}
+    unknown_candidates = [
+        p for p in positions
+        if p.get("strategy_version") == PROFILE and (
+            not isinstance(p.get("sector"), str) or len(p["sector"]) < 2)
+    ]
+    for p in unknown_candidates:
+        # An unclassified candidate cannot be counted against a real
+        # exchange-sector cap. Request a complete exit; never invent a safe
+        # "UNKNOWN" sector bucket or skip that position.
+        old = out.get(p["ticker"])
+        out[p["ticker"]] = {
+            "ticker": p["ticker"], "side": "SELL",
+            "quantity": p["quantity"],
+            "source_action": old["source_action"] if old else "EOD_SECTOR_TRIM",
+        }
     unknown_legacy = [
         p for p in positions
         if p.get("strategy_version") != PROFILE and (
@@ -207,6 +235,8 @@ def _enforce_hard_sector_caps(out, holdings, positions, marks, equity):
     return {
         "sector_target_cap_inr": float(cap),
         "legacy_sector_unverified": sorted(p["ticker"] for p in unknown_legacy),
+        "candidate_sector_unverified_exit_required": sorted(
+            p["ticker"] for p in unknown_candidates),
         "unresolved_sector_caps": unresolved,
         "sector_cap_clear_after_fills": not unresolved,
     }
