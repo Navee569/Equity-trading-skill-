@@ -78,6 +78,61 @@ def multiplier(purpose):
     raise CorporateNormalizationError("UNSUPPORTED_CAPITAL_ACTION_KIND")
 
 
+def adjusted_daily_history(rows, position):
+    """Build a non-mutating, provenance-backed continuous candle view.
+
+    Corporate share multipliers apply only to prices/volumes BEFORE their
+    ex-dates. The raw broker/exchange bars are never rewritten. Multiple
+    corroborated actions compose chronologically. Missing or malformed
+    factors fail closed rather than fabricating adjusted ATR/trailing exits.
+    """
+    from datetime import date
+    if not isinstance(rows, (list, tuple)) or not isinstance(position, dict):
+        raise CorporateNormalizationError("ADJUSTED_CANDLE_INPUT_INVALID")
+    actions = position.get("corporate_adjustments", ())
+    if not isinstance(actions, (list, tuple)):
+        raise CorporateNormalizationError("CORPORATE_FACTOR_HISTORY_INVALID")
+    seen = set()
+    result = [dict(row) for row in rows]
+    for item in actions:
+        if not isinstance(item, dict) or not isinstance(
+                item.get("ex_date"), str):
+            raise CorporateNormalizationError("CORPORATE_FACTOR_PROVENANCE_INVALID")
+        try:
+            at = date.fromisoformat(item["ex_date"])
+        except ValueError as exc:
+            raise CorporateNormalizationError("CORPORATE_FACTOR_DATE_INVALID") from exc
+        n, d = item.get("numerator"), item.get("denominator")
+        proof = item.get("official_nse_sha256")
+        if (at in seen or type(n) is not int or type(d) is not int or
+                not 1 <= d < n <= 1000 or
+                not isinstance(proof, str) or len(proof) != 64):
+            raise CorporateNormalizationError("CORPORATE_FACTOR_HISTORY_UNVERIFIED")
+        seen.add(at)
+        factor = Decimal(d) / Decimal(n)
+        for candle in result:
+            if not isinstance(candle, dict) or not isinstance(
+                    candle.get("date"), str):
+                raise CorporateNormalizationError("CORPORATE_DAILY_BAR_INVALID")
+            try:
+                session = date.fromisoformat(candle["date"])
+            except ValueError as exc:
+                raise CorporateNormalizationError("CORPORATE_DAILY_DATE_INVALID") from exc
+            if session < at:
+                for key in ("open", "high", "low", "close"):
+                    price = dec(candle[key])
+                    if price <= 0:
+                        raise CorporateNormalizationError("CORPORATE_DAILY_PRICE_INVALID")
+                    candle[key] = float(price * factor)
+                if "volume" in candle:
+                    volume = dec(candle["volume"])
+                    if volume <= 0:
+                        raise CorporateNormalizationError("CORPORATE_DAILY_VOLUME_INVALID")
+                    candle["volume"] = float(
+                        volume * Decimal(n) / Decimal(d))
+    return result
+
+
 PRICE_KEYS = (
     "average_cost_inr", "stop_inr", "trailing_stop_inr", "high_water_inr",
     "initial_fill_inr", "initial_atr14", "initial_risk_inr",
@@ -151,6 +206,15 @@ def apply(state, position, *, when, official, provider_sha256, factor):
             raise CorporateNormalizationError("CORPORATE_PRICE_REBASE_INVALID")
         position[key] = float(scaled)
     position["quantity"] = resulting
+    position.setdefault("corporate_adjustments", []).append({
+        "ex_date": official["ex_date"],
+        "numerator": factor.numerator,
+        "denominator": factor.denominator,
+        "official_nse_sha256": official["sha256"],
+        "upstox_sha256": provider_sha256,
+        "corporate_action_id": eid,
+    })
+    position["last_corporate_adjusted_at"] = when.isoformat()
     broker._event(
         when, source_order, "CORPORATE_SHARE_MULTIPLIER",
         multiplier_numerator=factor.numerator,
