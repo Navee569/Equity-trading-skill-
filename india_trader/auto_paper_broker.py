@@ -181,12 +181,22 @@ class LocalPaperBroker:
                 order.get("strategy_version", LEGACY[horizon]) != LEGACY[horizon]):
             from .strategy_contracts import CANDIDATES
             candidate = CANDIDATES.get(horizon)
-            if not (horizon in ("swing", "positional") and
+            overnight = (
+                horizon in ("swing", "positional") and
+                self.state.get("account_kind") == "OVERNIGHT_PAPER" and
+                order.get("source_strategy") == horizon and
+                order.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER")
+            intraday = (
+                horizon == "intraday" and
+                self.state.get("account_kind") != "OVERNIGHT_PAPER" and
+                order.get("source_strategy") == "intraday" and
+                order.get("execution_model") == "INTRADAY_ORB_GEMINI_PAPER")
+            if not (
+                    (overnight or intraday) and
                     order.get("strategy_version") == candidate and
-                    self.state.get("account_kind") == "OVERNIGHT_PAPER" and
                     self.state.get("active_strategy_version") == candidate and
-                    order.get("source_strategy") == horizon and
-                    order.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"):
+                    self.state.get("mode") == "PAPER_ONLY" and
+                    self.state.get("orders_possible") is False):
                 raise ValueError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
         if order["side"] == "BUY" and reservation > self.available_cash():
             raise ValueError("insufficient available paper cash")
@@ -324,6 +334,50 @@ class LocalPaperBroker:
         if order["side"] == "BUY" and px > dec(order["max_fill_price_inr"]):
             self.cancel(order, now, "ENTRY_PRICE_CAP_EXCEEDED")
             return None
+        # Stage 4: candidate intraday ORB needs fresh session, current quote,
+        # Nifty 500 -1.5% guard, per-ticker/day proof and marked risk caps.
+        from .strategy_contracts import CANDIDATES
+        gemini_orb = (
+            order["side"] == "BUY" and
+            self.state.get("account_kind") != "OVERNIGHT_PAPER" and
+            order.get("strategy_version") == CANDIDATES["intraday"])
+        if gemini_orb:
+            from .orb_gemini import (
+                entry_quote as orb_quote, risk_room as orb_room)
+            from .market_session_runtime import current_window
+            from .market_scanner import session as nse_session
+            root = self.settings.get("session_root", ".")
+            now_local = now.astimezone(IST)
+            proof = current_window(now_local.date(), root=root, now=now_local)
+            if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
+                order["pending_reason"] = "ORB_NORMAL_NSE_PROOF_REQUIRED"
+                return None
+            try:
+                orb_quote(
+                    quote, now=now_local, expected=order["ticker"],
+                    previous_close=order["prior_close_inr"],
+                    verified_normal=True)
+                marker = self.state["orb_gemini_live_index_proof"]
+                observed = datetime.fromisoformat(marker["at"])
+                if (observed.tzinfo is None or
+                        observed.utcoffset() is None or
+                        not 0 <= (now_local-observed.astimezone(IST)).total_seconds() <= 10 or
+                        marker.get("provider") != "UPSTOX" or
+                        marker.get("official_previous_close") !=
+                        order["verified_index_previous_close_inr"] or
+                        dec(marker["price"]) / dec(
+                            marker["official_previous_close"]) - 1 <= dec("-.015")):
+                    raise ValueError("ORB_LIVE_INDEX_PROOF_STALE_OR_NEGATIVE")
+                allowed, reason = orb_room(
+                    self.state, order, now_local, px)
+            except (ValueError, KeyError, TypeError) as exc:
+                order["pending_reason"] = (
+                    str(exc)[:100] or "ORB_FILL_PROOF_UNVERIFIED")
+                return None
+            if allowed < 1:
+                order["pending_reason"] = reason
+                return None
+            qty = min(qty, allowed)
         # Stage 2: a previously approved order is not permanent sector/slot
         # permission. Recheck every partial fill atomically at the final
         # simulated execution price, before touching cash or holdings.
@@ -464,6 +518,37 @@ class LocalPaperBroker:
                 except ValueError as exc:
                     order["pending_reason"] = str(exc)
                     return None
+        if gemini_orb:
+            from .orb_gemini import risk_room as orb_room
+            try:
+                admitted, reason = orb_room(self.state, order, now, px, fee)
+                if admitted < 1:
+                    order["pending_reason"] = reason
+                    return None
+                if admitted < qty:
+                    qty = admitted
+                    gross = money(px * qty)
+                    if self.settings.get("cost_schedule"):
+                        charges = fill_charges(
+                            self.settings["cost_schedule"], "BUY", gross,
+                            prior_brokerage, order["filled_quantity"] == 0,
+                            prior_notional)
+                        fee = dec(charges["total_inr"])
+                    else:
+                        fee = money(
+                            gross * dec(self.settings["modeled_cost_bps_per_side"]) /
+                            10000 + dec(self.settings["fixed_fee_inr_per_fill"]))
+                        charges = {"other_inr": float(fee),
+                                   "total_inr": float(fee)}
+                    second, reason = orb_room(self.state, order, now, px, fee)
+                    if second < qty:
+                        order["pending_reason"] = (
+                            reason if second < 1 else
+                            "ORB_FEE_ADJUSTED_RECHECK_REQUIRED")
+                        return None
+            except (ValueError, KeyError, TypeError) as exc:
+                order["pending_reason"] = str(exc)[:100]
+                return None
         if order["side"] == "BUY":
             position = self.position(order["ticker"])
             if position is not None and position["signal_id"] != order["signal_id"]:
@@ -488,6 +573,14 @@ class LocalPaperBroker:
             swing_donchian = (
                 self.state.get("account_kind") == "OVERNIGHT_PAPER"
                 and order.get("strategy_version") == CANDIDATES["swing"])
+            if gemini_orb:
+                from .orb_gemini import actual_bracket
+                try:
+                    candidate_stop, candidate_target, first_r = actual_bracket(
+                        px, order["stop_inr"])
+                except ValueError:
+                    self.cancel(order, now, "ORB_ACTUAL_FILL_STOP_OUTSIDE_0_6_2PCT")
+                    return None
             if swing_donchian:
                 atr = dec(order["initial_atr14"])
                 if atr <= 0:
@@ -499,8 +592,11 @@ class LocalPaperBroker:
             else:
                 stop = (money(px * dec("0.80")) if positional_momentum
                         else dec(order["stop_inr"]))
+            if gemini_orb:
+                stop = candidate_stop
             target = (None if positional_momentum or swing_donchian
-                      else dec(order["target_inr"]))
+                      else candidate_target if gemini_orb else
+                      dec(order["target_inr"]))
             if not stop < px or (target is not None and px >= target):
                 self.cancel(order, now, "ENTRY_BRACKET_INVALIDATED")
                 return None
@@ -539,6 +635,22 @@ class LocalPaperBroker:
                 dec(position["cost_basis_inr"]) / (previous + qty)))
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) + fee))
             position["quantity"] += qty
+            if gemini_orb:
+                # Preserve 2R from the FIRST ACTUAL broker-simulated fill;
+                # partial additions retain the initial risk anchor.
+                if previous == 0:
+                    position["target_inr"] = float(candidate_target)
+                    position["stop_inr"] = float(candidate_stop)
+                    position["trailing_stop_inr"] = float(candidate_stop)
+                    position["initial_fill_inr"] = float(px)
+                    position["initial_risk_inr"] = float(first_r)
+                    position["exit_mode"] = "ORB_GEMINI_R_MILESTONES"
+                    position["source_date"] = order["source_date"]
+                    position["initial_atr14_5m"] = order["initial_atr14_5m"]
+                    position["r_1_2_activated"] = False
+                    position["r_1_5_activated"] = False
+                # There is no legacy percent-trail on a versioned Gemini
+                # position. Older fills and exits are never relabelled.
             if swing_donchian:
                 # Freeze the signal ATR and derive the initial stop from the
                 # ACTUAL modeled fill, never from yesterday's signal close.
