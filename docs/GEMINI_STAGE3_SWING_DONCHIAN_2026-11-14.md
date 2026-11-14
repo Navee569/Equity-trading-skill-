@@ -67,22 +67,85 @@ The new versioned `SWING_DONCHIAN` profile remains separate from
   `tests/test_swing_donchian_stage3_fill_safety.py`;
   updated `tests/test_stage2_official_source_evidence.py`
 
-## Remaining validation and operational blockers
+## Official NSE earnings/event blackout (Stage 3 source complete)
 
-**No acceptance or production-readiness claim is made.** Codex must execute
-Python compilation, full previous suites plus these fixtures, verified
-normal/special-session replay, frozen legacy ledgers, partial-fill/restart
-replay, 120-day circuit snapshot continuity, live Upstox VIX and Nifty 500
-provider checks, order expiry and EOD exit replay.
+A new independent `india_trader/swing_nse_events.py` module requests all
+current index-equity filings from **three official NSE feeds**:
 
-A **reliable complete earnings/event calendar** for the report's
-two-trading-session blackout is not established by the existing Stage 2
-price-capital corporate-action audit. An earnings calendar must not be
-invented or inferred from missing data. Until independently proven and
-tested, that extra external-data requirement is an unresolved Stage 3
-readiness condition, not certified implemented protection.
+1. `/api/corporate-board-meetings`, using explicit `bm_date`, `bm_symbol`,
+   `bm_purpose`, `bm_desc` fields;
+2. `/api/event-calendar`, using dated `symbol`, `date`, `purpose`,
+   `bm_desc` event details; and
+3. the existing official `/api/corporates-corporateActions` for reported
+   capital-action ex-dates.
 
-GitHub Actions currently reports failing runs; no passing test jobs or
-VM-based evidence have been verified in this implementation session.
-No pull into main, operator profile activation, live broker connection,
-or VM deployment was performed. Stage 4 remains untouched.
+The blackout covers the planned entry session **and its next two verified NSE
+trading sessions** (not calendar days). Missing/short/changed-schema source
+responses, unverified holidays, events indicating earnings, capital actions,
+or unclassified board purposes do **not** yield invented clean BUY evidence.
+The overnight scanner consumes dated full-Nifty-500 evidence, and the
+next-morning execution independently refreshes or strictly reuses up to
+five-minute fresh NSE event proof. Every *partial fill* rechecks that proof
+and its `source_date` before cash/positions change. Source hashes and
+blocked tickers are in the research report.
+
+**Scope of certainty:** This proves no listed event *reported by these
+specific available official NSE feeds within the checked window*. It cannot
+predict a future, unscheduled announcement; an NSE outage blocks BUYs.
+Codex must verify these endpoint schemas and access on the actual VM.
+
+## Corporate split/bonus adjustment and legacy exit isolation
+
+A separate `swing_corporate_preopen` Docker worker
+(`python -m india_trader.swing_corporate_adjust run --interval 300`)
+checks each existing new-profile Donchian holding between 07:45 and 09:00 IST
+using official NSE ex-date events plus authenticated Upstox ISIN actions.
+It only applies **unambiguous, whole-share, source-corroborated split/bonus
+multipliers**. Unknown ratios, fractional entitlements, dividends without
+proven cash-entitlement accounting, mergers, consolidations, and mismatched
+sources create an explicit blocked/review state rather than fabricated paper
+cash or silently rebased prices.
+
+The preopen worker operates on a private copy of the account state. Only a
+fully verified all-holdings pass is committed; a late failure cannot leave an
+earlier stock half-adjusted. Successful changes retain original order/fill
+events, cash, realised P&L and cost basis, and append one versioned
+`CORPORATE_SHARE_MULTIPLIER` journal event per actual share change.
+The paper reconciler replays the event chronologically; idempotent restarts
+do not multiply shares twice. The Donchian EOD evaluator uses a *separate,
+non-mutating*, exact-factor-adjusted candle view for ATR, close/high/low and
+volume; it never directly rewrites original broker history.
+New BUYs are blocked when any older Donchian holding lacks today's verified
+preopen action status. Existing legacy holdings and protection workers are
+not migrated.
+
+The shared paper broker's terminal-exit allowlist now accepts
+`SWING_CATASTROPHE` and all Stage 3 Donchian EOD exit reasons **only for
+the versioned new swing profile**. Historical legacy STOP/TARGET reasons
+retain their original semantics. This corrects previously rejected Stage 3
+SELL intent invalidation and ensures that queued protective SELLs tombstone
+remaining BUY orders after restarts.
+
+Additional deterministic regressions authored (not executed here):
+- `tests/test_swing_nse_events_stage3.py`
+- `tests/test_swing_corporate_adjust_stage3.py`
+- `tests/test_swing_donchian_stage3_terminal_invalidation.py`
+- expanded `tests/test_swing_donchian_stage3_fill_safety.py`
+
+## Final Codex validation and operational release boundary
+
+Stage 3 strategy and its missing **source-level** eligibility, execution,
+corporate-adjustment, EOD and protective-SELL paths have been implemented on
+this feature branch. **No full regression suite, compile check, live provider
+integration or backtest was executed in this GitHub-connector session.**
+Codex must run them, including the 120-day circuit historical audit, full
+Nifty500+VIX provider feeds, both NSE meeting/event APIs, Upstox action
+event details and split/bonus raw-history normalization, sampled holiday
+sessions, resume-after-crash replay, immutable Clenow ledger positions,
+partial fills, rejected exits, chronology and charge reconciliation.
+
+GitHub Actions presently reports failing workflow attempts without
+confirmed passing test jobs; CI failure cannot be assumed to mean a code
+test failed until job logs explain the cause. No merge into `main`, operator
+profile activation, live broker connection or VM deployment was performed.
+Stage 4 remains untouched.
