@@ -93,6 +93,17 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             raise ORBGeminiError("ORB_ONE_ENTRY_PER_STOCK_PER_DAY")
         if broker.position(ticker) or broker.pending(ticker, "BUY"):
             raise ORBGeminiError("ORB_ALREADY_HELD_OR_PENDING")
+        # Keep pre-existing hard limits on daily orders/trades even if new
+        # strategy-specific dynamic risk would otherwise authorize more.
+        submitted_today = [
+            o for o in state["orders"]
+            if o.get("submitted_at", "")[:10] == today]
+        if (sum(o.get("side") == "BUY" for o in submitted_today) >=
+                lifecycle.cfg["_risk"]["max_trades_per_day"]):
+            raise ORBGeminiError("ORB_DAILY_ENTRY_COUNT_LIMIT")
+        if (len(submitted_today) >=
+                lifecycle.cfg["_risk"]["max_orders_per_day"]):
+            raise ORBGeminiError("ORB_DAILY_ORDER_COUNT_LIMIT")
         watch, selected = _selected(lifecycle, now, clean, raw)
         from .swing_nse_events import (
             collect as collect_events, check as check_events)
