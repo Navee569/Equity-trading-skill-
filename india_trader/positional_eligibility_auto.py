@@ -156,6 +156,9 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             "gsm_stage": regs["gsm_stage"],
             "t2t": regs["t2t"],
             "circuit_hits_126": ci["circuit_hits_126"],
+            # Extra independently dated window for the swing Donchian
+            # <6 / 120 rule; existing positional evidence remains intact.
+            "circuit_hits_120": ci["circuit_hits_120"],
             "circuit_hits_5": ci["circuit_hits_5"],
             "nse_gsm_code": regs["nse_gsm_code"],
             "nse_long_asm_code": regs["nse_long_asm_code"],
