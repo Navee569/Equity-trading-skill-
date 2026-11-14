@@ -1,0 +1,179 @@
+"""Stage 5 read-only observer for parallel baseline/Gemini PAPER simulations.
+
+Observation is not an activation command. Both profiles must run as separate
+independent simulations, each with its own explicitly allocated sleeves.
+Never join their cash as one funded live account or infer absent fills.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+import json
+
+from .core import IST
+from .gemini_costs_stage5 import D, rup
+from .strategy_contracts import LEGACY, CANDIDATES
+
+TARGETS = {"intraday": 100, "swing": 40, "positional": 3}
+VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
+HORIZONS = ("intraday", "swing", "positional")
+
+
+class ObservationError(ValueError):
+    pass
+
+
+def _stamp(value):
+    try:
+        stamp = datetime.fromisoformat(value).astimezone(IST)
+        if datetime.fromisoformat(value).utcoffset() is not None:
+            return stamp
+    except (TypeError, ValueError):
+        pass
+    raise ObservationError("UNVERIFIED_OBSERVATION_TIMESTAMP")
+
+
+def _account(row, version, amount):
+    if not isinstance(row, dict) or row.get("mode") != "PAPER_ONLY" or (
+            row.get("orders_possible") is not False or
+            row.get("active_strategy_version") != version):
+        raise ObservationError("PAPER_OR_STRATEGY_VERSION_MISMATCH")
+    if rup(D(row.get("initial_capital_inr"))) != rup(amount):
+        raise ObservationError("INDEPENDENT_SLEEVE_CAPITAL_CHANGED")
+    if not isinstance(row.get("positions"), list) or not isinstance(row.get("trades"), list):
+        raise ObservationError("MISSING_PAPER_POSITION_OR_TRADE_EVIDENCE")
+    if not isinstance(row.get("last_marks"), dict):
+        raise ObservationError("MISSING_LIVE_MARK_STATE")
+    cash = D(row.get("cash_inr"))
+    if cash < 0:
+        raise ObservationError("NEGATIVE_PAPER_CASH")
+    holdings = Decimal(0)
+    sector_exposure = defaultdict(Decimal)
+    for position in row["positions"]:
+        if position.get("strategy_version") not in (version,):
+            # Historical positions with their own legitimate policy versions
+            # stay visible and sellable, but are not relabelled on transition.
+            if position.get("strategy_version") not in (
+                    LEGACY["intraday"], LEGACY["swing"], LEGACY["positional"]):
+                raise ObservationError("UNKNOWN_HISTORICAL_POSITION_VERSION")
+        ticker, qty = position.get("ticker"), position.get("quantity")
+        if type(qty) is not int or qty < 1 or ticker not in row["last_marks"]:
+            raise ObservationError("MISSING_POSITION_MARK")
+        mark = D(row["last_marks"][ticker]["price_inr"])
+        if mark <= 0:
+            raise ObservationError("INVALID_PAPER_MARK")
+        value = mark*qty
+        holdings += value
+        sector = position.get("sector")
+        if not isinstance(sector, str) or len(sector) < 2:
+            raise ObservationError("UNKNOWN_SECTOR_IN_PAPER_SNAPSHOT")
+        sector_exposure[sector] += value
+    net = rup(cash + holdings)
+    closed = 0
+    total_net = Decimal(0)
+    fast = []
+    for trade in row["trades"]:
+        if not isinstance(trade, dict):
+            raise ObservationError("BAD_CLOSED_TRADE")
+        if "closed_at" not in trade or "net_pnl_inr" not in trade:
+            raise ObservationError("INCOMPLETE_TRADE_EVIDENCE")
+        result = D(trade["net_pnl_inr"])
+        closed += 1
+        total_net += result
+        if "opened_at" in trade:
+            seconds = (_stamp(trade["closed_at"]) -
+                       _stamp(trade["opened_at"])).total_seconds()
+            if seconds < 0:
+                raise ObservationError("TRADING_TIME_REVERSED")
+            if seconds <= 120 and trade.get("source_strategy") in ("swing", "positional"):
+                fast.append(trade.get("ticker", "UNKNOWN"))
+    return {"cash_inr":float(rup(cash)), "marked_equity_inr":float(net),
+            "open_positions":len(row["positions"]), "closed_trades":closed,
+            "closed_net_pnl_inr":float(rup(total_net)),
+            "net_expectancy_inr":float(rup(total_net/closed)) if closed else None,
+            "sector_exposure_inr": {k:float(rup(v)) for k,v in sector_exposure.items()},
+            "suspicious_sub_two_minute_overnight_exits": fast}
+
+
+def observe(record):
+    """Summarize snapshots without creating orders or changing any ledger."""
+    if record is None:
+        return {"status":"WAITING_FOR_PARALLEL_PAPER_OBSERVATIONS",
+                "mode":"PAPER_ONLY", "sample_gates":TARGETS}
+    if not isinstance(record, dict) or record.get("mode") != "PAPER_ONLY":
+        raise ObservationError("NON_PAPER_OBSERVATION")
+    sleeves = record.get("sleeves_inr")
+    if not isinstance(sleeves, dict) or set(sleeves) != set(HORIZONS):
+        raise ObservationError("MISSING_SLEEVE_ALLOCATION")
+    if any(D(v) <= 0 for v in sleeves.values()):
+        raise ObservationError("INVALID_SLEEVE_ALLOCATION")
+    total = rup(sum((D(v) for v in sleeves.values()), Decimal(0)))
+    if total != rup(D(record.get("capital_inr"))):
+        raise ObservationError("UNALLOCATED_OR_DOUBLE_SPENT_PAPER_CAPITAL")
+    observations = record.get("observations")
+    if not isinstance(observations, list) or not observations:
+        return {"status":"WAITING_FOR_PARALLEL_PAPER_OBSERVATIONS",
+                "mode":"PAPER_ONLY", "sample_gates":TARGETS}
+    previous = None
+    series = []
+    for point in observations:
+        at = _stamp(point["as_of"])
+        if previous is not None and at <= previous:
+            raise ObservationError("NONCHRONOLOGICAL_OBSERVATION")
+        previous = at
+        batch = point.get("profiles")
+        if not isinstance(batch, dict) or set(batch) != set(VERSIONS):
+            raise ObservationError("MISSING_PARALLEL_PROFILE")
+        summary = {}
+        for label, expected in VERSIONS.items():
+            accounts = batch[label]
+            if not isinstance(accounts, dict) or set(accounts) != set(HORIZONS):
+                raise ObservationError("MISSING_PARALLEL_SLEEVE")
+            summary[label] = {
+                h:_account(accounts[h], expected[h], D(sleeves[h]))
+                for h in HORIZONS}
+        series.append({"as_of":at.isoformat(),"profiles":summary})
+    current = series[-1]["profiles"]
+    progress = {}
+    for label in VERSIONS:
+        progress[label] = {}
+        for horizon in HORIZONS:
+            result=current[label][horizon]
+            n=result["closed_trades"]
+            progress[label][horizon]={
+                "count":n, "target":TARGETS[horizon],
+                "sample_gate_met":n>=TARGETS[horizon] if horizon != "positional" else False,
+                "equity_inr":result["marked_equity_inr"],
+                "remark":("POSITIONAL_GATE_REQUIRES_DISTINCT_MONTHLY_REBALANCE_PROOFS"
+                          if horizon=="positional" else
+                          "SAMPLE_SIZE_ONLY_NOT_PROFIT_CERTIFICATION")}
+    return {"status":"OBSERVED_PAPER_SNAPSHOTS_NOT_STATISTICALLY_ACCEPTED",
+            "mode":"PAPER_ONLY", "separate_parallel_simulations":True,
+            "shared_live_capital_claim":False,
+            "capital_per_profile_inr":float(total),
+            "profiles":current,
+            "sample_progress":progress,
+            "observations":len(series), "last_observed_at":series[-1]["as_of"],
+            "warnings":["NO_DEPLOYMENT_OR_AUTOMATIC_ACTIVATION",
+                        "SOURCE_MARKS_AND_BROKER_FILLS_REQUIRE_CODEX_PROOF",
+                        "PAPER_OBSERVATION_IS_NOT_FINANCIAL_EDGE"]}
+
+
+def main(argv=None):
+    import argparse
+    cli=argparse.ArgumentParser(description="Read-only Stage 5 paper observer")
+    cli.add_argument("--snapshots", type=Path, required=True)
+    cli.add_argument("--output", type=Path, required=True)
+    opts=cli.parse_args(argv)
+    if opts.snapshots.resolve()==opts.output.resolve() or opts.output.exists():
+        raise ObservationError("REFUSE_OVERWRITE_OBSERVATION_OR_SOURCE")
+    record=json.loads(opts.snapshots.read_text(encoding="utf8"))
+    opts.output.write_text(json.dumps(observe(record), indent=2, sort_keys=True)+"\n",
+                           encoding="utf8")
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
