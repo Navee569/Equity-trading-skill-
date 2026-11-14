@@ -12,7 +12,7 @@ class MonthlyStageError(ValueError):
     pass
 
 
-def admit(report, state, clock):
+def admit(report, state, clock, *, root):
     if (not isinstance(report, dict) or
             report.get("strategy") != "POS_MOMENTUM" or
             report.get("strategy_version") != PROFILE or
@@ -43,7 +43,7 @@ def admit(report, state, clock):
             coverage.get("valid") != coverage["total"]):
         raise MonthlyStageError("FULL_NIFTY500_HISTORY_REQUIRED")
     from .positional_momentum_scan import is_month_end
-    if not is_month_end(day, root=state.get("_root", "."), now=clock):
+    if not is_month_end(day, root=root, now=clock):
         raise MonthlyStageError("NOT_LAST_ELIGIBLE_MONTH_SESSION")
     candidates = report.get("proposals")
     quality = report.get("source_quality")
