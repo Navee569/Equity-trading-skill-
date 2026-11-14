@@ -68,6 +68,11 @@ def admit(report, state, clock, *, root):
             raise MonthlyStageError("LEGACY_POSITION_MUST_KEEP_PREVIOUS_POLICY")
         desired, prior = raw.get("target_shares"), raw.get("held_shares")
         delta = raw.get("change_shares")
+        source_action = raw.get("action")
+        expected_action = ("BUY" if prev == 0 and desired > 0 else
+                           "SELL" if desired == 0 else "RESIZE")
+        if source_action != expected_action:
+            raise MonthlyStageError("SOURCE_ACTION_DOES_NOT_MATCH_TARGET_DELTA")
         if (type(desired) is not int or type(prior) is not int or
                 type(delta) is not int or desired < 0 or prior != prev or
                 delta != desired - prev or delta == 0 or
