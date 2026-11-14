@@ -261,9 +261,13 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                order.get("id", "").startswith(own_prefix) and
                order.get("status") in ("PENDING", "PARTIAL")
         })
+        hard_cap_audit = (momentum_plan or {}).get("sector_audit") or {}
+        hard_caps_unresolved = bool(momentum_plan and (
+            momentum_plan.get("riskoff_cap_unachievable_with_legacy_exits_frozen")
+            or hard_cap_audit.get("unresolved_sector_caps")))
         if unavailable or conflicting_ids:
             status = "EOD_RISK_EVIDENCE_UNAVAILABLE"
-        elif confirmed or unresolved_pending:
+        elif confirmed or unresolved_pending or hard_caps_unresolved:
             status = "EOD_PROTECTIVE_RISK_DETECTED"
         else:
             status = "EOD_STAGED_RISK_CLEARED"
@@ -276,6 +280,11 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
             "conflicting_order_tickers": sorted(set(conflicting_ids)),
             "pending_protective_tickers": unresolved_pending,
             "protected_sell_intents": protected_ids,
+            "hard_caps_unresolved_without_legacy_mutation": hard_caps_unresolved,
+            "sector_audit": hard_cap_audit,
+            "risk_off_cap_unachievable":
+                bool(momentum_plan and momentum_plan.get(
+                    "riskoff_cap_unachievable_with_legacy_exits_frozen")),
             "paper_only": True, "orders_possible": False,
             "historical_eod_fill_performed": False,
             "staged_batch_mutated": False,
