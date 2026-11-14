@@ -41,11 +41,16 @@ def _settings(**overrides):
               "min_price": 20.0, "min_broad_volume": 10000.0,
               "min_turnover_inr": 1000000.0, "min_range_pct": 0.1,
               "max_range_pct": 8.0, "max_spread_pct": 0.5,
-              "max_signal_age_minutes": 5.0}
+              "max_signal_age_minutes": 5.0,
+              "intraday_strategy_version": "intra-orb-legacy-v1"}
     unknown = set(overrides) - set(values)
     if unknown:
         raise EngineError("unknown market-engine settings: " + ", ".join(sorted(unknown)))
     values.update(overrides)
+    from .strategy_contracts import CANDIDATES, LEGACY
+    if values["intraday_strategy_version"] not in (
+            LEGACY["intraday"], CANDIDATES["intraday"]):
+        raise EngineError("INVALID_INTRADAY_PROFILE_VERSION")
     if any(not isinstance(values[k], int) or isinstance(values[k], bool) or values[k] < 1
            for k in ("broad_batch_size", "detailed_batch_size", "max_candidates",
                      "candidate_ttl_minutes")):
@@ -211,7 +216,35 @@ class ContinuousMarketEngine:
         return removed
 
     def _premarket(self, now):
-        """Build a research watchlist from completed official NSE daily reports once per day."""
+        """Build verified watchlist, retaining legacy daily scanner unchanged."""
+        from .strategy_contracts import CANDIDATES
+        if self.settings["intraday_strategy_version"] == CANDIDATES["intraday"]:
+            from .intraday_orb_universe import load
+            from .nifty500_universe import current_nifty500_master
+            try:
+                root = self.state_path.parents[2]
+                members = current_nifty500_master(root, now=now)
+                report = load(root, now, members)
+                self.state["premarket"] = {
+                    "status": "READY", "at": now.isoformat(),
+                    "watchlist": [
+                        {"ticker": row["ticker"], "prior_day_relative_volume":
+                         row["prior_day_relative_volume"],
+                         "report_date": report["research_date"]}
+                        for row in report["watchlist"]],
+                    "profile": CANDIDATES["intraday"],
+                    "coverage": report["coverage"],
+                    "index_sha256": report["index_sha256"],
+                    "research_date": report["research_date"],
+                    "entry_date": report["entry_date"],
+                    "source": "VERIFIED_NIFTY500_UPSTOX_EOD"},
+                return self.state["premarket"]
+            except (ValueError, TypeError, OSError, KeyError) as exc:
+                self.state["premarket"] = {
+                    "status": "BLOCKED", "at": now.isoformat(),
+                    "watchlist": [], "profile": CANDIDATES["intraday"],
+                    "reason": type(exc).__name__, "orders_possible": False}
+                return self.state["premarket"]
         previous = now.date() - timedelta(days=1)
         result = {"status": "UNAVAILABLE", "at": now.isoformat(),
                   "source": "NSE final CM-UDiFF Bhavcopy", "watchlist": []}
@@ -303,7 +336,10 @@ class ContinuousMarketEngine:
                 # opening-range breakout has already aged out. Such a stock
                 # cannot produce a new first-break signal later today, so do
                 # not spend scarce detailed requests on it.
-                first_break = scanner.orb_hit(bars, 3)
+                from .strategy_contracts import CANDIDATES
+                candidate_profile = (self.settings["intraday_strategy_version"] ==
+                                     CANDIDATES["intraday"])
+                first_break = None if candidate_profile else scanner.orb_hit(bars, 3)
                 if first_break is not None and (
                         now.replace(tzinfo=None) - first_break["_t"]
                         ).total_seconds() / 60 > self.settings["max_signal_age_minutes"]:
@@ -314,6 +350,10 @@ class ContinuousMarketEngine:
                         existing["checks"] = ["TRIGGER_OLDER_THAN_MAX_AGE"]
                         existing["trigger_at"] = first_break["_t"].replace(
                             tzinfo=IST).isoformat()
+                    continue
+                if candidate_profile and ticker not in {
+                        row["ticker"] for row in
+                        self.state.get("premarket", {}).get("watchlist", [])}:
                     continue
                 counts["shortlisted"] += 1
                 existing = self.state["candidates"].get(ticker)
@@ -354,7 +394,15 @@ class ContinuousMarketEngine:
         candidate = self.state["candidates"][ticker]
         try:
             self._pace()
-            five = self.manager.fetch_candles(ticker, "1d", interval=5,
+            from .strategy_contracts import CANDIDATES
+            candidate_profile = (self.settings["intraday_strategy_version"] ==
+                                 CANDIDATES["intraday"])
+            if candidate_profile and ticker not in {
+                    row["ticker"] for row in
+                    self.state.get("premarket", {}).get("watchlist", [])}:
+                raise EngineError("ORB_GEMINI_NOT_IN_TOP_25")
+            five = self.manager.fetch_candles(ticker, "5d" if candidate_profile else "1d",
+                                              interval=5,
                                               require_entry_ready=True, allow_yahoo=False)
             self._pace()
             one = self.manager.fetch_candles(ticker, "1d", interval=1,
@@ -386,8 +434,37 @@ class ContinuousMarketEngine:
             raw5, _ = _bars_chart(ticker, five["bars"], 5, five["source"])
             chart5 = parse_entry_chart(raw5, ticker, "5m", five["source"])
             chart5["entry_ready"] = True
-            result5 = evaluate_entry(chart5, now, interval="5m", live=True,
-                                     root=self.state_path.parents[2])
+            if candidate_profile:
+                from .orb_gemini import first_signal, entry_quote
+                from .market_session_runtime import current_window
+                from .intraday_orb_universe import load
+                from .nifty500_universe import current_nifty500_master
+                root = self.state_path.parents[2]
+                proof = current_window(now.date(), root=root, now=now)
+                verified = load(root, now, current_nifty500_master(root, now=now))
+                selected = next(row for row in verified["watchlist"]
+                                if row["ticker"] == ticker)
+                entry_quote(
+                    quote, now=now, expected=ticker,
+                    previous_close=selected["prev_close"],
+                    verified_normal=isinstance(proof, dict) and
+                    proof.get("kind") == "NORMAL")
+                gemini = first_signal(
+                    five["bars"], now, session_normal=bool(
+                        isinstance(proof, dict) and proof.get("kind") == "NORMAL"))
+                result5 = {
+                    "status": "TRIGGERED", "level": gemini["or_high"],
+                    "range_low": gemini["or_low"], "last_close":
+                    gemini["signal_close"],
+                    "trigger_at": gemini["trigger_at"],
+                    "trigger_bar_start": gemini["at"],
+                    "volume_multiple": gemini["volume_multiple"],
+                    "atr14_5m": gemini["atr14_5m"],
+                    "stop_inr": gemini["stop_inr"],
+                    "expires_at": gemini["expires_at"]}
+            else:
+                result5 = evaluate_entry(chart5, now, interval="5m", live=True,
+                                         root=self.state_path.parents[2])
             raw1, _ = _bars_chart(ticker, one["bars"], 1, one["source"])
             chart1 = parse_entry_chart(raw1, ticker, "1m", one["source"])
             chart1["entry_ready"] = True
@@ -406,7 +483,7 @@ class ContinuousMarketEngine:
                 reasons.append("ONE_MINUTE_STALE")
             if last1 and abs(float(quote["price"]) / last1["close"] - 1) > 0.02:
                 reasons.append("QUOTE_BAR_DIVERGENCE")
-            if result5["status"] == "TRIGGERED" and last1 and \
+            if not candidate_profile and result5["status"] == "TRIGGERED" and last1 and \
                     last1["close"] <= result5["level"]:
                 reasons.append("ONE_MINUTE_BELOW_BREAKOUT")
             if result5["status"] != "TRIGGERED" or reasons:
@@ -439,6 +516,21 @@ class ContinuousMarketEngine:
                      "quote_transport": quote.get("quote_transport", "REST"),
                      "metrics": metrics,
                      "status": "AWAITING_AI_REVIEW", "orders_possible": False}
+            if candidate_profile:
+                event.update({
+                    "strategy_version": CANDIDATES["intraday"],
+                    "atr14_5m": result5["atr14_5m"],
+                    "initial_stop_inr": result5["stop_inr"],
+                    "signal_close": result5["last_close"],
+                    "volume_multiple": result5["volume_multiple"],
+                    "expires_at": result5["expires_at"],
+                    "entry_research_date": verified["research_date"],
+                    "entry_research_sha256": verified["index_sha256"],
+                    "market_regime": verified["market"],
+                    "nifty500_top25_verified": True,
+                    "prior_close": selected["prev_close"],
+                    "sector": selected["sector"],
+                })
             from .strategy_contracts import stamp
             stamp(event, "intraday")
             self.state["signals"].append(event)
@@ -515,6 +607,16 @@ class ContinuousMarketEngine:
             self._premarket(now)
         broad = None
         detail = None
+        from .strategy_contracts import CANDIDATES
+        if self.settings["intraday_strategy_version"] == CANDIDATES["intraday"]:
+            # No new Gemini candidates outside the report's ordinary
+            # completed-signal window; legacy scanner remains unchanged.
+            from .market_session_runtime import current_window
+            proof = current_window(now.date(), root=runtime_root, now=now)
+            active = (active and isinstance(proof, dict) and
+                      proof.get("kind") == "NORMAL" and
+                      opening == SESSION_OPEN)
+            last_signal = min(last_signal, time(13, 35))
         if active and first_broad <= now.time() < last_signal:
             broad_slot = int((now - start).total_seconds() // 300)
             if self.state["last_broad_slot"] != broad_slot:
