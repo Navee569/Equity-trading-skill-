@@ -360,7 +360,7 @@ def trailing(position, quote, completed_five, *,
             "exit_mode": "ORB_GEMINI_R_MILESTONES"}
 
 
-def risk_room(state, order, now, price, fee_budget=0):
+def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
     """Recheck actual marked equity/one-sector/one-name/1.5% daily loss.
 
     All positions and pending BUYs, including legacy, consume slots and cash.
@@ -399,8 +399,16 @@ def risk_room(state, order, now, price, fee_budget=0):
             raise ORBGeminiError("ORB_MARK_UNVERIFIED_OR_STALE")
         value = dec(mark["price_inr"]) * p["quantity"]
         held_value += value
-        unrealized += (dec(mark["price_inr"]) -
-                       dec(p["average_cost_inr"])) * p["quantity"]
+        # Intraday drawdown is combined REALIZED+UNREALIZED NET. A gross
+        # mark can conceal losses after already-paid BUY fees and an
+        # executable SELL's tax/broker charges. Fees reduce risk room.
+        unrealized += ((dec(mark["price_inr"]) -
+                        dec(p["average_cost_inr"])) * p["quantity"] -
+                       dec(p.get("entry_fees_inr", 0)))
+        if cost_schedule is not None:
+            from .paper_costs import fill_charges
+            unrealized -= dec(fill_charges(
+                cost_schedule, "SELL", value)["total_inr"])
         if p.get("sector") == order["sector"]:
             held_sector += value
         if name == order["ticker"]:
