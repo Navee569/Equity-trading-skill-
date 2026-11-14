@@ -266,6 +266,8 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
               "corporate_actions_verified": False,
               "historically_point_in_time_verified": False,
               "backtest_ready": False, "research_archive": None}
+    from .strategy_contracts import stamp
+    stamp(result, "swing")
     try:
         benchmark_history = fetch(BENCHMARK, cutoff)
         index = _validated_rows(benchmark_history["bars"] if isinstance(benchmark_history, dict)
@@ -365,6 +367,7 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
                          "sizing": sized, "effective_risk_pct": round(effective_risk_pct * 100, 3),
                          "mode": "PAPER_RESEARCH_ONLY", "orders_possible": False,
                          "entry_ready": False, "requires_next_session_validation": True})
+        stamp(proposal, "swing", source=result)
         result["signals"].append(proposal)
     result["status"] = "RISK_OFF" if regime["state"] == "RISK-OFF" else "SCANNED"
     return result
