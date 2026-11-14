@@ -128,8 +128,11 @@ def daily(raw_bands, raw_bhav, members, day):
         prev, high, low, close = bar
         upper = (prev * (1 + band / 100)).quantize(Decimal("0.01"))
         lower = (prev * (1 - band / 100)).quantize(Decimal("0.01"))
-        upper_hit = close >= upper - TOLERANCE and abs(close - high) <= TOLERANCE
-        lower_hit = close <= lower + TOLERANCE and abs(close - low) <= TOLERANCE
+        # A static circuit is touched if the completed day's HIGH/LOW
+        # reaches the published bound, even if the stock later closes away
+        # from the limit. Close-only detection undercounts circuit events.
+        upper_hit = high >= upper - TOLERANCE
+        lower_hit = low <= lower + TOLERANCE
         observed[ticker] = int(upper_hit or lower_hit)
     return {
         "schema": 1, "as_of": day.isoformat(),
