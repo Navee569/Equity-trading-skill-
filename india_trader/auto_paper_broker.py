@@ -787,6 +787,40 @@ class LocalPaperBroker:
         order.pop("pending_reason", None)
         order["filled_quantity"] += qty
         order["status"] = "FILLED" if order["filled_quantity"] == order["quantity"] else "PARTIAL"
+        # Stage 5 source evidence: do not claim a 09:20 executable
+        # bid/ask when the historical model only has an EOD candle.
+        # This is ADDITIVE event provenance, not a change to broker fills
+        # or the saved old strategy/cost policy. Legacy events remain valid.
+        from hashlib import sha256
+        import json as _json
+        book_record = {}
+        if quote.get("bid") is not None and quote.get("ask") is not None:
+            try:
+                bid, ask = dec(quote["bid"]), dec(quote["ask"])
+                stamp = datetime.fromisoformat(quote["time"])
+                if (bid > 0 and ask >= bid and
+                        stamp.tzinfo is not None and
+                        0 <= (now - stamp).total_seconds() <= 15):
+                    snapshot = {
+                        "ticker": order["ticker"],
+                        "provider": quote["provider"],
+                        "time": quote["time"],
+                        "bid_inr": float(bid), "ask_inr": float(ask),
+                        "bid_quantity": quote.get("bid_quantity"),
+                        "ask_quantity": quote.get("ask_quantity"),
+                    }
+                    book_record = {
+                        "stage5_quote_observation": snapshot,
+                        # Local content integrity only. A separate external
+                        # provider archive is required for PIT certification.
+                        "stage5_quote_observation_sha256": sha256(
+                            _json.dumps(snapshot, sort_keys=True,
+                                        separators=(",", ":")).encode(
+                                            "utf8")).hexdigest(),
+                        "stage5_quote_origin": "PAPER_QUOTE_OBSERVATION_UNAUDITED",
+                    }
+            except (ValueError, TypeError, ArithmeticError, KeyError):
+                book_record = {}
         self._event(now, order, "SIMULATED_FILL", quantity=qty, fill_price_inr=float(px),
                     reference_quote_inr=float(reference), fee_inr=float(fee),
                     notional_inr=float(gross), charges=charges,
@@ -794,6 +828,7 @@ class LocalPaperBroker:
                     bar_start=bar_start,
                     max_loss_inr=float(risk_increment) if order["side"] == "BUY" else 0.0,
                     quote_provider=quote["provider"], quote_at=quote["time"],
+                    **book_record,
                     **({"liquidity_model": "TOP_OF_BOOK_CAPPED"} if strict_intraday else {}),
                     remaining=order["quantity"] - order["filled_quantity"])
         return {"order_id": order["id"], "ticker": order["ticker"], "side": order["side"],
