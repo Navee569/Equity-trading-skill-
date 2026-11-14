@@ -244,16 +244,26 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             # A known ex-date immediately around this entry is not ordinary
             # market slippage. Abort until a fresh price-adjusted signal
             # history has been recomputed; no guessed ex-date gap fills.
-            from datetime import timedelta
             next_events = audited.get("future_price_actions", ())
-            if (not isinstance(next_events, (list, tuple)) or
-                    any(isinstance(item, dict) and
-                        current_date <= _date(item.get("ex_date")) <=
-                        current_date + timedelta(days=3)
-                        for item in next_events
-                        for current_date in (now.date(),))):
+            try:
+                if not isinstance(next_events, (list, tuple)) or any(
+                        not isinstance(event, dict) or
+                        not isinstance(event.get("ex_date"), str)
+                        for event in next_events):
+                    raise ValueError("UNKNOWN_CORPORATE_ACTION_EVIDENCE")
+                near_event = any(
+                    now.date() <= _date(event["ex_date"]) <=
+                    now.date() + timedelta(days=3)
+                    for event in next_events)
+            except (ValueError, TypeError, KeyError):
+                near_event = True  # do not treat a malformed ex-date as safe
+            if near_event:
+                if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                    broker.cancel(order, real_clock().astimezone(IST),
+                                  "CORPORATE_ACTION_EVENT_OR_PROOF_BLOCKS_BUY")
+                    _save(root, state)
                 outcomes.append({"ticker": ticker,
-                                 "status": "UPCOMING_PRICE_CHANGING_CORPORATE_ACTION"})
+                                 "status": "UPCOMING_OR_UNVERIFIED_CORPORATE_ACTION"})
                 continue
         if side == "BUY":
             from .nifty500_universe import current_nifty500_master
