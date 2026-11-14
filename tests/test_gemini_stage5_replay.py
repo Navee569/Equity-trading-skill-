@@ -36,6 +36,7 @@ def paper_fill(name, version, side, day, fid, price):
             "own_reserved_before_fill_inr":12000,
             "own_remaining_after_fill_inr":0,
             "other_orders_reserved_inr":0,
+            "other_pending_buys":[],
         }
         row["reservation_source_sha256"]=_digest(
             row["reservation_at_fill"])
