@@ -15,6 +15,7 @@ from india_trader.core import IST
 from india_trader.positional_momentum import PROFILE, allocate
 from india_trader.positional_momentum_entry import (
     MorningEntryError, fill_room)
+from india_trader.positional_entry_session import _fresh_flags_match
 
 AT = datetime(2026, 11, 16, 10, 5, tzinfo=IST)
 
@@ -137,6 +138,22 @@ class AtomicFillAdmission(unittest.TestCase):
                     MorningEntryError,
                     "MOMENTUM_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
                 self.room(ledger, ledger["orders"][0])
+
+    def test_staged_buy_sector_must_match_fresh_exchange_audit(self):
+        plan = {"sector": "FINANCIAL_SERVICES"}
+        audited = {
+            "sector": "FINANCIAL_SERVICES",
+            "adjusted_prices_verified": True,
+            "surveillance_verified": True,
+            "circuit_history_verified": True,
+            "asm_stage": 0, "gsm_stage": 0, "t2t": False,
+        }
+        self.assertTrue(_fresh_flags_match(plan, audited))
+        revised = {**audited, "sector": "INDUSTRIALS"}
+        self.assertFalse(_fresh_flags_match(plan, revised))
+        self.assertFalse(_fresh_flags_match(plan, {
+            **audited, "surveillance_verified": False}))
+        self.assertFalse(_fresh_flags_match(plan, None))
 
     def test_stale_or_missing_live_marks_fail_closed(self):
         item = order()
