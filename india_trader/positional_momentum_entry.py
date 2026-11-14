@@ -114,12 +114,19 @@ def sizing(state, broker, plan, quote, current=None):
     return 0, None, "POS_MOMENTUM_CASH_OR_CONCENTRATION_LIMIT"
 
 
-def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP"):
+def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
+                  *, quantity=None, evidence_date=None):
     """Queue EOD-authorized SELL, never a tick-derived structural stop."""
     if position.get("strategy_version") != PROFILE:
         raise MorningEntryError("NOT_A_MOMENTUM_HOLDING")
+    qty = position["quantity"] if quantity is None else quantity
+    if type(qty) is not int or not 1 <= qty <= position["quantity"]:
+        raise MorningEntryError("INVALID_EOD_SELL_QUANTITY")
     if broker.pending(position["ticker"], "SELL"):
-        return broker.pending(position["ticker"], "SELL")[0]
+        pending = broker.pending(position["ticker"], "SELL")[0]
+        if pending["quantity"] - pending["filled_quantity"] < qty:
+            raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
+        return pending
     order_id = ("POSITIONALM|" + position["signal_id"] + "|" +
                 reason + "|" + position["opened_at"])
     if any(o.get("id") == order_id for o in state["orders"]):
@@ -128,9 +135,10 @@ def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP"):
         "id": order_id, "ticker": position["ticker"],
         "instrument_id": position["instrument_id"],
         "signal_id": position["signal_id"], "side": "SELL",
-        "quantity": position["quantity"], "reserved_inr": 0.0,
+        "quantity": qty, "reserved_inr": 0.0,
         "source_strategy": "positional", "reason": reason,
         "risk_fingerprint": order_id,
         "execution_model": "MARKET_HOURS_PAPER_DEPTH",
         "trigger_evidence_kind": "COMPLETED_EOD_ONLY",
+        "trigger_evidence_at": evidence_date or now.date().isoformat(),
     }, now)
