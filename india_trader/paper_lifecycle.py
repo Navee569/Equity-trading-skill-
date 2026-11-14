@@ -370,6 +370,8 @@ class PaperLifecycle:
                   "age_seconds": round((now - trigger).total_seconds()),
                   "stage": stage, "status": status, "reason": reason,
                   **{key: value for key, value in details.items() if value is not None}}
+        from .strategy_contracts import stamp
+        stamp(record, "intraday", source=signal)
         append_decision(decision_path(self.state_path), record)
 
     def _record_order_decision(self, order, now, status, reason, **details):
