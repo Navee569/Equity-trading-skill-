@@ -197,11 +197,15 @@ def _state(path, cfg):
                                        dec(t["entry_price_inr"]) * t["quantity"]))
                              for t in doc["trades"] if t.get("ticker") == ticker), Decimal(0))
             position["cost_basis_inr"] = float(money(bought - allocated))
+    from .strategy_contracts import migrate_ledger
+    migrate_ledger(doc)
     reconcile(doc)
     return doc
 
 
 def _save(path, doc):
+    from .strategy_contracts import migrate_ledger
+    migrate_ledger(doc)
     reconcile(doc)
     path = Path(path)
     if path.is_symlink():
