@@ -80,7 +80,11 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         close = histories[name][-1]
         if close["date"] != as_of.isoformat():
             raise MomentumError("HELD_POSITION_MARK_NOT_AS_OF")
-        positions.append({**position, "verified_close": float(close["close"])})
+        sector = position.get("sector") or (flags.get(name) or {}).get("sector")
+        if not isinstance(sector, str) or len(sector) < 2:
+            raise MomentumError("HELD_SECTOR_UNVERIFIED")
+        positions.append({**position, "sector": sector,
+                          "verified_close": float(close["close"])})
     result = momentum_report(as_of, symbols, histories, index_bars, flags,
                              positions, paper_snapshot["cash"], clock,
                              reserved_cash=paper_snapshot.get("reserved_cash", 0))
