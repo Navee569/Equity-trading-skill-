@@ -38,8 +38,8 @@ def _approved_quote(lifecycle, now, clean, quote):
 
 def _market_index(lifecycle, now, official_close):
     """Intraday -1.5% Nifty 500 new-entry halt with fresh quote provenance."""
-    index = lifecycle.manager.fetch_quote(
-        "^NIFTY500", require_fresh=True, max_age_seconds=10)
+    from .intraday_sources import upstox_nifty500_index_quote
+    index = upstox_nifty500_index_quote(now=now)
     if (not isinstance(index, dict) or
             index.get("provider") != "UPSTOX" or
             index.get("entry_ready") is not True):
