@@ -401,10 +401,14 @@ def stage(root, strategy, report, *, now=None):
                 batch["rebalance_month"] = session.isoformat()[:7]
         state["overnight_batches"].append(batch)
         if review_only:
-            # A valid source review with no orders is still a completed
-            # weekly Clenow review. Do not freeze its alternating resize
-            # cadence just because no position changes occurred.
-            state["weekly_reviews"] += 1
+            if (strategy == "positional" and
+                    batch.get("strategy_version") ==
+                    CANDIDATES["positional"]):
+                state["monthly_reviews"] = state.get("monthly_reviews", 0) + 1
+                state["last_monthly_review"] = batch["rebalance_month"]
+            else:
+                # Legacy Clenow review cadence remains unchanged.
+                state["weekly_reviews"] += 1
         _save(path, state)
         if review_only:
             return {"status": "REVIEWED_NO_ACTIONS", "strategy": strategy,
@@ -825,7 +829,13 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         exit_prefix = "SWINGM|" if strategy == "swing" else "POSITIONALM|"
         if any(o.get("id", "").startswith(exit_prefix) and
                o.get("side") == "SELL" and
-               o.get("status") in ("PENDING", "PARTIAL")
+               o.get("status") in ("PENDING", "PARTIAL") and
+               not (strategy == "positional" and
+                   any(p.get("ticker") == o.get("ticker") and
+                       p.get("strategy_version") ==
+                         __import__("india_trader.strategy_contracts",
+                            fromlist=["CANDIDATES"]).CANDIDATES["positional"]
+                       for p in state["positions"]))
                for o in state["orders"]):
             return {"status": "INTRADAY_PROTECTION_PENDING", "strategy": strategy,
                     "orders_possible": False, "paper_only": True}
@@ -1188,6 +1198,8 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
             "eod_risk_guard": state.get("eod_risk_guard"),
             "last_mark_session": last,
             "weekly_reviews": state["weekly_reviews"],
+            "monthly_reviews": state.get("monthly_reviews", 0),
+            "last_monthly_review": state.get("last_monthly_review"),
             "batches": [{key: b.get(key) for key in
                          ("id", "status", "source_date", "settlement_session", "simulated_fills",
                           "cancel_reason", "execution_model")}
