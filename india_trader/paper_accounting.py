@@ -187,7 +187,10 @@ def daily_summaries(state):
                 quantities[event["ticker"]] -= event["quantity"]
         trades = [t for t in state["trades"] if t["closed_at"][:10] == day]
         open_count = sum(q > 0 for q in quantities.values())
-        result.append({"date": day, "starting_cash_inr": float(money(start_cash)),
+        versions = sorted({x.get("strategy_version") for x in rows + trades
+                           if isinstance(x, dict) and isinstance(x.get("strategy_version"), str)})
+        result.append({"date": day, "strategy_versions": versions,
+                       "starting_cash_inr": float(money(start_cash)),
                        "ending_cash_inr": float(money(cash)),
                        "buy_turnover_inr": float(money(buys)),
                        "sell_turnover_inr": float(money(sells)),
