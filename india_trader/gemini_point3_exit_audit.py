@@ -1,0 +1,248 @@
+"""F03: recompute independently verifiable SELL signals from historical data.
+
+Only the actual pinned pure EOD exit functions may assert a Gemini
+structural SELL. Vendor stop/target checks require archived executable
+bid/ask quotes. A paper SELL without independently observable rationale
+is reported UNVERIFIED, never treated as validated strategy performance.
+No historical broker order can be created by this module.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from .gemini_point3_provenance import clock
+from .gemini_stage5_replay import Evidence
+from .strategy_contracts import CANDIDATES
+from .gemini_point3_signal_research import (
+    Point3Dataset, HistoricalSignalError, _at, _stock_inventory, fail,
+)
+
+
+def _position_cycles(evidence, label, horizon, until):
+    """Open stock cycles from only earlier genuine-paper historical fills."""
+    cycles={}
+    for row in evidence.validated_fills(label):
+        if row["horizon"]!=horizon or clock(row["timestamp"])>=until:
+            continue
+        ticker=row["ticker"]
+        record=cycles.get(ticker)
+        if row["side"]=="BUY":
+            if record is None:
+                record={
+                    "ticker":ticker,
+                    "opened_at":row["timestamp"],
+                    "initial_fill_inr":row["price_inr"],
+                    "source_buy_signal_session":row["signal_session"],
+                    "quantity":0,"buy_fills":0}
+                cycles[ticker]=record
+            record["quantity"]+=row["quantity"]
+            record["buy_fills"]+=1
+        else:
+            if record is None or record["quantity"]<row["quantity"]:
+                fail("SELL_BEFORE_AUDITABLE_HISTORICAL_BUY")
+            record["quantity"]-=row["quantity"]
+            if record["quantity"]==0:
+                del cycles[ticker]
+    return cycles
+
+
+def _entry_source(signals, label, horizon, position):
+    matches=[
+        s for s in signals["signals"][label][horizon]
+        if s.get("side")=="BUY" and s["ticker"]==position["ticker"] and
+        s["signal_session"]==position["source_buy_signal_session"]]
+    if len(matches)!=1:
+        fail("F03_POSITION_HAS_NO_INDEPENDENTLY_RECOMPUTED_ENTRY_SIGNAL")
+    return matches[0]
+
+
+def _first_crossing(data, ticker, session, *,
+                    stop=None, target=None, after=None, before=None):
+    """A verified Level-1 bid can show an exit trigger, NOT a filled order."""
+    quotes=data.archived_quotes(ticker,session)
+    stop=Decimal(str(stop)) if stop is not None else None
+    target=Decimal(str(target)) if target is not None else None
+    for quote in quotes:
+        seen=clock(quote["time"])
+        if after is not None and seen<after:
+            continue
+        if before is not None and seen>before:
+            continue
+        bid=Decimal(str(quote["bid"]))
+        if stop is not None and bid<=stop:
+            return {"reason":"OBSERVED_BID_CROSSED_STOP",
+                    "trigger_at":seen.isoformat(),
+                    "bid_inr":str(bid)}
+        if target is not None and bid>=target:
+            return {"reason":"OBSERVED_BID_CROSSED_TARGET",
+                    "trigger_at":seen.isoformat(),
+                    "bid_inr":str(bid)}
+    return None
+
+
+def recalculate_exit_signals(data, generated, evidence):
+    """F03 separate, past-only, source-pinned entry and exit audit.
+
+    The EOD structural signal is generated *after* the completed session;
+    it is only available to next-session orders. A same-session EOD close
+    cannot retroactively justify a 09:20 SELL.
+    """
+    if not isinstance(data, Point3Dataset) or not isinstance(evidence, Evidence):
+        fail("VERIFIED_SOURCE_AND_PAPER_TAPE_REQUIRED_FOR_EXIT_AUDIT")
+    verified={label:{h:[] for h in (
+        "swing","positional","intraday")} for label in ("baseline","gemini")}
+    trail={}
+    for d in data.sessions:
+        if data.kind[d]!="NORMAL":
+            continue
+        cutoff=_at(d)
+        members=set(data.members_at(cutoff))
+        for label in ("baseline","gemini"):
+            for horizon in ("swing","positional"):
+                cycles=_position_cycles(evidence,label,horizon,cutoff)
+                for ticker,position in sorted(cycles.items()):
+                    source=_entry_source(generated,label,horizon,position)
+                    opened=clock(position["opened_at"])
+                    rows=data.bars(ticker,d,cutoff)
+                    rule=None
+                    if label=="gemini" and horizon=="swing":
+                        from .swing_donchian_eod import evaluate
+                        atr=source.get("atr14")
+                        if atr is None or Decimal(str(atr))<=0:
+                            fail("GEMINI_SWING_INITIAL_ATR_NOT_REPRODUCED")
+                        stable=(label,horizon,ticker,position["opened_at"])
+                        original_stop=Decimal(
+                            str(position["initial_fill_inr"]))-Decimal(2)*Decimal(str(atr))
+                        position_doc={
+                            **position,
+                            "strategy_version":CANDIDATES["swing"],
+                            "initial_atr14":atr,
+                            "initial_stop_inr":float(original_stop),
+                            "trailing_stop_inr":float(
+                                max(original_stop,trail.get(stable,original_stop))),
+                        }
+                        confirmed=data.eligibility.get(d.isoformat(),{}).get(ticker)
+                        rule=evaluate(
+                            position_doc,rows,d,
+                            member=ticker in members,
+                            surveillance=confirmed)
+                        if rule is not None:
+                            if rule.get("trailing_stop") is not None:
+                                trail[stable]=Decimal(str(rule["trailing_stop"]))
+                            if rule.get("reason"):
+                                verified[label][horizon].append({
+                                    "ticker":ticker,
+                                    "side":"SELL",
+                                    "signal_session":d.isoformat(),
+                                    "earliest_execution_session":"NEXT_VERIFIED_NSE_CASH_SESSION",
+                                    "reason":rule["reason"],
+                                    "decision_at":cutoff.isoformat(),
+                                    "source":"STAGE3_EXACT_DONCHIAN_EOD_EVALUATE",
+                                    "strategy_version":CANDIDATES[horizon],
+                                })
+                    elif label=="gemini" and horizon=="positional":
+                        from .positional_momentum_eod import structural_reason
+                        confirmed=data.eligibility.get(d.isoformat(),{}).get(ticker)
+                        position_doc={
+                            **position,
+                            "strategy_version":CANDIDATES["positional"],
+                            "average_cost_inr":position["initial_fill_inr"],
+                        }
+                        why=structural_reason(
+                            position_doc,rows,d,member=ticker in members,
+                            surveillance=confirmed)
+                        if why:
+                            verified[label][horizon].append({
+                                "ticker":ticker,"side":"SELL",
+                                "signal_session":d.isoformat(),
+                                "earliest_execution_session":"NEXT_VERIFIED_NSE_CASH_SESSION",
+                                "reason":why,
+                                "decision_at":cutoff.isoformat(),
+                                "source":"STAGE2_EXACT_POSITIONAL_STRUCTURAL_EOD",
+                                "strategy_version":CANDIDATES[horizon],
+                            })
+                    elif label=="baseline" and horizon=="swing":
+                        # Pinned live source uses stop and T1/T2 target
+                        # crossings. A data source quote may prove a price
+                        # crossing, but NOT actual completion or partial
+                        # volume; never infer shares sold from that alone.
+                        target=source.get("target_t1_reference")
+                        if target is None:
+                            target=source.get("target_t2_reference")
+                        hit=_first_crossing(
+                            data,ticker,d,
+                            stop=source.get("initial_stop_reference"),
+                            target=target,after=opened)
+                        if hit:
+                            verified[label][horizon].append({
+                                "ticker":ticker,"side":"SELL",
+                                "signal_session":d.isoformat(),
+                                "earliest_execution_session":d.isoformat(),
+                                "reason":hit["reason"],
+                                "decision_at":hit["trigger_at"],
+                                "source":"PRESERVED_MOMENTUM_SWING_STOP_TARGET_LEVEL1",
+                                "trigger_bid_inr":hit["bid_inr"],
+                                "strategy_version":"swing-momentum-legacy-v1",
+                            })
+    # Weekly/monthly rebalances are separately computed by their exact
+    # strategy source and include both BUY and SELL directions.
+    for label in verified:
+        for horizon in ("positional",):
+            for signal in generated["signals"][label][horizon]:
+                if signal.get("side")=="SELL":
+                    verified[label][horizon].append({
+                        "ticker":signal["ticker"],"side":"SELL",
+                        "signal_session":signal["signal_session"],
+                        "decision_at":signal["asof_decision_at"],
+                        "earliest_execution_session":"NEXT_VERIFIED_NSE_CASH_SESSION",
+                        "reason":signal["setup"],
+                        "source":signal["signal_source"],
+                        "strategy_version":signal["strategy_version"],
+                    })
+    return verified
+
+
+def audit_sell_causality(data, generated, evidence):
+    exits=recalculate_exit_signals(data,generated,evidence)
+    matched=[]
+    unexplained=[]
+    for label in ("baseline","gemini"):
+        for row in evidence.validated_fills(label):
+            if row["side"]!="SELL":
+                continue
+            when=clock(row["timestamp"])
+            candidates=[
+                source for source in exits[label][row["horizon"]]
+                if source["ticker"]==row["ticker"] and
+                clock(source["decision_at"])<=when and
+                ((source["earliest_execution_session"] ==
+                  "NEXT_VERIFIED_NSE_CASH_SESSION" and
+                  date.fromisoformat(source["signal_session"])<when.date()) or
+                 (source["earliest_execution_session"] ==
+                  when.date().isoformat()))]
+            if not candidates:
+                unexplained.append({
+                    "profile":label,"horizon":row["horizon"],
+                    "ticker":row["ticker"],"fill_id":row["fill_id"],
+                    "reason":"SELL_WITHOUT_INDEPENDENT_ASOF_EXIT_SIGNAL",
+                })
+                continue
+            latest=max(candidates,key=lambda x:x["decision_at"])
+            matched.append({
+                "profile":label,"horizon":row["horizon"],
+                "ticker":row["ticker"],"fill_id":row["fill_id"],
+                "source":latest["source"],
+                "source_signal_date":latest["signal_session"],
+                "strategy_version":latest["strategy_version"],
+            })
+    return {
+        "status":("ALL_SELL_FILLS_HAVE_ASOF_SOURCE_RATIONALE"
+                  if not unexplained else
+                  "INCOMPLETE_INDEPENDENT_SELL_CAUSALITY"),
+        "matched":matched,
+        "unverified":unexplained,
+        "exit_research":exits,
+        "does_not_prove_order_execution":True,
+    }
