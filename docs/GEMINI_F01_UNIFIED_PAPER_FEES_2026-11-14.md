@@ -31,6 +31,8 @@
    candidate fees rather than the account's zero-brokerage legacy schedule.
    ORB sizing uses the full candidate quantity for the first risk check,
    recomputes fees for the final quantity, and rechecks post-fee risk.
+   All three Gemini BUY paths estimate charges at the maximum permissible
+   fill price, rather than under-reserving against the optimistic quote.
    ORB cost-aware trailing and intraday marked/unrealized P&L also quote the
    same fee model; an existing older pending SELL is quoted under its own
    preserved schedule and incremental partial-fill brokerage.
