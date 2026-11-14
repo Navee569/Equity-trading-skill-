@@ -259,15 +259,31 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             snap["bar"]["volume"], snap["bar_start"])
         if simulated:
             report["fills"].append(simulated)
+            decision_status, decision_reason = (
+                "BUY_FILLED", "SIMULATED_EXECUTION_RECORDED")
+        elif order["status"] == "CANCELLED":
+            cancellation = next((
+                e.get("reason", "PAPER_BUY_CANCELLED")
+                for e in reversed(state["events"])
+                if e.get("order_id") == order["id"] and
+                e.get("kind") == "CANCELLED"),
+                "PAPER_BUY_CANCELLED")
+            report["entry_blocked"].append({
+                "ticker": ticker, "reason": cancellation})
+            decision_status, decision_reason = (
+                "BUY_CANCELLED", cancellation)
         else:
+            pending = order.get(
+                "pending_reason", "AWAITING_EXECUTABLE_BROKER_LIQUIDITY")
             report["entry_wait"].append({
-                "ticker": ticker, "reason":
-                order.get("pending_reason", "AWAITING_PAPER_DEPTH")})
+                "ticker": ticker, "reason": pending})
+            decision_status, decision_reason = (
+                "BUY_PENDING", pending)
         _save(lifecycle.state_path, state)
         lifecycle._record_decision(
-            raw, now, "GEMINI_ORB", "PAPER_ORDER_SUBMITTED",
-            "VERSIONED_FIRST_VOLUME_CONFIRMED_ORB",
-            order_id=order["id"],
+            raw, now, "GEMINI_ORB", decision_status, decision_reason,
+            order_id=order["id"], order_status=order["status"],
+            **({"filled_quantity": simulated["quantity"]} if simulated else {}),
             max_trade_risk_inr=order["risk_cap_inr"],
             source_date=watch["research_date"])
     except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
