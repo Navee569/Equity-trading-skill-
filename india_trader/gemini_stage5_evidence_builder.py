@@ -92,12 +92,30 @@ def _event_fills(state, label, horizon, receipts):
         used.add(token)
         if not all(k in archive for k in (
                 "quote_at","bid_inr","ask_inr","quote_provider",
-                "archive_source_sha256","archive_locator")):
+                "archive_source_sha256","archive_locator",
+                "archive_packet")):
             raise EvidenceBuildError("INCOMPLETE_EXCHANGE_QUOTE_ARCHIVE")
         if (not isinstance(archive["archive_locator"],str) or
                 len(archive["archive_locator"])<4 or
-                len(archive["archive_source_sha256"])!=64):
-            raise EvidenceBuildError("INVALID_QUOTE_ARCHIVE_PROVENANCE")
+                len(archive["archive_source_sha256"])!=64 or
+                not isinstance(archive["archive_packet"],dict) or
+                _hash_doc(archive["archive_packet"])!=
+                archive["archive_source_sha256"]):
+            raise EvidenceBuildError("INVALID_OR_UNMATCHED_QUOTE_ARCHIVE_CONTENT_HASH")
+        packet=archive["archive_packet"]
+        for packet_key, field in (("time","quote_at"),("provider","quote_provider"),
+                                  ("bid_inr","bid_inr"),("ask_inr","ask_inr")):
+            if str(packet.get(packet_key))!=str(archive[field]):
+                raise EvidenceBuildError("ARCHIVED_PACKET_DOES_NOT_MATCH_LEVEL1_FIELDS")
+        observed = event.get("stage5_quote_observation")
+        if observed is not None:
+            if (not isinstance(observed,dict) or
+                    _hash_doc(observed)!=event.get(
+                        "stage5_quote_observation_sha256") or
+                    str(observed.get("bid_inr"))!=str(archive["bid_inr"]) or
+                    str(observed.get("ask_inr"))!=str(archive["ask_inr"]) or
+                    observed.get("time")!=archive["quote_at"]):
+                raise EvidenceBuildError("PAPER_FILL_L1_TELEMETRY_DISAGREES_WITH_ARCHIVE")
         quote_at=_time(archive["quote_at"])
         if not 0 <= (timestamp-quote_at).total_seconds() <= 15:
             raise EvidenceBuildError("STALE_OR_FUTURE_EXECUTION_QUOTE")
@@ -184,7 +202,11 @@ def assemble(manifest):
         "membership_snapshots":manifest["membership_snapshots"],
         "profiles":profiles,
     }
-    Evidence(result) # all decisions and calendar/constituent rows checked
+    verified=Evidence(result)
+    verified.validated_fills("baseline")
+    verified.validated_fills("gemini")
+    # The builder proves internal consistency only: verified source-day
+    # provenance still requires independent archival/contract-note audit.
     return result
 
 
