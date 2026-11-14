@@ -328,54 +328,105 @@ class _HistoricalReadOnlyFeed:
         return self.fetch_daily(ticker,cutoff)
 
 
-def _stock_inventory(tape, label, horizon, until):
-    """Portfolio state comes ONLY from fills before the decision instant.
+def _explicit_sleeves(spec):
+    if (not isinstance(spec, dict) or
+            set(spec) != {"mode", "capital_inr", "sleeves"} or
+            spec["mode"] != "PAPER_ONLY" or
+            not isinstance(spec["sleeves"], dict) or
+            set(spec["sleeves"]) != set(HORIZONS)):
+        fail("EXPLICIT_SAME_CAPITAL_AND_THREE_PAPER_SLEEVES_REQUIRED")
+    from .gemini_costs_stage5 import D, rup
+    capital = rup(D(spec["capital_inr"]))
+    sleeves = {h:rup(D(spec["sleeves"][h])) for h in HORIZONS}
+    if (not 1000 <= capital <= 100000000 or
+            any(amount < 1000 for amount in sleeves.values()) or
+            sum(sleeves.values()) != capital):
+        fail("PAPER_CAPITAL_SLEEVES_MUST_BE_VALID_AND_SUM_TO_CAPITAL")
+    return sleeves
 
-    No later trading returns, future EOD prices or upcoming fills influence
-    a signal. A paper journal is one possible source of past fills; it is
-    NEVER accepted as proof of why a BUY was eligible.
+
+class IncrementalPastFillState:
+    """One verified timeline per profile, not a whole-ledger pass each day.
+
+    Every historical BUY/SELL from all three sleeves is applied in actual
+    timestamp order, with exactly the same versioned Stage5 cost engine.
+    When there is no trade tape, explicit capital is still necessary:
+    signals are research-only and NO executed inventory is invented.
     """
-    shares=defaultdict(int)
-    basis=defaultdict(Decimal)
-    book={}
-    cash=Decimal(str(tape.sleeves[horizon])) if tape else Decimal(100000)
-    if tape:
-        from .gemini_costs_stage5 import apply_fill, rup
-        journal=[]
-        rows=tape.validated_fills(label)
-        for row in rows:
-            at=clock(row["timestamp"])
-            if row["horizon"]!=horizon or at>=until:
-                continue
+
+    def __init__(self, evidence=None, sleeves=None):
+        from .gemini_costs_stage5 import rup, D
+        self.sleeves = (
+            {h:rup(D(evidence.sleeves[h])) for h in HORIZONS}
+            if evidence is not None else sleeves)
+        if self.sleeves is None:
+            fail("MISSING_EXPLICIT_HISTORICAL_PAPER_CAPITAL")
+        self.data = {}
+        for label in VERSIONS:
+            events=(evidence.validated_fills(label)
+                    if evidence is not None else [])
+            self.data[label]={
+                "events":events, "offset":0, "latest":None,
+                "cash":dict(self.sleeves),
+                "shares":defaultdict(int),
+                "basis":defaultdict(Decimal),
+                "fee_book":[],
+            }
+
+    def state_until(self,label,horizon,until):
+        from .gemini_costs_stage5 import rup, apply_fill, D
+        record=self.data[label]
+        if record["latest"] is not None and until<record["latest"]:
+            fail("HISTORICAL_POSITION_QUERY_MOVED_BACKWARD_IN_TIME")
+        events=record["events"]
+        while record["offset"]<len(events):
+            row=events[record["offset"]]
+            when=clock(row["timestamp"])
+            if when>=until:
+                break
+            record["offset"]+=1
             qty=row["quantity"]
-            ticker=row["ticker"]
-            price=Decimal(str(row["price_inr"]))
-            archive_row={name:row[name] for name in (
+            key=(row["horizon"],row["ticker"])
+            original={name:row[name] for name in (
                 "fill_id","order_id","ticker","product","side",
                 "timestamp","quantity","price_inr")}
-            journal, charges, added=apply_fill(
-                journal,archive_row,
-                counterfactual=at.date()<date(2026,3,1))
-            if not added:
-                fail("DUPLICATED_PAST_FILL_DURING_SIGNAL_STATE_REBUILD")
-            amount=rup(price*qty)
-            fees=Decimal(str(charges["total_inr"]))
+            book, fees, posted=apply_fill(
+                record["fee_book"],original,
+                counterfactual=when.date()<date(2026,3,1))
+            if not posted:
+                fail("DUPLICATE_FEE_BOOK_FILL_IN_HISTORICAL_PORTFOLIO")
+            record["fee_book"]=book
+            gross=rup(D(row["price_inr"])*qty)
+            charge=D(fees["total_inr"])
+            sleeve=row["horizon"]
             if row["side"]=="BUY":
-                basis[ticker]+=amount
-                shares[ticker]+=qty
-                cash-=amount+fees
+                record["shares"][key]+=qty
+                record["basis"][key]+=gross
+                record["cash"][sleeve]=rup(
+                    record["cash"][sleeve]-gross-charge)
             else:
-                if shares[ticker]<qty:
-                    fail("HISTORICAL_SIGNAL_STATE_NEGATIVE_HOLDING")
-                proportional=rup(basis[ticker]*qty/shares[ticker])
-                basis[ticker]-=proportional
-                shares[ticker]-=qty
-                cash+=amount-fees
-            if shares[ticker]>0:
-                book[ticker]=basis[ticker]/shares[ticker]
-            else:
-                book.pop(ticker,None)
-    return {ticker:qty for ticker,qty in shares.items() if qty}, cash, book
+                old=record["shares"][key]
+                if old<qty:
+                    fail("HISTORICAL_STOCK_SOLD_WITHOUT_PRIOR_INVENTORY")
+                allocated=rup(record["basis"][key]*qty/old)
+                record["shares"][key]-=qty
+                record["basis"][key]-=allocated
+                record["cash"][sleeve]=rup(
+                    record["cash"][sleeve]+gross-charge)
+        record["latest"]=until
+        holdings={
+            ticker:qty for (h,ticker),qty in record["shares"].items()
+            if h==horizon and qty>0}
+        prices={
+            ticker:record["basis"][(horizon,ticker)]/qty
+            for ticker,qty in holdings.items()}
+        return holdings, record["cash"][horizon], prices
+
+
+def _stock_inventory(tape, label, horizon, until):
+    if not isinstance(tape, IncrementalPastFillState):
+        fail("PAPER_POSITION_STATE_MUST_USE_EXPLICIT_INCREMENTAL_SLEEVES")
+    return tape.state_until(label,horizon,until)
 
 
 def _month_end(session, following):
@@ -611,8 +662,8 @@ def _gemini_intraday(data,session,previous,members):
     return result
 
 
-def independently_generate(data, tape=None):
-    """Produce dated ENTRY signals for all six profiles, no fills fabricated.
+def independently_generate(data, tape=None, *, sleeves=None):
+    """Produce dated source signals for all six profiles, no fills fabricated.
 
     Baseline uses the preserved vendored strategy adapters. Day-level stock
     eligibility and indexes are reloaded from F10-verified archived sources
@@ -621,6 +672,13 @@ def independently_generate(data, tape=None):
     """
     if not isinstance(data,Point3Dataset):
         fail("F10_SIGNED_HISTORICAL_DATASET_REQUIRED")
+    if not isinstance(tape,IncrementalPastFillState):
+        if tape is not None and isinstance(tape,Evidence):
+            tape=IncrementalPastFillState(tape)
+        elif tape is None and sleeves is not None:
+            tape=IncrementalPastFillState(sleeves=sleeves)
+        else:
+            fail("EXPLICIT_PAPER_TAPE_OR_CAPITAL_REQUIRED_FOR_SIGNAL_RESEARCH")
     signals={profile:{h:[] for h in HORIZONS} for profile in VERSIONS}
     rejections=[]
     weekly_reviews=0
@@ -832,13 +890,19 @@ def validate_replay_against_signed_sources(data, evidence):
     }
 
 
-def evaluate(archive,*,paper_tape=None):
+def evaluate(archive,*,paper_tape=None,portfolio_spec=None):
     data=Point3Dataset(archive)
     evidence=Evidence(paper_tape) if paper_tape is not None else None
+    if evidence is not None and portfolio_spec is not None:
+        fail("REFUSE_TWO_CONFLICTING_HISTORICAL_CAPITAL_SOURCES")
+    sleeves=(_explicit_sleeves(portfolio_spec)
+             if evidence is None else None)
     source_to_tape=(
         validate_replay_against_signed_sources(data,evidence)
         if evidence is not None else None)
-    generated=independently_generate(data,evidence)
+    generated=independently_generate(
+        data, IncrementalPastFillState(evidence) if evidence else None,
+        sleeves=sleeves)
     matched=(audit_replayed_buy_signals(data,generated,evidence)
              if evidence is not None else [])
     from .gemini_point3_exit_audit import audit_sell_causality
@@ -874,6 +938,7 @@ def main(argv=None):
     cli.add_argument("--manifest",required=True)
     cli.add_argument("--trusted-reviewers",required=True)
     cli.add_argument("--paper-tape",type=Path)
+    cli.add_argument("--portfolio-spec",type=Path)
     cli.add_argument("--output",type=Path,required=True)
     args=cli.parse_args(argv)
     if args.output.exists() or (
@@ -884,7 +949,9 @@ def main(argv=None):
         args.archive_root,args.manifest,args.trusted_reviewers)
     raw=(json.loads(args.paper_tape.read_text(encoding="utf8"))
          if args.paper_tape is not None else None)
-    report=evaluate(archive,paper_tape=raw)
+    spec=(json.loads(args.portfolio_spec.read_text(encoding="utf8"))
+          if args.portfolio_spec is not None else None)
+    report=evaluate(archive,paper_tape=raw,portfolio_spec=spec)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(
         json.dumps(report,indent=2,sort_keys=True)+"\n",encoding="utf8")
