@@ -84,6 +84,7 @@ def test_one_archived_level1_fill_preserves_original_order_price():
         "own_reserved_before_fill_inr":1200,
         "own_remaining_after_fill_inr":0,
         "other_orders_reserved_inr":0,
+        "other_pending_buys":[],
     }
     journal["events"]=[{"kind":"SIMULATED_FILL",
                         "order_id":"BUY1","ticker":ticker,
