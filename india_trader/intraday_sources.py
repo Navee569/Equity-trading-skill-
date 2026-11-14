@@ -514,7 +514,7 @@ def upstox_index_daily_bars(token, end_day, start_day, *, index_name="Nifty 50")
     """
     if not token or not isinstance(end_day, date) or not isinstance(start_day, date):
         raise DataError("Upstox index history needs dates and a read-only token")
-    if index_name not in ("Nifty 50", "Nifty 500"):
+    if index_name not in ("Nifty 50", "Nifty 500", "India VIX"):
         raise DataError("UNSUPPORTED_UPSTOX_INDEX_NAME")
     key = urllib.parse.quote("NSE_INDEX|" + index_name, safe="")
     url = f"{UPSTOX}/{key}/days/1/{end_day.isoformat()}/{start_day.isoformat()}"
