@@ -150,16 +150,47 @@ def executed_order_fees(state, order, quantity, price, when, legacy_schedule,
 
 
 def anticipated_fees(state, horizon, version, side, ticker, quantity, price,
-                     when, legacy_schedule, *, order_id=None):
-    """Use the authoritative fee engine for NEW candidate estimates.
+                     when, legacy_schedule, *, order_id=None,
+                     existing_order=None):
+    """One cost model for fresh orders AND previously pending exit estimates.
 
-    Legacy strategy estimates are untouched. An already committed stage-5
-    order can pass its ID to include its earlier partial-fill notional.
+    An older unmarked SELL continues its original schedule, including its
+    previous per-order partial-fill brokerage. A marked Stage5 SELL charges
+    only the remaining incremental brokerage/DP amounts. No order/ledger
+    is ever mutated by a preview.
     """
     at = _time(when.isoformat() if isinstance(when, datetime) else when)
+    if existing_order is not None:
+        if (not isinstance(existing_order, dict) or
+                existing_order.get("ticker") != ticker or
+                existing_order.get("side") != side or
+                existing_order.get("strategy_version") != version or
+                existing_order.get("status") not in ("PENDING", "PARTIAL") or
+                not isinstance(existing_order.get("id"), str)):
+            raise CostEvidenceError("PENDING_ORDER_AND_EXIT_ESTIMATE_MISMATCH")
+        marker = existing_order.get(EVENT_FIELD)
+        if marker not in (None, POLICY):
+            raise CostEvidenceError("UNKNOWN_PENDING_ORDER_FEE_POLICY")
+        if marker == POLICY:
+            return modeled_fees(state, horizon, side, ticker, quantity, price,
+                                at, order_id=existing_order["id"])
+        if legacy_schedule is None:
+            raise CostEvidenceError("OLD_PENDING_ORDER_COST_SCHEDULE_MISSING")
+        from .paper_costs import fill_charges
+        history = [e for e in state.get("events", [])
+                   if isinstance(e, dict) and e.get("kind") == "SIMULATED_FILL"
+                   and e.get("order_id") == existing_order["id"]]
+        prior_brokerage = sum((D(e.get("charges", {}).get("brokerage_inr", 0))
+                              for e in history), Decimal(0))
+        prior_notional = sum((D(e["notional_inr"]) for e in history),
+                             Decimal(0))
+        return fill_charges(
+            legacy_schedule, side, rup(D(price)*D(quantity)),
+            prior_brokerage, not history, prior_notional)
+    if order_id is not None:
+        raise CostEvidenceError("ORDER_ID_REQUIRES_VERIFIED_PENDING_ORDER")
     if version == CANDIDATES.get(horizon) and at.date() >= EFFECTIVE:
-        return modeled_fees(state, horizon, side, ticker, quantity, price,
-                            at, order_id=order_id)
+        return modeled_fees(state, horizon, side, ticker, quantity, price, at)
     if legacy_schedule is None:
         raise CostEvidenceError("LEGACY_FEE_SCHEDULE_REQUIRED")
     from .paper_costs import fill_charges
