@@ -236,3 +236,19 @@ def test_f04_original_cash_snapshot_must_cover_actual_source_fill():
     with pytest.raises(
             ReplayError,match="ORIGINAL_BUY_FILL_RESERVATION_CASH_PROOF"):
         replay(Evidence(tape),"gemini")
+
+
+def test_f04_same_timestamp_sell_proceeds_cannot_fund_earlier_buy():
+    tape=bundle()
+    tape["profiles"]["gemini"]=[
+        fill("swing","gemini",NAMES[0],"BUY","first_day",
+             day=START,quantity=900,sector="OLD_SECTOR"),
+        fill("swing","gemini",NAMES[1],"BUY","second_day",
+             day=END,quantity=100,sector="NEW_SECTOR"),
+        fill("swing","gemini",NAMES[0],"SELL","sell_to_release_cash",
+             day=END,quantity=900,sector="OLD_SECTOR"),
+    ]
+    # If SELL wins an ambiguous 09:21:10 tie, the BUY incorrectly
+    # inherits cash that did not yet exist. BUY-first must reject.
+    with pytest.raises(ReplayError,match="SHARED_CASH_OR_PENDING_ORDER"):
+        replay(Evidence(tape),"gemini")
