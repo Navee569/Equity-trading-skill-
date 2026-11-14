@@ -328,17 +328,17 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
                 lifecycle.cfg["cost_schedule"], "SELL",
                 dec(quote["price"])*position["quantity"])["total_inr"])
             qty = position["quantity"]
-            required5 = len(five) >= 2 or (
-                dec(position["high_water_inr"]) <
-                dec(position["initial_fill_inr"]) +
-                Decimal("1.5")*dec(position["initial_risk_inr"]))
-            if required5:
-                trail = trailing(
-                    position, quote, five,
-                    exit_fee_per_share=theoretical_exit_fee/qty)
-                position["high_water_inr"] = trail["high_water_inr"]
-                position["trailing_stop_inr"] = trail["trailing_stop_inr"]
-                position["last_orb_r_multiple"] = trail["r_multiple"]
+            # Apply the 1.2R cost-aware breakeven independently of the
+            # 1.5R completed-low proof. Never skip an already-earned
+            # protective improvement due to a temporary 5m outage.
+            trail = trailing(
+                position, quote, five,
+                exit_fee_per_share=theoretical_exit_fee/qty)
+            position["high_water_inr"] = trail["high_water_inr"]
+            position["trailing_stop_inr"] = trail["trailing_stop_inr"]
+            position["last_orb_r_multiple"] = trail["r_multiple"]
+            position["orb_completed_low_proof_missing"] = (
+                trail["two_completed_five_min_lows_missing"])
         except (ValueError, TypeError, KeyError):
             # Even without a current completed 5m low, the previously
             # persisted stop and time-exit intent remain fully active.
