@@ -182,7 +182,10 @@ class LocalPaperBroker:
         order = {**order, "filled_quantity": 0, "status": "PENDING",
                  "submitted_at": now.isoformat(), "paper_only": True}
         position = self.position(order["ticker"]) if order["side"] == "SELL" else None
-        stamp(order, horizon_for_ledger(self.state), source=position)
+        horizon = horizon_for_ledger(self.state)
+        stamp(order, horizon, source=position)
+        if isinstance(order.get("exit_plan"), dict):
+            stamp(order["exit_plan"], horizon, source=order)
         self.state["orders"].append(order)
         self._event(now, order, "SUBMITTED", quantity=order["quantity"])
         return order
