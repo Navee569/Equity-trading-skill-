@@ -143,7 +143,7 @@ def reconcile(upstox, nse, *, first, as_of):
             "nse_capital_events": [
                 e for e in eod if e["classification"] != "NON_CAPITAL_EVENT"],
             "future_price_actions": sorted(
-                upstream.get("future_price_actions", []) if upstream else []
+                (upstream.get("future_price_actions", []) if upstream else [])
                 + [e for e in future
                    if e["classification"] != "NON_CAPITAL_EVENT"],
                 key=lambda e: (e["ex_date"],
