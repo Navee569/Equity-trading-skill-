@@ -80,7 +80,13 @@ def _prior(state, *, order_id, ticker, side, product, when):
         if product == "D" and side == "SELL" and row.get("ticker") == ticker:
             recorded = _time(row.get("at"))
             if recorded > when:
-                raise CostEvidenceError("FUTURE_DELIVERY_SELL_IN_PAPER_LEDGER")
+                if order_id is not None:
+                    raise CostEvidenceError("FUTURE_DELIVERY_SELL_IN_PAPER_LEDGER")
+                # A broker quote used for a PREVIEW may predate another
+                # same-day fill already saved in the ledger. Charging the
+                # full DP is a safe overestimate; never reject a protective
+                # order or silently assume a future quote timestamp.
+                continue
             if recorded.date() == when.date():
                 amounts = row.get("charges")
                 if not isinstance(amounts, dict):
