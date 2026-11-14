@@ -55,6 +55,14 @@ def _settings(**overrides):
         # Top 25 execution shortlist is a strategy selection, not the old
         # eight-symbol detailed-quote resource bound.
         values["max_candidates"] = max(25, values["max_candidates"])
+        values["broad_batch_size"] = max(25, values["broad_batch_size"])
+        # With Upstox alone, all 25 live candidates are sampled once per
+        # five-minute breakout TTL. An explicitly configured FYERS fallback
+        # retains its quota check below; no invented unlimited data calls.
+        if not (get_credential("FYERS_APP_ID") and
+                get_credential("FYERS_ACCESS_TOKEN")):
+            values["detailed_batch_size"] = max(
+                5, values["detailed_batch_size"])
         values["max_spread_pct"] = min(.12, values["max_spread_pct"])
         values["min_price"] = max(100.0, values["min_price"])
     if any(not isinstance(values[k], int) or isinstance(values[k], bool) or values[k] < 1
