@@ -109,6 +109,23 @@ def contract(horizon: str, profile: str | None = None, *,
     return selected
 
 
+def active_contract_for_ledger(state: Mapping, horizon: str,
+                               version: str) -> dict:
+    """Future entry metadata only; never infer older fill/position costs.
+
+    Both automatic activation and explicit F02 migration must use this
+    helper so migrated accounts do not revert to schema-v1 contract labels.
+    """
+    schema = state.get("paper_policy_schema_version", 1)
+    if type(schema) is not int or schema not in (1, NEW_CONTRACT_SCHEMA):
+        raise ContractError("UNSUPPORTED_PAPER_POLICY_SCHEMA")
+    return contract(
+        horizon, version,
+        execution_fee_policy=(STAGE5_COST_POLICY if
+            schema == NEW_CONTRACT_SCHEMA and
+            version == CANDIDATES[horizon] else None))
+
+
 def _selected(row: Mapping, horizon: str) -> dict:
     """Validate v1 historical records and v2 *new* candidate records."""
     if not isinstance(row, Mapping):
