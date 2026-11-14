@@ -165,8 +165,8 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 continue
             from .strategy_contracts import CANDIDATES
             candidate_holding_requires_monitor = (
-                strategy == "positional" and any(
-                    p.get("strategy_version") == CANDIDATES["positional"]
+                strategy in ("swing", "positional") and any(
+                    p.get("strategy_version") == CANDIDATES[strategy]
                     for p in _load(_path(root, strategy), strategy)["positions"]))
             if not cfg["monitor_stops"] and not candidate_holding_requires_monitor:
                 # Never create a new holding whose protective EOD monitor is
