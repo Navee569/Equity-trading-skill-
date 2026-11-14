@@ -1,9 +1,10 @@
 """Stage 2 target-free, value-capped positional morning paper sizing."""
 from __future__ import annotations
 from decimal import Decimal, ROUND_FLOOR
+from datetime import datetime
 
 from .auto_paper_broker import dec, money
-from .paper_costs import fill_charges
+from .stage5_paper_fee_bridge import anticipated_fees
 from .positional_momentum import PROFILE, slots_for
 from .strategy_contracts import contract
 
@@ -127,8 +128,10 @@ def sizing(state, broker, plan, quote, current=None):
         raise MorningEntryError("INVALID_TARGET_QUANTITY")
     qty = min(requested, allowed)
     while qty > 0:
-        fee = dec(fill_charges(state["overnight_cost_schedule"], "BUY",
-                               money(expected * qty))["total_inr"])
+        fee = dec(anticipated_fees(
+            state, "positional", PROFILE, "BUY", plan["ticker"],
+            qty, expected, datetime.fromisoformat(quote["time"]),
+            state["overnight_cost_schedule"])["total_inr"])
         reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal(".01"))
         reserve = money(qty * reserve_unit)
         stop = money(expected * Decimal(".8"))
