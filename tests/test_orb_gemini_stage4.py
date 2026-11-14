@@ -225,6 +225,27 @@ class GeminiORBDailyAndRisk(TestCase):
             risk_room(blocked, candidate, NOW, 100),
             (0, "ORB_SLOT_OR_ONE_SECTOR_RULE"))
 
+    def test_unclassified_legacy_holding_or_pending_buy_blocks_new_sector(self):
+        candidate = order()
+        holding = {
+            "ticker": "OLDER.NS", "quantity": 2, "sector": None,
+            "average_cost_inr": 150,
+            "strategy_version": "intra-orb-legacy-v1"}
+        with self.assertRaisesRegex(
+                ORBGeminiError, "EXISTING_HOLDING_SECTOR_UNVERIFIED"):
+            risk_room(
+                ledger(positions=[holding], orders=[candidate]),
+                candidate, NOW, 100)
+        prior = {
+            "id": "BUY|OTHER", "ticker": "OTHER.NS", "sector": None,
+            "side": "BUY", "status": "PENDING", "quantity": 5,
+            "filled_quantity": 0, "max_fill_price_inr": 200,
+            "risk_cap_inr": 100, "filled_risk_inr": 0}
+        with self.assertRaisesRegex(
+                ORBGeminiError, "OTHER_PENDING_SECTOR_UNVERIFIED"):
+            risk_room(
+                ledger(orders=[candidate, prior]), candidate, NOW, 100)
+
     def test_daily_realized_and_unrealized_loss_gate(self):
         candidate = order()
         account = ledger(orders=[candidate], pnl=-1600)
