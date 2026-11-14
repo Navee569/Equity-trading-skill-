@@ -82,7 +82,11 @@ def expire_if_due(root, state, broker, now, *, strategy="swing",
     target_day = first_session(_date(batch["source_date"]),
                                now=now, root=account_root)
     bounds = nse_session(target_day, now=now, root=account_root)
-    closing = bounds[1] if bounds else datetime.strptime(END_OF_SESSION, "%H:%M").time()
+    from .strategy_contracts import CANDIDATES
+    closing = (datetime.strptime("09:25", "%H:%M").time()
+               if batch.get("strategy_version") == CANDIDATES["swing"] else
+               bounds[1] if bounds else
+               datetime.strptime(END_OF_SESSION, "%H:%M").time())
     if now.date() > target_day or (now.date() == target_day and
                                    now.time() >= closing):
         _finish(state, broker, batch, now, order_prefix=order_prefix, strategy=strategy)
@@ -154,6 +158,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
     batch = _pending_batch(state)
     if batch is None:
         return []
+    from .strategy_contracts import CANDIDATES
+    donchian = batch.get("strategy_version") == CANDIDATES["swing"]
     if expire_if_due(root, state, broker, now):
         return [{"batch_id": batch["id"], "status": "EXPIRED_OR_SETTLED"}]
     account_root = _application_root(root)
@@ -168,9 +174,62 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             eligible, datetime.min.time(), IST).replace(hour=9, minute=15):
         return [{"batch_id": batch["id"], "status": "SOURCE_GENERATED_TOO_LATE"}]
     outcomes = []
+    # The new swing profile is not a buy-stop that waits all day. Only
+    # completed 09:20-09:25 regular-session evidence can authorize a BUY.
+    if donchian:
+        from .swing_donchian_entry import window_ok
+        if not window_ok(now, bounds):
+            return [{"batch_id": batch["id"], "status":
+                     "WAIT_DONCHIAN_09_20" if now.time().hour == 9 and
+                     now.time().minute < 20 else
+                     "DONCHIAN_ENTRY_WINDOW_CLOSED"}]
+        from .swing_donchian import benchmark_regime
+        from .positional_eligibility import load as load_eligibility
+        from .nifty500_universe import current_nifty500_master
+        try:
+            prior_day = _date(batch["source_date"])
+            index_doc = manager.fetch_daily_history("^NIFTY500", prior_day)
+            vix_doc = manager.fetch_daily_history("^INDIAVIX", prior_day)
+            if (index_doc.get("provider") != "UPSTOX" or
+                    vix_doc.get("provider") != "UPSTOX" or
+                    benchmark_regime(index_doc["bars"], vix_doc["bars"],
+                                     prior_day)["state"] != "RISK-ON"):
+                raise OvernightError("SWING_BENCHMARK_OR_VIX_BLOCKS_ENTRY")
+            master = current_nifty500_master(account_root, now=now)
+            fresh_flags = load_eligibility(
+                account_root, prior_day, master, now=now)
+            if state.get("swing_drawdown_paused") is True:
+                raise OvernightError("SWING_DRAWDOWN_PAUSED")
+            fresh_verified = True
+        except (ValueError, OSError, TypeError, KeyError, AttributeError):
+            fresh_verified, fresh_flags = False, {}
     for item in batch["actions"]:
         ticker = item["ticker"]
         identifier = "SWINGE|" + batch["id"] + "|" + ticker
+        if donchian:
+            audit = (fresh_flags or {}).get(ticker)
+            if (not fresh_verified or not isinstance(audit, dict) or
+                    audit.get("surveillance_verified") is not True or
+                    audit.get("circuit_history_verified") is not True or
+                    audit.get("adjusted_prices_verified") is not True or
+                    audit.get("asm_stage") != 0 or
+                    audit.get("gsm_stage") != 0 or audit.get("t2t") is not False or
+                    audit.get("circuit_hits_5") != 0 or
+                    audit.get("sector") != item.get("sector")):
+                outcomes.append({"ticker": ticker,
+                                 "status": "DONCHIAN_FRESH_EOD_ELIGIBILITY_REQUIRED"})
+                continue
+            try:
+                future_actions = audit.get("future_price_actions", ())
+                if not isinstance(future_actions, (list, tuple)) or any(
+                        now.date() <= _date(event["ex_date"]) <=
+                        now.date() + timedelta(days=3)
+                        for event in future_actions):
+                    raise ValueError("CORPORATE_ACTION_BLACKOUT")
+            except (ValueError, TypeError, KeyError):
+                outcomes.append({"ticker": ticker,
+                                 "status": "CORPORATE_ACTION_BLACKOUT"})
+                continue
         order = next((o for o in state["orders"] if o.get("id") == identifier), None)
         if item["side"] != "BUY":
             outcomes.append({"ticker": ticker, "status": "ONLY_RESEARCH_BUYS_SUPPORTED"})
@@ -232,11 +291,25 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             outcomes.append({"ticker": ticker, "status": "HOLDING_OR_EXIT_CONFLICT"})
             continue
         if order is None:
-            qty, sizing, reason = _budget(state, broker, item, quote)
+            if donchian:
+                from .swing_donchian_entry import sizing as donchian_sizing
+                try:
+                    qty, sizing, reason = donchian_sizing(
+                        state, broker, item, quote)
+                except (ValueError, TypeError, KeyError) as exc:
+                    qty, sizing, reason = 0, None, str(exc)
+            else:
+                qty, sizing, reason = _budget(state, broker, item, quote)
             if reason != "READY":
                 outcomes.append({"ticker": ticker, "status": reason})
                 continue
-            reserve_unit, reserve, risk, expected = sizing
+            if donchian:
+                reserve_unit = sizing["reserve_unit"]
+                reserve = sizing["reserve_total"]
+                risk = sizing["risk_cap"]
+                expected = sizing["max_fill_price"]
+            else:
+                reserve_unit, reserve, risk, expected = sizing
             order = broker.submit({
                 "id": identifier, "ticker": ticker, "side": "BUY",
                 "instrument_id": "NSE:" + ticker[:-3] + "-EQ",
@@ -249,36 +322,59 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                 "reserve_per_share_inr": float(reserve_unit),
                 "max_fill_price_inr": float(expected),
                 "stop_inr": float(dec(item["stop"])),
-                "target_inr": float(dec(item["target"])),
+                "target_inr": None if donchian else float(dec(item["target"])),
+                **({"sector": item["sector"], "initial_atr14": item["atr14"],
+                    "initial_risk_per_share_inr": sizing["initial_risk_per_share"],
+                    "catastrophe_risk_estimate_inr":
+                        sizing["catastrophe_risk_estimate"],
+                    "source_close_inr": item["reference_close"]}
+                   if donchian else {}),
                 **({"t1_inr": float(item["t1"])}
                    if item.get("t1") is not None else {}),
                 "risk_cap_inr": float(risk),
                 "risk_fingerprint": identifier,
                 "execution_model": MODEL,
                 "expires_at": datetime.combine(
-                    eligible, bounds[1] if bounds else
-                    datetime.strptime(END_OF_SESSION, "%H:%M").time(), IST).isoformat()}, current)
+                    eligible,
+                    datetime.strptime("09:25", "%H:%M").time() if donchian else
+                    bounds[1] if bounds else
+                    datetime.strptime(END_OF_SESSION, "%H:%M").time(),
+                    IST).isoformat()}, current)
             _save(root, state)
         else:
+            if donchian:
+                reference = dec(item["reference_close"])
+                ask = dec(quote["ask"])
+                if not reference * Decimal(".99") <= ask <= reference * Decimal("1.015"):
+                    broker.cancel(order, current, "DONCHIAN_ENTRY_GAP_CHANGED")
+                    _save(root, state)
+                    outcomes.append({"ticker": ticker,
+                                     "status": "DONCHIAN_ENTRY_GAP_CHANGED"})
+                    continue
             if not _entry_spread_ok(quote):
                 outcomes.append({"ticker": ticker, "status": "SWING_ENTRY_SPREAD_TOO_WIDE"})
                 continue
             # A pending order is NOT a permanent authority to buy at any
             # later quote. The source buy-stop and gap cap must still hold.
-            policy = _policy(state)
-            entry = money(item["reference_close"])
-            stop = money(item["stop"])
-            ask = money(quote["ask"])
-            gap_cap = min(entry * (1 + dec(policy["max_gap_pct"]) / 100),
-                          entry + (entry - stop) / 2)
-            if ask > gap_cap:
-                broker.cancel(order, current, "SWING_ENTRY_GAP_EXCEEDED")
-                _save(root, state)
-                outcomes.append({"ticker": ticker, "status": "SWING_ENTRY_GAP_EXCEEDED"})
-                continue
-            if ask < entry:
-                outcomes.append({"ticker": ticker, "status": "AWAITING_SWING_BUY_STOP_TRIGGER"})
-                continue
+            if donchian:
+                # Marketable ask inside the source close +/- entry gap band;
+                # never reuse a previous Clenow buy-stop threshold.
+                pass
+            else:
+                policy = _policy(state)
+                entry = money(item["reference_close"])
+                stop = money(item["stop"])
+                ask = money(quote["ask"])
+                gap_cap = min(entry * (1 + dec(policy["max_gap_pct"]) / 100),
+                              entry + (entry - stop) / 2)
+                if ask > gap_cap:
+                    broker.cancel(order, current, "SWING_ENTRY_GAP_EXCEEDED")
+                    _save(root, state)
+                    outcomes.append({"ticker": ticker, "status": "SWING_ENTRY_GAP_EXCEEDED"})
+                    continue
+                if ask < entry:
+                    outcomes.append({"ticker": ticker, "status": "AWAITING_SWING_BUY_STOP_TRIGGER"})
+                    continue
         try:
             volume, bar_start = bar_loader(
                 manager, ticker, real_clock().astimezone(IST), qt, real_time=real_time)
