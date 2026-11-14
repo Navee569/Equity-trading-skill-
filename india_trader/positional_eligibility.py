@@ -33,7 +33,10 @@ def load(root, as_of, members, *, now=None):
                 record.get("orders_possible") is not False or
                 record.get("source_kind") != "DATED_EXCHANGE_AND_ADJUSTMENT_AUDIT"):
             raise EligibilityError("INVALID_ELIGIBILITY_SNAPSHOT_SCHEMA")
-        created = datetime.fromisoformat(record["captured_at"]).astimezone(IST)
+        stamp = datetime.fromisoformat(record["captured_at"])
+        if stamp.tzinfo is None or stamp.utcoffset() is None:
+            raise EligibilityError("NAIVE_ELIGIBILITY_AUDIT_TIME")
+        created = stamp.astimezone(IST)
         clock = datetime.now(IST) if now is None else now.astimezone(IST)
         if not datetime.combine(as_of, time(17, 0), IST) <= created <= clock:
             raise EligibilityError("ELIGIBILITY_NOT_FINAL_OR_FUTURE_DATED")
