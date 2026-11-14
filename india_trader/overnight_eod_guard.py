@@ -90,7 +90,24 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
         feed = manager if manager is not None else MarketDataManager(now=clock)
         confirmed = []
         unavailable = []
+        from .strategy_contracts import CANDIDATES
+        momentum_plan = None
+        if strategy == "positional" and any(
+                p.get("strategy_version") == CANDIDATES["positional"]
+                for p in state["positions"]):
+            from .positional_momentum_eod import verified_daily_decisions
+            try:
+                momentum_plan = verified_daily_decisions(
+                    root, state, feed, cutoff, clock)
+            except (ValueError, TypeError, OSError, KeyError):
+                unavailable.extend(p["ticker"] for p in state["positions"]
+                                   if p.get("strategy_version") ==
+                                      CANDIDATES["positional"])
         for position in state["positions"]:
+            if (strategy == "positional" and
+                    position.get("strategy_version") ==
+                    CANDIDATES["positional"]):
+                continue  # EOD-close policy; no legacy intraday-low breaches.
             ticker = position["ticker"]
             try:
                 verified = _verified_daily(feed, ticker, cutoff)
@@ -124,6 +141,23 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                     })
             except (OvernightError, ValueError, TypeError, KeyError, OSError):
                 unavailable.append(ticker)
+        if momentum_plan is not None:
+            for action in momentum_plan["exits"]:
+                position = next((p for p in state["positions"]
+                                 if p["ticker"] == action["ticker"]), None)
+                if position is not None:
+                    confirmed.append({
+                        "ticker": position["ticker"],
+                        "signal_id": position["signal_id"],
+                        "opened_at": position["opened_at"],
+                        "reason": action["source_action"],
+                        "quantity": action["quantity"],
+                        "stop_inr": position.get("stop_inr"),
+                        "reference_close_inr": None,
+                        "provider": "COMPLETED_UPSTOX_EOD",
+                        "source_date": cutoff.isoformat(),
+                        "evidence_kind": "COMPLETED_EOD_ONLY",
+                    })
         broker = LocalPaperBroker(state, {
             **_broker_settings(state), "intraday_book_required": True,
             "max_quote_age_seconds": 30,
@@ -136,6 +170,25 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
             if position is None or position["signal_id"] != item["signal_id"]:
                 # Fail closed rather than placing a SELL for a replaced holding.
                 conflicting_ids.append(ticker)
+                continue
+            if (strategy == "positional" and
+                    position.get("strategy_version") ==
+                        CANDIDATES["positional"]):
+                from .positional_momentum_entry import terminal_exit
+                try:
+                    submitted = terminal_exit(
+                        state, position, clock, broker, item["reason"],
+                        quantity=item["quantity"],
+                        evidence_date=cutoff.isoformat())
+                    if (item["reason"] in (
+                            "EOD_STRUCTURAL_STOP", "EOD_MEMBERSHIP_EXIT",
+                            "EOD_SURVEILLANCE_EXIT") and
+                            item["quantity"] == position["quantity"]):
+                        broker.invalidate_overnight_entry(
+                            ticker, item["signal_id"], clock, submitted)
+                    protected_ids.append(submitted["id"])
+                except (ValueError, TypeError, KeyError):
+                    conflicting_ids.append(ticker)
                 continue
             existing = broker.pending(ticker, "SELL")
             for old in list(existing):
