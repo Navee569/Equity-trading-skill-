@@ -197,3 +197,73 @@ def queue_exit(state, broker, position, verdict, now):
     broker.invalidate_overnight_entry(
         ticker, position["signal_id"], now, order)
     return order
+
+
+def inspect_and_queue(root, state, broker, manager, as_of, now):
+    """Caller holds the paper ledger lock; persist immediately afterwards.
+
+    Verify each Donchian holding independently, stage confirmed full SELLs
+    before any other stock's source failure, and update completed-EOD equity
+    evidence only when *every* open position has a verified daily mark.
+    This is safe to replay across restarts because existing orders are reused.
+    """
+    verified = daily_actions(state, manager, as_of, now, root)
+    results = {
+        "as_of": as_of.isoformat(),
+        "confirmed": [], "queued_ids": [], "blocked": [],
+        "missing_daily_tickers": verified["missing"],
+        "eligibility_missing_tickers": verified["eligibility_missing"],
+        "membership_unavailable": verified["membership_unavailable"],
+        "drawdown_audit_blocked": False,
+        "paper_only": True,
+    }
+    for report in verified["reports"]:
+        holding = broker.position(report["ticker"])
+        if holding is None or holding.get("strategy_version") != PROFILE:
+            results["blocked"].append({
+                "ticker": report["ticker"], "reason": "HOLDING_CHANGED"})
+            continue
+        holding["trailing_stop_inr"] = report["trailing_stop"]
+        holding["highest_completed_close_inr"] = report["highest_completed_close"]
+        holding["holding_sessions"] = report["holding_sessions"]
+        holding["last_swing_daily_valuation"] = {
+            "as_of": as_of.isoformat(), "close": report["verified_close"],
+            "atr14": report["atr14"], "prior_ten_day_low":
+            report["prior_ten_day_low"],
+            "trailing_stop": report["trailing_stop"],
+            "paper_only": True}
+        if not report["reason"]:
+            continue
+        try:
+            order = queue_exit(state, broker, holding, report, now)
+            results["confirmed"].append({
+                "ticker": report["ticker"], "reason": report["reason"],
+                "quantity": holding["quantity"],
+                "source_date": as_of.isoformat(),
+                "evidence_kind": "COMPLETED_EOD_ONLY",
+            })
+            results["queued_ids"].append(order["id"])
+        except (DonchianEODError, TypeError, ValueError, KeyError) as exc:
+            results["blocked"].append({
+                "ticker": report["ticker"], "reason": type(exc).__name__})
+    try:
+        if len(verified["daily_marks"]) != len(state["positions"]):
+            raise DonchianEODError("FULL_HOLDINGS_MARK_SET_REQUIRED")
+        audit = entry_drawdown_audit(state, verified["daily_marks"], as_of)
+        apply_audit(state, audit)
+        results["drawdown"] = audit
+        from .core import IST
+        for ticker, close in verified["daily_marks"].items():
+            state["last_marks"][ticker] = {
+                "price_inr": float(close),
+                "provider": "VERIFIED_STOCK_HISTORY",
+                "as_of": as_of.isoformat(),
+                "at": datetime.combine(as_of, __import__(
+                    "datetime").time(15, 30), IST).isoformat(),
+                "mark_kind": "COMPLETED_EOD_BROKER_DAILY"}
+    except (DonchianEODError, ValueError, TypeError, KeyError):
+        # Missing data cannot be a green approval for tomorrow's new BUY.
+        results["drawdown_audit_blocked"] = True
+        state["swing_drawdown_last_as_of"] = None
+    state["swing_donchian_eod_audit"] = results
+    return results
