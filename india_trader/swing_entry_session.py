@@ -275,6 +275,23 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             outcomes.append({"ticker": ticker, "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
             continue
         current = real_clock().astimezone(IST)
+        if donchian:
+            from .swing_donchian_entry import window_ok
+            # A sequential Nifty 500 execution pass may span 09:25. A
+            # pre-loop clock check does not authorize a late submitted BUY.
+            live_bounds = nse_session(
+                current.date(), now=current, root=account_root)
+            if not window_ok(current, live_bounds):
+                outcomes.append({"ticker": ticker, "status":
+                                 "DONCHIAN_PER_ACTION_WINDOW_CLOSED"})
+                continue
+            from .market_session_runtime import current_window
+            proof = current_window(
+                current.date(), root=account_root, now=current)
+            if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
+                outcomes.append({"ticker": ticker, "status":
+                                 "DONCHIAN_NORMAL_NSE_SESSION_NOT_VERIFIED"})
+                continue
         if read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]:
             if order is not None and order["status"] in ("PENDING", "PARTIAL"):
                 broker.cancel(order, current, "GLOBAL_ENTRY_HALT")
