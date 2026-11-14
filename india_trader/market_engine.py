@@ -51,6 +51,12 @@ def _settings(**overrides):
     if values["intraday_strategy_version"] not in (
             LEGACY["intraday"], CANDIDATES["intraday"]):
         raise EngineError("INVALID_INTRADAY_PROFILE_VERSION")
+    if values["intraday_strategy_version"] == CANDIDATES["intraday"]:
+        # Top 25 execution shortlist is a strategy selection, not the old
+        # eight-symbol detailed-quote resource bound.
+        values["max_candidates"] = max(25, values["max_candidates"])
+        values["max_spread_pct"] = min(.12, values["max_spread_pct"])
+        values["min_price"] = max(100.0, values["min_price"])
     if any(not isinstance(values[k], int) or isinstance(values[k], bool) or values[k] < 1
            for k in ("broad_batch_size", "detailed_batch_size", "max_candidates",
                      "candidate_ttl_minutes")):
@@ -603,7 +609,11 @@ class ContinuousMarketEngine:
             last_signal = min(last_signal, LAST_NEW_SIGNAL)
         active = eligible and opening <= now.time() < closing
         if eligible and time(8, 30) <= now.time() < opening and \
-                self.state.get("premarket", {}).get("status") == "NOT_RUN":
+                (self.state.get("premarket", {}).get("status") == "NOT_RUN" or
+                 (self.settings["intraday_strategy_version"] ==
+                  __import__("india_trader.strategy_contracts",
+                             fromlist=["CANDIDATES"]).CANDIDATES["intraday"] and
+                  self.state.get("premarket", {}).get("status") == "BLOCKED")):
             self._premarket(now)
         broad = None
         detail = None
