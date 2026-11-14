@@ -130,6 +130,15 @@ class CachedManager:
                                     if bar['date'] <= end_day.isoformat()]}
 
 
+def _positional_due(root, day, now, cfg):
+    from .strategy_contracts import CANDIDATES
+    from .positional_momentum_scan import is_month_end
+    active = snapshot(root, "positional").get("active_strategy_version")
+    return (is_month_end(day, root=root, now=now) if
+            active == CANDIDATES["positional"] else
+            day.weekday() == cfg["positional"]["review_weekday"])
+
+
 def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None,
          ai_adapter=None, research_only=False, swing_only=False, as_of=None):
     root = Path(root)
@@ -182,8 +191,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             eligible = {strategy for strategy in requested
                         if cfg['automation_enabled'] and cfg[strategy]['enabled']
                         and _path(root, strategy).is_file()
-                        and (strategy != 'positional' or day.weekday() ==
-                             cfg['positional']['review_weekday'])}
+                        and (strategy != 'positional' or
+                             _positional_due(root, day, now, cfg))}
             staged_before = manifest.get('staging', {})
             if (manifest.get('status') == 'COMPLETE' and
                     not manifest['excluded'] and
@@ -257,7 +266,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             _save(manifest_path, manifest)
             return manifest
         def cached_history(ticker, cutoff):
-            if ticker == '^NSEI':
+            if ticker in ('^NSEI', '^NIFTY500'):
                 return fetch(ticker, cutoff)
             row = json.loads((folder / (ticker.replace('.', '_') + '.json')).read_text(encoding='utf-8'))
             if row['date'] < cutoff.isoformat():
@@ -275,7 +284,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         for strategy in (('swing',) if swing_only else ('swing', 'positional')):
             if not cfg['automation_enabled'] or not cfg[strategy]['enabled'] or not _path(root, strategy).is_file():
                 continue
-            if strategy == 'positional' and day.weekday() != cfg['positional']['review_weekday']:
+            if strategy == 'positional' and not _positional_due(root, day, now, cfg):
                 continue
             if incomplete and strategy != 'swing':
                 staged[strategy] = 'INCOMPLETE_UNIVERSE_NO_PAPER_STAGING'
@@ -303,7 +312,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                     max_signals=5, **common)
             else:
                 report = positional_scan.screen_positional(available,
-                    capital=held['initial_capital_inr'], paper_snapshot=held, **common)
+                    capital=held['initial_capital_inr'], paper_snapshot=held,
+                    root=root, **common)
             report['universe_coverage'] = coverage
             if incomplete and not partial_swing_allowed:
                 report['screen_status'] = report['status']
