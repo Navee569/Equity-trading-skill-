@@ -1,0 +1,144 @@
+"""Stage 3: exact corporate share adjustments reconcile with immutable fills."""
+from copy import deepcopy
+from datetime import datetime
+from fractions import Fraction
+from unittest import TestCase
+
+from india_trader.core import IST
+from india_trader.paper_accounting import reconcile
+from india_trader.strategy_contracts import CANDIDATES, stamp
+from india_trader.swing_corporate_adjust import (
+    CorporateNormalizationError, apply, multiplier)
+
+AT = datetime(2026, 11, 16, 8, 30, tzinfo=IST)
+PROFILE = CANDIDATES["swing"]
+
+
+def paper():
+    identity = "SWINGE|test-batch|ABC.NS"
+    position = {
+        "ticker": "ABC.NS", "instrument_id": "NSE:ABC-EQ",
+        "signal_id": identity,
+        "strategy_version": PROFILE,
+        "opened_at": "2026-11-13T09:21:00+05:30",
+        "quantity": 10, "sector": "TECH",
+        "cost_basis_inr": 10000.0, "average_cost_inr": 1000.0,
+        "entry_fees_inr": 0.0,
+        "stop_inr": 990.0, "trailing_stop_inr": 990.0,
+        "high_water_inr": 1020.0, "initial_fill_inr": 1000.0,
+        "initial_atr14": 5.0, "initial_risk_inr": 10.0,
+        "initial_stop_inr": 990.0, "catastrophe_stop_inr": 975.0,
+        "highest_completed_close_inr": 1010.0,
+    }
+    stamp(position, "swing")
+    order = {
+        "id": identity, "ticker": "ABC.NS", "side": "BUY",
+        "quantity": 10, "filled_quantity": 10,
+        "status": "FILLED", "reserved_inr": 0,
+        "signal_id": identity, "source_strategy": "swing",
+    }
+    stamp(order, "swing", source=position)
+    event = {
+        "kind": "SIMULATED_FILL", "order_id": identity,
+        "ticker": "ABC.NS", "quantity": 10,
+        "fill_price_inr": 1000, "notional_inr": 10000,
+        "fee_inr": 0, "at": "2026-11-13T09:21:00+05:30",
+        "paper_only": True,
+    }
+    stamp(event, "swing", source=order)
+    return {
+        "account_kind": "OVERNIGHT_PAPER",
+        "overnight_strategy": "swing", "portfolio_id": "overnight-swing",
+        "mode": "PAPER_ONLY", "orders_possible": False,
+        "active_strategy_version": PROFILE,
+        "initial_capital_inr": 100000, "cash_inr": 90000,
+        "realized_pnl_inr": 0, "positions": [position],
+        "orders": [order], "events": [event],
+        "trades": [], "blocked_signal_ids": [],
+    }
+
+
+def proof(kind="SPLIT", purpose="Equity shares split from Rs 10 to Rs 2"):
+    return {
+        "ex_date": "2026-11-16", "purpose": purpose,
+        "kind": kind, "sha256": "a" * 64,
+    }
+
+
+class CorporateMultiplierTests(TestCase):
+    def test_bonus_ratio_preserves_exact_entitlement(self):
+        self.assertEqual(multiplier("Bonus issue 1:1"),
+                         (Fraction(2, 1), "BONUS"))
+        self.assertEqual(multiplier("Bonus 1:2"),
+                         (Fraction(3, 2), "BONUS"))
+
+    def test_split_requires_explicit_old_and_new_face_values(self):
+        self.assertEqual(
+            multiplier("Sub-division of equity shares from Rs 10 to Rs 2"),
+            (Fraction(5, 1), "SPLIT"))
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "FACE_VALUES_UNVERIFIED"):
+            multiplier("Split 1:5")
+
+    def test_split_has_no_paper_cash_or_historical_fill_rewrite(self):
+        state = paper()
+        initial_events = deepcopy(state["events"])
+        initial_orders = deepcopy(state["orders"])
+        self.assertEqual(reconcile(state)["status"], "BALANCED")
+        outcome = apply(
+            state, state["positions"][0], when=AT, official=proof(),
+            provider_sha256="b" * 64, factor=Fraction(5, 1))
+        self.assertEqual(outcome["status"], "APPLIED")
+        self.assertEqual(state["positions"][0]["quantity"], 50)
+        self.assertEqual(state["positions"][0]["average_cost_inr"], 200)
+        self.assertEqual(state["positions"][0]["initial_stop_inr"], 198)
+        self.assertEqual(state["positions"][0]["cost_basis_inr"], 10000)
+        self.assertEqual(state["cash_inr"], 90000)
+        self.assertEqual(state["orders"], initial_orders)
+        self.assertEqual(state["events"][:-1], initial_events)
+        self.assertEqual(state["events"][-1]["kind"],
+                         "CORPORATE_SHARE_MULTIPLIER")
+        self.assertEqual(reconcile(state)["status"], "BALANCED")
+        repeat = apply(
+            state, state["positions"][0], when=AT, official=proof(),
+            provider_sha256="b" * 64, factor=Fraction(5, 1))
+        self.assertEqual(repeat["status"], "ALREADY_APPLIED")
+        self.assertEqual(state["positions"][0]["quantity"], 50)
+        self.assertEqual(len(state["events"]), 2)
+
+    def test_fractional_bonus_entitlement_is_not_rounded_into_cash(self):
+        state = paper()
+        state["positions"][0]["quantity"] = 3
+        state["orders"][0]["quantity"] = 3
+        state["orders"][0]["filled_quantity"] = 3
+        state["events"][0]["quantity"] = 3
+        state["events"][0]["notional_inr"] = 3000
+        state["positions"][0]["cost_basis_inr"] = 3000
+        state["positions"][0]["average_cost_inr"] = 1000
+        state["cash_inr"] = 97000
+        before = deepcopy(state)
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "FRACTIONAL_ENTITLEMENT"):
+            apply(state, state["positions"][0], when=AT,
+                  official=proof(kind="BONUS", purpose="Bonus issue 1:2"),
+                  provider_sha256="b" * 64, factor=Fraction(3, 2))
+        self.assertEqual(state, before)
+
+    def test_legacy_holding_is_not_changed(self):
+        state = paper()
+        state["positions"][0]["strategy_version"] = "swing-momentum-legacy-v1"
+        with self.assertRaises(CorporateNormalizationError):
+            apply(state, state["positions"][0], when=AT, official=proof(),
+                  provider_sha256="b" * 64, factor=Fraction(5, 1))
+
+    def test_after_nine_ist_will_not_rewrite_ledger(self):
+        state = paper()
+        before = deepcopy(state)
+        with self.assertRaisesRegex(
+                CorporateNormalizationError,
+                "CAPITAL_ADJUSTMENT_AFTER_PREOPEN_CUTOFF"):
+            apply(state, state["positions"][0],
+                  when=AT.replace(hour=9, minute=0),
+                  official=proof(), provider_sha256="b" * 64,
+                  factor=Fraction(5, 1))
+        self.assertEqual(state, before)
