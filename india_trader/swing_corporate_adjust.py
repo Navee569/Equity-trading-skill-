@@ -153,6 +153,41 @@ def adjusted_daily_history(rows, position):
             raise CorporateNormalizationError("CORPORATE_FACTOR_HISTORY_UNVERIFIED")
         seen.add(at)
         factor = Decimal(d) / Decimal(n)
+        # Before applying ANY split factor to old Upstox candles, determine
+        # whether the provider already adjusted them. The official dated
+        # NSE bhavcopy gives the actual (unadjusted) pre-ex closing price.
+        # Without that independent anchor, avoid a second artificial split.
+        prior = [row for row in result if date.fromisoformat(row["date"]) < at]
+        if not prior:
+            continue  # the fetched EOD range is already wholly post-event
+        saved_day = item.get("official_pre_ex_session")
+        saved_sha = item.get("official_pre_ex_bhav_sha256")
+        saved_close = item.get("official_pre_ex_close")
+        if (not isinstance(saved_day, str) or
+                not isinstance(saved_sha, str) or
+                len(saved_sha) != 64):
+            raise CorporateNormalizationError("OFFICIAL_PRE_EX_BHAV_PROOF_REQUIRED")
+        try:
+            previous_day = date.fromisoformat(saved_day)
+            official_close = dec(saved_close)
+        except (ValueError, TypeError) as exc:
+            raise CorporateNormalizationError("OFFICIAL_PRE_EX_CLOSE_INVALID") from exc
+        if previous_day >= at or official_close <= 0:
+            raise CorporateNormalizationError("OFFICIAL_PRE_EX_CLOSE_INVALID")
+        found = [row for row in result if row.get("date") == saved_day]
+        if len(found) != 1:
+            raise CorporateNormalizationError("PROVIDER_PRE_EX_SESSION_CANDLE_MISSING")
+        actual = dec(found[0]["close"])
+        tolerance = max(Decimal(".02"), official_close * Decimal(".0002"))
+        raw_match = abs(actual - official_close) <= tolerance
+        adjusted_match = abs(actual - official_close * factor) <= tolerance
+        if raw_match == adjusted_match:
+            # False/false = unverifiable feed. True/true = ambiguous.
+            raise CorporateNormalizationError("UPSTOX_CORPORATE_HISTORY_MODE_UNVERIFIED")
+        if adjusted_match:
+            continue  # provider had already adjusted this date and older bars
+        # Proven raw unadjusted history: multiply *earlier* daily prices by
+        # split/bonus factor and volume by inverse factor. Never mutate raw.
         for candle in result:
             if not isinstance(candle, dict) or not isinstance(
                     candle.get("date"), str):
