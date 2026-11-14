@@ -78,10 +78,14 @@ def signed_fixture(tmp_path, docs=None):
         file=files/(kind.lower()+".json")
         file.write_bytes(canonical(source))
         raw=file.read_bytes()
+        issuer=files/(kind.lower()+".issuer-raw.json")
+        issuer.write_bytes(raw)
         documents.append({
             "kind":kind,
             "path":"raw/"+file.name,
             "sha256":sha256(raw).hexdigest(),
+            "original_raw_path":"raw/"+issuer.name,
+            "original_raw_sha256":sha256(issuer.read_bytes()).hexdigest(),
             "publisher":"NSE historical fixture",
             "source_locator":"https://example.invalid/official-archive/"+kind,
             "published_at":"2026-11-13T18:00:00+05:30",
@@ -249,10 +253,14 @@ def test_f10_many_signed_archive_chunks_combine_unique_stock_histories(tmp_path)
         }]}}
     part=root/"raw/daily_stock_part_001.json"
     part.write_bytes(canonical(source))
+    part_raw=root/"raw/daily_stock_part_001.issuer-raw.json"
+    part_raw.write_bytes(part.read_bytes())
     original=next(x for x in doc["documents"]
                   if x["kind"]=="DAILY_OHLCV")
     receipt={**original,"path":"raw/daily_stock_part_001.json",
-             "sha256":sha256(part.read_bytes()).hexdigest()}
+             "sha256":sha256(part.read_bytes()).hexdigest(),
+             "original_raw_path":"raw/daily_stock_part_001.issuer-raw.json",
+             "original_raw_sha256":sha256(part_raw.read_bytes()).hexdigest()}
     doc["documents"].append(receipt)
     payload={k:v for k,v in doc.items() if k!="attestation"}
     doc["attestation"]["signature_base64"]=base64.b64encode(
@@ -264,8 +272,12 @@ def test_f10_many_signed_archive_chunks_combine_unique_stock_histories(tmp_path)
     # A second signed partition that repeats the ticker is rejected.
     part2=root/"raw/daily_stock_part_002.json"
     part2.write_bytes(canonical(source))
+    part2_raw=root/"raw/daily_stock_part_002.issuer-raw.json"
+    part2_raw.write_bytes(part2.read_bytes())
     repeated={**receipt,"path":"raw/daily_stock_part_002.json",
-              "sha256":sha256(part2.read_bytes()).hexdigest()}
+              "sha256":sha256(part2.read_bytes()).hexdigest(),
+              "original_raw_path":"raw/daily_stock_part_002.issuer-raw.json",
+              "original_raw_sha256":sha256(part2_raw.read_bytes()).hexdigest()}
     doc["documents"].append(repeated)
     payload={k:v for k,v in doc.items() if k!="attestation"}
     doc["attestation"]["signature_base64"]=base64.b64encode(
@@ -274,3 +286,11 @@ def test_f10_many_signed_archive_chunks_combine_unique_stock_histories(tmp_path)
     duplicated=AuditedArchive(root,manifest,trust)
     with pytest.raises(SourceAuditError,match="DUPLICATE_ARCHIVED_DAILY_TICKER"):
         duplicated.content("DAILY_OHLCV")
+
+
+def test_f10_mutated_original_issuer_receipt_is_rejected(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    raw=root/"raw/membership.issuer-raw.json"
+    raw.write_bytes(raw.read_bytes()+b"CRYPTOGRAPHIC_ORIGIN_MISMATCH")
+    with pytest.raises(SourceAuditError,match="RAW_EXCHANGE_RECEIPT_SHA"):
+        AuditedArchive(root,manifest,trust)
