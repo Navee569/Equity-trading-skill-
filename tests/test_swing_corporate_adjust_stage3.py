@@ -63,6 +63,9 @@ def proof(kind="SPLIT", purpose="Equity shares split from Rs 10 to Rs 2"):
     return {
         "ex_date": "2026-11-16", "purpose": purpose,
         "kind": kind, "sha256": "a" * 64,
+        "pre_ex_session": "2026-11-13",
+        "pre_ex_close": 1000,
+        "pre_ex_bhav_sha256": "c" * 64,
     }
 
 
@@ -172,6 +175,34 @@ class CorporateMultiplierTests(TestCase):
         self.assertEqual(adjusted[0]["volume"], 50000)
         self.assertEqual(adjusted[1], candle[1])
         self.assertEqual(candle, saved)
+
+    def test_already_adjusted_upstox_candles_are_never_adjusted_twice(self):
+        state = paper()
+        apply(state, state["positions"][0], when=AT, official=proof(),
+              provider_sha256="b" * 64, factor=Fraction(5, 1))
+        candles = [
+            {"date": "2026-11-13", "open": 198, "high": 202,
+             "low": 196, "close": 200, "volume": 50000},
+            {"date": "2026-11-16", "open": 195, "high": 203,
+             "low": 190, "close": 200, "volume": 50000},
+        ]
+        result = adjusted_daily_history(candles, state["positions"][0])
+        self.assertEqual(result, candles)
+
+    def test_unknown_provider_corporate_price_mode_blocks_eod_math(self):
+        state = paper()
+        apply(state, state["positions"][0], when=AT, official=proof(),
+              provider_sha256="b" * 64, factor=Fraction(5, 1))
+        candles = [
+            {"date": "2026-11-13", "open": 720, "high": 725,
+             "low": 710, "close": 718, "volume": 10000},
+            {"date": "2026-11-16", "open": 195, "high": 203,
+             "low": 190, "close": 200, "volume": 50000},
+        ]
+        with self.assertRaisesRegex(
+                CorporateNormalizationError,
+                "UPSTOX_CORPORATE_HISTORY_MODE_UNVERIFIED"):
+            adjusted_daily_history(candles, state["positions"][0])
 
     def test_missing_or_duplicated_factor_proof_never_adjusts_prices(self):
         state = paper()
