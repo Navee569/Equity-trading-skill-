@@ -292,6 +292,65 @@ def upstox_quote(ticker, token=None):
             "bid_quantity": bid_quantity, "ask_quantity": ask_quantity}
 
 
+def upstox_nifty500_index_quote(token=None, *, now=None, opener=None):
+    """Strict read-only NIFTY 500 index quote for Gemini ORB entry brake.
+
+    The ordinary equity quote adapter rejects index identities. This uses
+    the SAME exact Nifty 500 NSE_INDEX instrument key used by authenticated
+    Upstox historical benchmark, not Nifty 50 or Yahoo estimates. A quote
+    without a real dated market trade cannot authorize an intraday BUY.
+    """
+    from .core import IST
+    token = token or get_credential("UPSTOX_ANALYTICS_TOKEN")
+    if not token or any(char.isspace() for char in token):
+        raise DataError("UPSTOX_NIFTY500_INDEX_TOKEN_UNAVAILABLE")
+    key = "NSE_INDEX|Nifty 500"
+    url = ("https://api.upstox.com/v3/market-quote/quotes?" +
+           urllib.parse.urlencode({"instrument_key": key}))
+    req = urllib.request.Request(
+        url, headers={**UPSTOX_HEADERS, "Authorization": "Bearer " + token})
+    connect = opener or urllib.request.urlopen
+    try:
+        with connect(req, timeout=15) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+    except (OSError, TimeoutError, ValueError) as exc:
+        raise DataError("UPSTOX_NIFTY500_LIVE_INDEX_UNAVAILABLE") from exc
+    if not 12 <= len(raw) <= MAX_RESPONSE:
+        raise DataError("UPSTOX_NIFTY500_LIVE_INDEX_INVALID_RESPONSE")
+    try:
+        doc = json.loads(raw)
+        if doc.get("status") != "success" or not isinstance(
+                doc.get("data"), dict):
+            raise ValueError("INDEX_API_SCHEMA_INVALID")
+        matches = [item for k, item in doc["data"].items()
+                   if k.startswith("NSE_INDEX:") and
+                   isinstance(item, dict) and
+                   item.get("instrument_token") == key]
+        if len(matches) != 1:
+            raise ValueError("NIFTY500_INDEX_IDENTITY_UNVERIFIED")
+        item = matches[0]
+        price = float(item["last_price"])
+        previous = float(item["prev_close_price"])
+        timestamp = datetime.fromtimestamp(
+            int(item["last_trade_time"]) / 1000, IST)
+        current = datetime.now(IST) if now is None else now.astimezone(IST)
+        age = (current-timestamp).total_seconds()
+        if (not math.isfinite(price) or not math.isfinite(previous) or
+                price <= 0 or previous <= 0 or
+                timestamp.date() != current.date() or
+                not 0 <= age <= 10):
+            raise ValueError("NIFTY500_INDEX_QUOTE_NOT_FRESH")
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        raise DataError("UPSTOX_NIFTY500_LIVE_INDEX_NOT_VERIFIED") from exc
+    return {
+        "ticker": "^NIFTY500", "provider": "UPSTOX",
+        "price": price, "prev_close": previous,
+        "time": timestamp.isoformat(), "age_seconds": round(age, 2),
+        "entry_ready": True, "currency": "INR",
+        "instrument_key": key, "paper_only": True, "orders_possible": False,
+    }
+
+
 def fyers_quote(ticker, app_id=None, token=None):
     """Read one FYERS v3 data quote; reject missing identity or trade time."""
     if not ticker.endswith(".NS") or symbol(ticker, "NSE") != ticker:
