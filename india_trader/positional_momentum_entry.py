@@ -175,6 +175,18 @@ def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
         elif (pending.get("reason") in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")
               and reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")):
             broker.cancel(pending, now, "LATER_EOD_RISK_POLICY_SUPERSEDES_REMAINDER")
+        elif (reason in ("EOD_STRUCTURAL_STOP", "EOD_MEMBERSHIP_EXIT",
+                        "EOD_SURVEILLANCE_EXIT") and
+              (pending.get("reason") in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")
+               or str(pending.get("reason", "")).startswith("POSITIONAL_MONTHLY_"))):
+            # A full mandatory exit must supersede a smaller risk-off trim
+            # or old monthly rebalance SELL, including after partial fills.
+            broker.cancel(pending, now, "TERMINAL_EOD_EXIT_OVERRIDES_PARTIAL_SELL")
+        elif (pending.get("reason") in (
+                "EOD_STRUCTURAL_STOP", "EOD_MEMBERSHIP_EXIT",
+                "EOD_SURVEILLANCE_EXIT") and
+              reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")):
+            return pending  # an active full exit already dominates a trim
         else:
             raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
     if reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM") and not evidence_date:
