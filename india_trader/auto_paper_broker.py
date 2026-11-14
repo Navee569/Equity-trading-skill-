@@ -329,6 +329,22 @@ class LocalPaperBroker:
                     order["pending_reason"] = reason
                     return None
                 qty = min(qty, permitted)
+        if (order["side"] == "BUY" and
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"):
+            from .strategy_contracts import CANDIDATES
+            if order.get("strategy_version") == CANDIDATES["swing"]:
+                from .swing_donchian_entry import fill_room as swing_room
+                try:
+                    allowed, reason = swing_room(
+                        self.state, self, order, now, quote, px, qty,
+                        session_root=self.settings.get("session_root", "."))
+                except ValueError as exc:
+                    order["pending_reason"] = str(exc)
+                    return None
+                if allowed < 1:
+                    order["pending_reason"] = reason
+                    return None
+                qty = min(qty, allowed)
         gross = money(px * qty)
         if self.settings.get("cost_schedule"):
             from .paper_costs import fill_charges
@@ -388,6 +404,45 @@ class LocalPaperBroker:
                             order["pending_reason"] = (
                                 reason if second == 0 else
                                 "FEE_ADJUSTED_CONCENTRATION_RECHECK_REQUIRED")
+                            return None
+                except ValueError as exc:
+                    order["pending_reason"] = str(exc)
+                    return None
+        if (order["side"] == "BUY" and
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"):
+            from .strategy_contracts import CANDIDATES
+            if order.get("strategy_version") == CANDIDATES["swing"]:
+                from .swing_donchian_entry import fill_room as swing_room
+                try:
+                    allowed, reason = swing_room(
+                        self.state, self, order, now, quote, px, qty,
+                        session_root=self.settings.get("session_root", "."),
+                        fee_budget=fee)
+                    if allowed < 1:
+                        order["pending_reason"] = reason
+                        return None
+                    if allowed < qty:
+                        qty = allowed
+                        gross = money(px * qty)
+                        if self.settings.get("cost_schedule"):
+                            charges = fill_charges(
+                                self.settings["cost_schedule"], "BUY", gross,
+                                prior_brokerage, order["filled_quantity"] == 0,
+                                prior_notional)
+                            fee = dec(charges["total_inr"])
+                        else:
+                            fee = money(gross * dec(self.settings[
+                                "modeled_cost_bps_per_side"]) / 10000 +
+                                dec(self.settings["fixed_fee_inr_per_fill"]))
+                            charges = {"other_inr": float(fee),
+                                       "total_inr": float(fee)}
+                        second, reason = swing_room(
+                            self.state, self, order, now, quote, px, qty,
+                            session_root=self.settings.get("session_root", "."),
+                            fee_budget=fee)
+                        if second < qty:
+                            order["pending_reason"] = (reason if second == 0
+                                else "SWING_FEE_ADJUSTED_RECHECK_REQUIRED")
                             return None
                 except ValueError as exc:
                     order["pending_reason"] = str(exc)
