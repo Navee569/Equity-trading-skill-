@@ -160,17 +160,28 @@ def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
             broker.cancel(pending, now, "STRUCTURAL_EOD_EXIT_SUPERSEDES_TRIM")
         elif pending.get("reason") in terminal:
             return pending  # never downgrade an outstanding terminal exit
-        elif (pending.get("reason") == reason and
-              pending["quantity"] - pending["filled_quantity"] >= qty):
-            return pending
+        elif pending.get("reason") == reason:
+            remaining = pending["quantity"] - pending["filled_quantity"]
+            if remaining >= qty:
+                return pending
+            # Verified daily risk has increased. Cancel only the still
+            # unfilled remainder; an already recorded partial fill stays
+            # immutable and the next order covers only still-held shares.
+            if reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM"):
+                broker.cancel(pending, now, "LATER_EOD_RISK_SUPERSEDES_REMAINDER")
+            else:
+                raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
+        elif (pending.get("reason") in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")
+              and reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")):
+            broker.cancel(pending, now, "LATER_EOD_RISK_POLICY_SUPERSEDES_REMAINDER")
         else:
             raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
-    if reason == "EOD_REGIME_TRIM" and not evidence_date:
+    if reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM") and not evidence_date:
         raise MorningEntryError("DATED_RISK_OFF_EOD_PROOF_REQUIRED")
     # A daily risk-off reduction may recur after partial fills or renewed
     # equity drift. Its intent must be unique per proven EOD session, while
     # full structural exits remain one-way for the life of this holding.
-    event_key = (reason + "|" + evidence_date if reason == "EOD_REGIME_TRIM"
+    event_key = (reason + "|" + evidence_date if reason in ("EOD_REGIME_TRIM", "EOD_SECTOR_TRIM")
                  else reason)
     order_id = ("POSITIONALM|" + position["signal_id"] + "|" +
                 event_key + "|" + position["opened_at"])
