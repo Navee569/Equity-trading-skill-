@@ -170,6 +170,24 @@ class BrokerPaperLedgerRegressions(TestCase):
         self.assertEqual(submitted["status"], "PENDING")
         self.assertIn("INDEX", submitted["pending_reason"])
 
+    def test_order_cannot_fill_after_original_five_minute_signal_expires(self):
+        state = ledger()
+        broker = LocalPaperBroker(state, settings())
+        submitted = broker.submit(order(), AT)
+        with self.source_patches():
+            outcome = broker.fill(
+                submitted, AT+timedelta(minutes=5), quote(), 10000,
+                "2026-11-16T09:40:00+05:30")
+        self.assertIsNone(outcome)
+        self.assertEqual(submitted["status"], "CANCELLED")
+        self.assertEqual(submitted["filled_quantity"], 0)
+        self.assertEqual(state["cash_inr"], 100000.0)
+        self.assertEqual(state["positions"], [])
+        self.assertEqual([e["kind"] for e in state["events"]],
+                         ["SUBMITTED", "CANCELLED"])
+        self.assertEqual(state["events"][-1]["reason"],
+                         "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
+
     def test_replaced_nightly_watchlist_never_changes_existing_order(self):
         state = ledger()
         broker = LocalPaperBroker(state, settings())
