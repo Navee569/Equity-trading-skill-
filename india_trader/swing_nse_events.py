@@ -125,7 +125,7 @@ def _event_rows(raw, doc, route, first, last):
         else:
             at = _day(record.get("date", record.get("eventDate")))
             purpose = record.get("purpose")
-            description = record.get("description", "")
+            description = record.get("description", record.get("bm_desc", ""))
         if not first <= at <= last:
             raise EventEvidenceError("NSE_EVENT_OUTSIDE_REQUEST_WINDOW")
         if not isinstance(purpose, str) or not 2 <= len(purpose) <= 5000 or (
@@ -171,7 +171,8 @@ def _session_horizon(start, *, now, root):
             if len(days) == 3:
                 return days
         elif ("unverified" in str(reason).lower() or
-              "not verified" in str(reason).lower()):
+              "not verified" in str(reason).lower() or
+              "unavailable" in str(reason).lower()):
             raise EventEvidenceError("NSE_FUTURE_SESSION_HOLIDAYS_UNVERIFIED")
         cursor += timedelta(days=1)
     raise EventEvidenceError("NSE_FUTURE_TRADING_SESSIONS_UNAVAILABLE")
