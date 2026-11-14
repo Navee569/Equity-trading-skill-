@@ -259,3 +259,34 @@ def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
         100 - original_entry_fee - sold["fee_inr"], 2)
     assert ledger["events"][-1][EVENT_FIELD] == POLICY
     assert reconcile(ledger)["cash_inr"] == ledger["cash_inr"]
+
+
+def test_unmarked_existing_pending_sell_keeps_legacy_fee_estimate():
+    doc = state("intraday")
+    existing = submitted("intraday", "SELL", oid="legacy-pending-sell")
+    existing["status"] = "PENDING"
+    original = [dict(row) for row in doc["events"]]
+    expected = fill_charges(DELIVERY_SCHEDULE, "SELL", 1000)
+    quoted = anticipated_fees(
+        doc, "intraday", CANDIDATES["intraday"], "SELL",
+        "TEST.NS", 10, 100, AT, DELIVERY_SCHEDULE,
+        existing_order=existing)
+    assert quoted == expected
+    assert doc["events"] == original
+
+
+def test_stage5_pending_sell_quote_accounts_for_prior_brokerage_and_dp():
+    doc = state("swing")
+    existing = submitted("swing", "SELL", oid="partial-sell")
+    existing["status"] = "PARTIAL"
+    existing[EVENT_FIELD] = POLICY
+    first = post(doc, existing, 10, 100)
+    estimate = anticipated_fees(
+        doc, "swing", CANDIDATES["swing"], "SELL", "TEST.NS",
+        5, 100, AT + timedelta(seconds=1), DELIVERY_SCHEDULE,
+        existing_order=existing)
+    actual = post(doc, existing, 5, 100, AT + timedelta(seconds=1))
+    assert first["dp_inr"] == 20
+    assert estimate == actual
+    assert actual["dp_inr"] == 0
+    assert actual["brokerage_inr"] == 0
