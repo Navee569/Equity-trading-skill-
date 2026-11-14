@@ -309,3 +309,35 @@ def test_incorrect_v1_active_policy_is_not_silently_replaced():
     with pytest.raises(PolicyMigrationError,match="PREMIGRATION_ACTIVE"):
         migrate_policy_metadata(state,now=AT)
     assert state==before
+
+
+def test_explicit_intraday_cli_migrates_only_policy_metadata(tmp_path):
+    from india_trader.paper_lifecycle import _save, _state
+    target=Path(tmp_path)/"trader/state/paper-lifecycle.json"
+    original=_blank({"initial_capital_inr":30000})
+    original["active_strategy_version"]=CANDIDATES["intraday"]
+    original["active_policy_versions"]=contract(
+        "intraday",CANDIDATES["intraday"])
+    _save(target,original)
+    financial_before=financial_fingerprint(original)
+    report=migrate_file(tmp_path,"intraday",apply=True,now=AT)
+    assert report["status"]=="APPLIED"
+    stored=json.loads(target.read_text(encoding="utf8"))
+    assert financial_fingerprint(stored)==financial_before
+    assert stored["paper_policy_schema_version"]==2
+    assert stored["active_policy_versions"]["cost_policy_version"]==POLICY
+    checked=_state(target,{"initial_capital_inr":30000})
+    assert checked["initial_capital_inr"]==30000
+    assert checked["cash_inr"]==30000
+    assert checked["orders_possible"] is False
+    assert validate_registry(checked,"intraday")
+
+
+def test_migration_output_path_symlink_parent_refused(tmp_path):
+    real=tmp_path/"real"
+    real.mkdir()
+    initialize(real,"swing",100000,now=AT)
+    alias=tmp_path/"alias"
+    alias.symlink_to(real,target_is_directory=True)
+    with pytest.raises(PolicyMigrationError,match="SYMLINK"):
+        migrate_file(alias,"swing",apply=True,now=AT)
