@@ -51,6 +51,12 @@ def _market_index(lifecycle, now, official_close):
     current = dec(index["price"])
     if current <= 0 or dec(official_close) <= 0:
         raise ORBGeminiError("ORB_LIVE_NIFTY500_INDEX_INVALID")
+    # The prior completed benchmark close and broker's prev-close quote
+    # must be the same index and session, not merely a symbol label.
+    broker_previous = dec(index.get("prev_close"))
+    if (broker_previous <= 0 or
+            abs(broker_previous/dec(official_close)-1) > Decimal(".001")):
+        raise ORBGeminiError("ORB_NIFTY500_PREVIOUS_CLOSE_DISAGREES")
     if current/dec(official_close)-1 <= Decimal("-.015"):
         raise ORBGeminiError("ORB_INDEX_FELL_MORE_THAN_1_5PCT")
     return {"at": stamp.isoformat(), "price": float(current),
