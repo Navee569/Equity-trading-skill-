@@ -150,7 +150,7 @@ def sizing(state, broker, plan, quote):
         gross = money(expected * qty)
         charge = dec(anticipated_fees(
             state, "swing", CANDIDATES["swing"], "BUY", plan["ticker"],
-            qty, expected, datetime.fromisoformat(quote["time"]),
+            qty, maximum, datetime.fromisoformat(quote["time"]),
             fees)["total_inr"])
         per_unit = money(expected + (charge + Decimal("2")) / qty +
                          Decimal(".01"))
