@@ -268,6 +268,13 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["alerts"].append({"ticker": ticker,
                                           "status": "DATA_UNAVAILABLE"})
                 try:
+                    from .strategy_contracts import CANDIDATES
+                    if (strategy == "positional" and
+                            position.get("strategy_version") ==
+                            CANDIDATES["positional"]):
+                        metric["outcome"] = "EOD_ONLY_QUOTE_UNAVAILABLE"
+                        _complete_latency(metric, position_started)
+                        continue
                     # A witnessed crossing must survive a later quote outage.
                     # This path ONLY stages a SELL intent, never a fill.
                     journal_started = tick()
