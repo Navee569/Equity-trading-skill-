@@ -290,3 +290,19 @@ def test_stage5_pending_sell_quote_accounts_for_prior_brokerage_and_dp():
     assert estimate == actual
     assert actual["dp_inr"] == 0
     assert actual["brokerage_inr"] == 0
+
+
+def test_missing_old_dp_components_never_block_new_protective_sell():
+    doc = state("positional")
+    old = {"kind": "SIMULATED_FILL", "order_id": "old-sell",
+           "ticker": "TEST.NS", "at": AT.isoformat(),
+           "quantity": 1, "fill_price_inr": 100,
+           "notional_inr": 100, "fee_inr": 8.0}
+    doc["events"].append(old.copy())
+    candidate = submitted("positional", "SELL", oid="new-exit")
+    candidate[EVENT_FIELD] = POLICY
+    fee = executed_order_fees(
+        doc, candidate, 10, 100, AT + timedelta(seconds=1),
+        DELIVERY_SCHEDULE)
+    assert fee["dp_inr"] == 20
+    assert doc["events"] == [old]
