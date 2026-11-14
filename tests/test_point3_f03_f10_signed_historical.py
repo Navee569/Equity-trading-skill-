@@ -1,0 +1,237 @@
+"""F03/F10: independently trust-anchored archival source regression fixtures.
+
+No network, live trading, credentials or user portfolio access. Synthetic
+archives cannot validate economic alpha. Codex must execute the suite.
+"""
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+import base64
+import json
+
+import pytest
+
+from india_trader.core import IST
+from india_trader.gemini_point3_provenance import (
+    AuditedArchive, SourceAuditError, canonical, clock, digest)
+from india_trader.gemini_point3_signal_research import (
+    Point3Dataset, HistoricalSignalError, _release, _baseline_intraday,
+    _stock_inventory, independently_generate)
+
+DAY1 = "2026-11-12"
+DAY2 = "2026-11-13"
+NAMES = [f"MOCK{i:03d}.NS" for i in range(500)]
+SOURCES = (
+    "MEMBERSHIP","NSE_CALENDAR","DAILY_OHLCV","NSE_ELIGIBILITY",
+    "CORPORATE_ADJUSTMENTS","FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1")
+CLOCK = "2026-11-14T17:00:00+05:30"
+SIGNED = "2026-11-14T18:00:00+05:30"
+
+
+def synthetic_documents():
+    return {
+        "MEMBERSHIP":{"schema":1,"kind":"MEMBERSHIP","events":[{
+            "observed_at":"2026-11-11T18:00:00+05:30",
+            "effective_date":"2026-11-11",
+            "original_source_sha256":"f"*64,
+            "members":NAMES,
+        }]},
+        "NSE_CALENDAR":{"schema":1,"kind":"NSE_CALENDAR","sessions":[{
+            "date":DAY1,"kind":"NORMAL",
+            "published_at":"2026-01-01T18:00:00+05:30"},
+            {"date":DAY2,"kind":"NORMAL",
+             "published_at":"2026-01-01T18:00:00+05:30"},
+        ]},
+        "DAILY_OHLCV":{"schema":1,"kind":"DAILY_OHLCV","series":{
+            "^NIFTY500":[],"^NSEI":[],"^INDIAVIX":[]}},
+        "NSE_ELIGIBILITY":{"schema":1,"kind":"NSE_ELIGIBILITY","sessions":{}},
+        "CORPORATE_ADJUSTMENTS":{
+            "schema":1,"kind":"CORPORATE_ADJUSTMENTS","sessions":{}},
+        "FIVE_MINUTE_OHLCV":{
+            "schema":1,"kind":"FIVE_MINUTE_OHLCV","sessions":{}},
+        "EXECUTABLE_LEVEL1":{
+            "schema":1,"kind":"EXECUTABLE_LEVEL1","sessions":{}},
+    }
+
+
+def signed_fixture(tmp_path, docs=None):
+    cryptography=pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey)
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,PublicFormat)
+    private=Ed25519PrivateKey.generate()
+    public=private.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+    root=tmp_path/"archive"
+    root.mkdir()
+    files=root/"raw"
+    files.mkdir()
+    trust_dir=tmp_path/"independent-trust"
+    trust_dir.mkdir()
+    trust_path=trust_dir/"auditors.json"
+    trust_path.write_text(json.dumps({
+        "schema":1,"reviewers":{"independent-qa":public.hex()}}),
+        encoding="utf8")
+    documents=[]
+    for kind,source in sorted((docs or synthetic_documents()).items()):
+        file=files/(kind.lower()+".json")
+        file.write_bytes(canonical(source))
+        raw=file.read_bytes()
+        documents.append({
+            "kind":kind,
+            "path":"raw/"+file.name,
+            "sha256":sha256(raw).hexdigest(),
+            "publisher":"NSE historical fixture",
+            "source_locator":"https://example.invalid/official-archive/"+kind,
+            "published_at":"2026-11-13T18:00:00+05:30",
+            "retrieved_at":CLOCK,
+            "covered_through":DAY2,
+            "original_format":"NORMALIZED_JSON_WITH_RAW_RECEIPT",
+            "review_note":"Synthetic test - signer independently inspects source",
+        })
+    payload={
+        "schema":1,"mode":"PAPER_ONLY",
+        "dataset":"synthetic-source-regression",
+        "documents":documents,
+    }
+    signature=private.sign(canonical(payload))
+    payload["attestation"]={
+        "reviewer":"independent-qa",
+        "signed_at":SIGNED,
+        "signature_base64":base64.b64encode(signature).decode("ascii"),
+    }
+    path=root/"manifest.json"
+    path.write_bytes(canonical(payload))
+    return root,path,trust_path,private
+
+
+def test_f10_signed_seven_source_archive_reconciles_original_file_bytes(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    archive=AuditedArchive(root,manifest,trust)
+    assert archive.audit_summary()["status"]==(
+        "EXTERNAL_REVIEWER_SIGNATURE_AND_SOURCE_BYTES_VERIFIED")
+    assert set(archive.documents)==set(SOURCES)
+    assert archive.content("MEMBERSHIP")["events"][0]["members"]==NAMES
+    assert archive.receipt("NSE_CALENDAR")["sha256"]==sha256(
+        (root/"raw/nse_calendar.json").read_bytes()).hexdigest()
+    assert archive.audit_summary()["paper_only"] is True
+    assert "REVIEWER_SIGNATURE_IS_NOT_AN_EXCHANGE_SIGNATURE" in (
+        archive.audit_summary()["limitations"])
+
+
+def test_f10_changed_original_archive_bytes_rejected_without_silent_repair(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    source=root/"raw/nse_calendar.json"
+    original=source.read_bytes()
+    source.write_bytes(original+b" ")
+    with pytest.raises(SourceAuditError,match="SIGNED_SOURCE_HASH"):
+        AuditedArchive(root,manifest,trust)
+    assert source.read_bytes()==original+b" "
+
+
+def test_f10_self_signed_or_untrusted_manifest_not_accepted(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    keys=json.loads(trust.read_text())
+    keys["reviewers"]={}
+    trust.write_text(json.dumps(keys),encoding="utf8")
+    with pytest.raises(SourceAuditError,match="NOT_IN_INDEPENDENT_TRUST"):
+        AuditedArchive(root,manifest,trust)
+
+
+def test_f10_tampered_signed_manifest_is_rejected(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    body=json.loads(manifest.read_text(encoding="utf8"))
+    body["dataset"]="falsified-dataset"
+    manifest.write_text(json.dumps(body),encoding="utf8")
+    with pytest.raises(SourceAuditError,match="SIGNATURE_INVALID"):
+        AuditedArchive(root,manifest,trust)
+
+
+def test_f10_trust_anchor_must_not_be_bundled_with_signed_archives(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    inside=root/"fake-trusted-reviewers.json"
+    inside.write_bytes(trust.read_bytes())
+    with pytest.raises(SourceAuditError,match="OUTSIDE_SOURCE_ARCHIVE"):
+        AuditedArchive(root,manifest,inside)
+
+
+def test_f10_duplicate_source_partition_rejected(tmp_path):
+    root,manifest,trust,private=signed_fixture(tmp_path)
+    payload=json.loads(manifest.read_text(encoding="utf8"))
+    duplicate=deepcopy(payload["documents"][0])
+    payload["documents"].append(duplicate)
+    unsigned={k:v for k,v in payload.items() if k!="attestation"}
+    payload["attestation"]["signature_base64"]=base64.b64encode(
+        private.sign(canonical(unsigned))).decode()
+    manifest.write_bytes(canonical(payload))
+    with pytest.raises(SourceAuditError,match="DUPLICATE_ORIGINAL_SOURCE_FILE"):
+        AuditedArchive(root,manifest,trust)
+
+
+def test_f03_missing_asof_completed_stock_history_is_not_fabricated(tmp_path):
+    root,manifest,trust,_=signed_fixture(tmp_path)
+    data=Point3Dataset(AuditedArchive(root,manifest,trust))
+    assert data.members_at(datetime.fromisoformat(
+        "2026-11-12T09:15:00+05:30"))==tuple(NAMES)
+    with pytest.raises(HistoricalSignalError,
+                       match="MISSING_HISTORICAL_STOCK_OR_INDEX_SERIES"):
+        independently_generate(data)
+
+
+def test_f03_future_split_adjustment_cannot_leak_into_prior_signals():
+    source={
+        "available_at":"2026-11-12T16:30:00+05:30",
+        "adjustment_known_at":"2026-11-20T16:30:00+05:30",
+    }
+    with pytest.raises(HistoricalSignalError,
+                       match="FUTURE_PRICE_OR_CORPORATE_ACTION"):
+        _release(source,datetime.fromisoformat(
+            "2026-11-12T18:30:00+05:30"))
+
+
+def test_f03_date_of_membership_must_be_observed_before_buy_decision(tmp_path):
+    docs=synthetic_documents()
+    docs["MEMBERSHIP"]["events"][0]["observed_at"]=(
+        "2026-11-12T18:00:00+05:30")
+    root,manifest,trust,_=signed_fixture(tmp_path,docs)
+    data=Point3Dataset(AuditedArchive(root,manifest,trust))
+    with pytest.raises(HistoricalSignalError,
+                       match="NO_POINT_IN_TIME_NIFTY500_MEMBERSHIP"):
+        data.members_at(datetime.fromisoformat(
+            "2026-11-12T09:20:00+05:30"))
+
+
+def test_f03_preserved_baseline_orb_requires_actual_five_minute_breakout():
+    data=type("ReadOnlyDataset",(),{})()
+    data.five_min={DAY1:{NAMES[0]:[
+        {"timestamp":f"{DAY1}T09:{minute:02}:00+05:30",
+         "high":h,"low":l,"close":c,"volume":1000}
+        for minute,h,l,c in (
+            (15,100,99,99.8),(20,100.1,99.5,100),
+            (25,100,99.4,99.9),(30,101.5,100.0,101.2))]}}
+    signal=_baseline_intraday(data,date.fromisoformat(DAY1),[NAMES[0]])
+    assert len(signal)==1
+    assert signal[0]["ticker"]==NAMES[0]
+    assert signal[0]["signal_at"]==f"{DAY1}T09:35:00+05:30"
+    assert signal[0]["signal_source"]=="PINNED_MARKET_SCANNER_ORB_HIT"
+
+
+def test_f03_prior_fill_costs_impact_subsequent_sizing_cash():
+    class PaperTape:
+        sleeves={"intraday":10000,"swing":10000,"positional":10000}
+        @staticmethod
+        def validated_fills(label):
+            return [{
+                "fill_id":"first", "order_id":"order1",
+                "ticker":NAMES[0],"product":"D","side":"BUY",
+                "timestamp":f"{DAY1}T09:21:10+05:30",
+                "quantity":10,"price_inr":100,
+                "horizon":"swing",
+            }]
+    held,cash,basis=_stock_inventory(
+        PaperTape(),"gemini","swing",
+        datetime.fromisoformat(f"{DAY2}T18:30:00+05:30"))
+    assert held=={NAMES[0]:10}
+    assert cash < 9000  # broker fees are subtracted as well
+    assert basis[NAMES[0]]==100
