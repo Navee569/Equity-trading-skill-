@@ -112,6 +112,70 @@ def _company_names(raw, constituents):
         raise DataError("NIFTY 500 company labels unavailable") from exc
 
 
+
+def parse_official_industries(raw, constituents):
+    """Risk grouping from the same official index constituent CSV.
+
+    The published field is Industry, not a hand-guessed stock-sector map.
+    Never use a third-party or NSE-EQ-wide classification as a fallback.
+    """
+    try:
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        if "Industry" not in (reader.fieldnames or []):
+            raise DataError("NIFTY500_OFFICIAL_INDUSTRY_COLUMN_UNAVAILABLE")
+        buckets = {}
+        for row in reader:
+            if not row or not any(row.values()):
+                continue
+            if row.get("Series", "").strip() != "EQ":
+                continue
+            ticker = symbol(row["Symbol"].strip(), "NSE")
+            if ticker not in constituents:
+                continue
+            name = row.get("Industry", "").strip()
+            if (ticker in buckets or not 2 <= len(name) <= 100 or
+                    any(ord(c) < 32 for c in name)):
+                raise DataError("NIFTY500_INDUSTRY_CLASSIFICATION_INVALID")
+            buckets[ticker] = name
+        if set(buckets) != set(constituents):
+            raise DataError("NIFTY500_INDUSTRY_COVERAGE_INCOMPLETE")
+        return buckets
+    except (UnicodeError, TypeError, KeyError, csv.Error, ValueError) as exc:
+        if isinstance(exc, DataError):
+            raise
+        raise DataError("NIFTY500_INDUSTRY_CSV_INVALID") from exc
+
+
+def verified_industries(root=".", *, now=None, fetcher=None):
+    """Get all current official industry buckets; refuse stale/partial sources."""
+    at = datetime.now(IST) if now is None else now.astimezone(IST)
+    master = current_nifty500_master(root, now=at)
+    path = Path(root) / STATE_PATH
+    if path.is_symlink():
+        raise DataError("NIFTY500_INDUSTRY_CACHE_SYMLINK")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    cached = doc.get("industry_names")
+    if (isinstance(cached, dict) and set(cached) == set(master) and
+            all(isinstance(v, str) and 2 <= len(v) <= 100
+                for v in cached.values())):
+        return cached
+    # Existing same-day caches created by older versions have no industry
+    # metadata. Re-fetch the *official* CSV and require exact membership
+    # equality rather than accepting a stale classification.
+    fetch = fetcher or _download
+    for url in OFFICIAL_URLS:
+        try:
+            raw = fetch(url)
+            if parse_constituents(raw) != master:
+                raise DataError("INDEX_CHANGED_DURING_SECTOR_REFRESH")
+            industries = parse_official_industries(raw, master)
+            # The index cache remains authoritative for BUY authorization.
+            # Other code may refresh it concurrently. Do not clobber it here.
+            return industries
+        except (DataError, ValueError, OSError, TypeError):
+            continue
+    raise DataError("CURRENT_OFFICIAL_NIFTY500_INDUSTRIES_UNAVAILABLE")
+
 def _download(url):
     request = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*"})
@@ -176,12 +240,14 @@ def load_nifty500_master(root, *, now=None, fetcher=None):
             csv_bytes = fetch(url)
             constituents = parse_constituents(csv_bytes)
             company_names = _company_names(csv_bytes, constituents)
+            industry_names = parse_official_industries(csv_bytes, constituents)
         except (OSError, DataError, UnicodeError, ValueError, TypeError):
             continue
         document = {"version": 1, "source": url,
                     "fetched_at": at.isoformat(),
                     "count": len(constituents), "constituents": constituents,
-                    "company_names": company_names}
+                    "company_names": company_names,
+                    "industry_names": industry_names}
         data = (json.dumps(document, sort_keys=True, separators=(",", ":"),
                            allow_nan=False) + "\n").encode("utf-8")
         if len(data) > MAX_CACHE_BYTES:
