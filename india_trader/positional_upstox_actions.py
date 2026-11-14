@@ -145,8 +145,9 @@ def _atomic_once(path, record):
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        if not path.is_file() and not path.is_symlink():
-            os.link(temp, path)
+        if path.is_file() or path.is_symlink():
+            raise ActionUnavailable("CORPORATE_ACTION_EVIDENCE_ALREADY_EXISTS")
+        os.link(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -165,8 +166,11 @@ def one(root, ticker, isin, first_session, as_of, *, token, opener=None):
                     and item.get("provider") == "UPSTOX"
                     and type(item.get("adjusted_prices_verified")) is bool):
                 return item
-        except (OSError, UnicodeError, TypeError, ValueError):
-            pass
+        except (OSError, UnicodeError, TypeError, ValueError) as exc:
+            raise ActionUnavailable(
+                "CORPORATE_ACTION_EVIDENCE_UNREADABLE_REQUIRES_REVIEW") from exc
+        raise ActionUnavailable(
+            "CORPORATE_ACTION_EVIDENCE_MISMATCH_REQUIRES_REVIEW")
     doc = classify(_download(isin, token, opener=opener),
                    isin, first_session, as_of)
     doc.update({"as_of": as_of.isoformat(),
