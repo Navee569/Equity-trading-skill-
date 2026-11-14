@@ -115,9 +115,16 @@ earlier stock half-adjusted. Successful changes retain original order/fill
 events, cash, realised P&L and cost basis, and append one versioned
 `CORPORATE_SHARE_MULTIPLIER` journal event per actual share change.
 The paper reconciler replays the event chronologically; idempotent restarts
-do not multiply shares twice. The Donchian EOD evaluator uses a *separate,
-non-mutating*, exact-factor-adjusted candle view for ATR, close/high/low and
-volume; it never directly rewrites original broker history.
+do not multiply shares twice. A supplementary **exact dated NSE cash bhavcopy**
+fetch establishes the actual official pre-ex-date close on the adjustment day.
+The Donchian EOD evaluator uses a *separate, non-mutating* candle view:
+it checks the provider's corresponding previous-session close against the
+original official NSE close and the official-close-after-factor alternative.
+Only proven RAW_UNADJUSTED history receives the factor; already-adjusted
+history is not adjusted again, and ambiguous/provider-missing pre-ex candle
+evidence blocks normal EOD ATR calculation. No original broker bars change.
+The additional bhavcopy fetch occurs ONLY when a split/bonus actually needs
+normalization, not on every ordinary session.
 New BUYs are blocked when any older Donchian holding lacks today's verified
 preopen action status. Existing legacy holdings and protection workers are
 not migrated.
@@ -131,7 +138,8 @@ remaining BUY orders after restarts.
 
 Additional deterministic regressions authored (not executed here):
 - `tests/test_swing_nse_events_stage3.py`
-- `tests/test_swing_corporate_adjust_stage3.py`
+- `tests/test_swing_corporate_adjust_stage3.py` (raw vs already-adjusted
+  official pre-ex candles, numeric ratio agreement, worker all-or-none replay)
 - `tests/test_swing_donchian_stage3_terminal_invalidation.py`
 - expanded `tests/test_swing_donchian_stage3_fill_safety.py`
 
