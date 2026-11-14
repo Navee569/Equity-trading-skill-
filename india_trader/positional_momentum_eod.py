@@ -57,8 +57,9 @@ def decisions(as_of, positions, daily_bars, benchmark, members,
             raise PositionalEODError("OPEN_MOMENTUM_HOLDING_HAS_NO_DAILY_BARS")
         rows = daily_bars[ticker]
         frame = _bars(rows, as_of, minimum=260)
+        closes = [row["close"] for row in frame]
         holdings[ticker] = {"position": p, "close": Decimal(str(frame[-1]["close"])),
-                            "rows": rows, "r6": stock_metrics(rows, as_of)["r6"]}
+                            "rows": rows, "r6": closes[-22] / closes[-127] - 1}
     marks = {}
     for p in positions:
         ticker = p["ticker"]
