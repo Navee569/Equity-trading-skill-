@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from india_trader.gemini_stage5_replay import (
-    Evidence, ReplayError, compare, replay)
+    Evidence, ReplayError, compare, replay, _digest)
 from india_trader.strategy_contracts import LEGACY, CANDIDATES
 
 
@@ -37,6 +37,8 @@ def paper_fill(name, version, side, day, fid, price):
             "own_remaining_after_fill_inr":0,
             "other_orders_reserved_inr":0,
         }
+        row["reservation_source_sha256"]=_digest(
+            row["reservation_at_fill"])
     return row
 
 
