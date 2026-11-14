@@ -332,7 +332,14 @@ def trailing(position, quote, completed_five, *,
         qty = position["quantity"]
         if type(qty) is not int or qty < 1:
             raise ORBGeminiError("ORB_TRAILING_SHARES_UNKNOWN")
-        cost = anchor + (fees / qty) + dec(exit_fee_per_share)
+        # A partial second fill changes the actual average cost. A
+        # breakeven level based only on the first fill can leave the
+        # combined holding below cost after fees.
+        actual_basis = dec(position.get("average_cost_inr", anchor))
+        exit_cost = dec(exit_fee_per_share)
+        if actual_basis <= 0 or fees < 0 or exit_cost < 0:
+            raise ORBGeminiError("ORB_BREAKEVEN_COST_PROOF_INVALID")
+        cost = actual_basis + (fees / qty) + exit_cost
         stop = max(stop, money(cost))
     missing_two_bar_evidence = False
     if high >= anchor + Decimal("1.5")*r:
