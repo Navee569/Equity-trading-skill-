@@ -145,8 +145,9 @@ class AuditedArchive:
         manifest_path = Path(manifest_path).expanduser().absolute()
         trust_path = Path(independent_trust_path).expanduser().absolute()
         if (not root.is_dir() or
-                any(p.is_symlink() for p in (root, *root.parents,
-                                               manifest_path, trust_path))):
+                any(p.is_symlink() for p in (
+                    root, *root.parents, manifest_path, *manifest_path.parents,
+                    trust_path, *trust_path.parents))):
             raise SourceAuditError("SOURCE_ROOT_OR_TRUST_PATH_UNSAFE")
         self.root = root.resolve()
         self.manifest_path = manifest_path
@@ -174,6 +175,7 @@ class AuditedArchive:
                 "kind", "path", "sha256", "publisher", "source_locator",
                 "published_at", "retrieved_at", "covered_through",
                 "original_format", "review_note",
+                "original_raw_path", "original_raw_sha256",
             }
             if not isinstance(receipt, dict) or set(receipt) != expected:
                 raise SourceAuditError("MISSING_ARCHIVAL_SOURCE_METADATA")
@@ -191,7 +193,10 @@ class AuditedArchive:
                     len(receipt["source_locator"]) < 6 or
                     not isinstance(receipt["review_note"], str) or
                     len(receipt["review_note"].strip()) < 12 or
-                    receipt["original_format"] != "NORMALIZED_JSON_WITH_RAW_RECEIPT"):
+                    receipt["original_format"] != "NORMALIZED_JSON_WITH_RAW_RECEIPT" or
+                    not isinstance(receipt["original_raw_sha256"], str) or
+                    not HASH_RE.fullmatch(receipt["original_raw_sha256"]) or
+                    receipt["original_raw_path"] == receipt["path"]):
                 raise SourceAuditError("ARCHIVE_SOURCE_IDENTITY_UNVERIFIABLE")
             published = clock(receipt["published_at"])
             retrieved = clock(receipt["retrieved_at"])
@@ -199,6 +204,17 @@ class AuditedArchive:
             if (published > retrieved or retrieved > signed_at or
                     covered > published.date()):
                 raise SourceAuditError("SOURCE_PUBLICATION_OR_COVERAGE_LOOKAHEAD")
+            # F10 requires BOTH the normalized research data and original
+            # independently archived issuer packet. The reviewer signs both
+            # digests; missing originals cannot be represented by a printed
+            # 64-hex placeholder or a self-certifying derived CSV.
+            raw_source_path = safe_path(
+                self.root, receipt["original_raw_path"])
+            if raw_source_path.stat().st_size > MAX_DOC_BYTES:
+                raise SourceAuditError("OVERSIZE_EXCHANGE_OR_BROKER_RAW_RECEIPT")
+            if (sha256(raw_source_path.read_bytes()).hexdigest() !=
+                    receipt["original_raw_sha256"]):
+                raise SourceAuditError("RAW_EXCHANGE_RECEIPT_SHA_DISAGREES")
             path = safe_path(self.root, receipt["path"])
             raw, doc = _parse_original(path)
             if sha256(raw).hexdigest() != receipt["sha256"]:
@@ -208,7 +224,8 @@ class AuditedArchive:
             self.documents[kind].append({
                 "receipt": deepcopy(receipt),
                 "payload": doc,
-                "original_sha256": sha256(raw).hexdigest()})
+                "original_sha256": sha256(raw).hexdigest(),
+                "issuer_raw_sha256": receipt["original_raw_sha256"]})
         if any(not rows for rows in self.documents.values()):
             raise SourceAuditError("INCOMPLETE_SEVEN_SOURCE_TYPE_ARCHIVE")
         if len(self.documents["NSE_CALENDAR"]) != 1:
@@ -218,7 +235,10 @@ class AuditedArchive:
         self.identity = digest({
             "manifest_sha256": self.manifest_digest,
             "trusted_reviewer": self.reviewer,
-            "sources": {name: [row["original_sha256"] for row in records]
+            "sources": {name: [{
+                            "normalized_sha256": row["original_sha256"],
+                            "issuer_raw_sha256": row["issuer_raw_sha256"],
+                        } for row in records]
                         for name, records in sorted(self.documents.items())},
         })
 
@@ -290,6 +310,9 @@ class AuditedArchive:
             "archive_identity_sha256": self.identity,
             "source_sha256": {
                 kind: [item["original_sha256"] for item in records]
+                for kind, records in sorted(self.documents.items())},
+            "original_issuer_receipt_sha256": {
+                kind: [item["issuer_raw_sha256"] for item in records]
                 for kind, records in sorted(self.documents.items())},
             "limitations": [
                 "REVIEWER_SIGNATURE_IS_NOT_AN_EXCHANGE_SIGNATURE",
