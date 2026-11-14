@@ -18,12 +18,17 @@ def window_ok(now, bounds, side):
     # protective SELLs during the verified continuous session.
     if not bounds or not bounds[0] <= now.time() < bounds[1]:
         return False
+    if side == "SELL" and (
+            bounds[0].strftime("%H:%M") != "09:15" or
+            bounds[1].strftime("%H:%M") != "15:30"):
+        # Safely manage already-authorized EOD exits during a verified
+        # special session, without allowing any new BUY in that session.
+        return True
     if side == "BUY" and (
             bounds[0].strftime("%H:%M") != "09:15" or
             bounds[1].strftime("%H:%M") != "15:30"):
         return False
-    return now.time().strftime("%H:%M") >= "10:00" and (
-           now.time().strftime("%H:%M") < "11:00")
+    return "10:00" <= now.time().strftime("%H:%M") < "11:00"
 
 
 def sizing(state, broker, plan, quote, current=None):
@@ -44,6 +49,11 @@ def sizing(state, broker, plan, quote, current=None):
     if bid <= 0 or ask < bid or ltp <= 0:
         raise MorningEntryError("INVALID_LEVEL1")
     policy = _policy(state)
+    reference = dec(plan["reference_close"])
+    if (reference <= 0 or
+            abs(ltp / reference - 1) * 100 >
+            dec(policy["max_gap_pct"])):
+        raise MorningEntryError("POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE")
     maximum = min(ask * Decimal("1.001"), ltp * Decimal("1.002"))
     expected = money(ask * (1 + dec(policy["slippage_bps_per_side"]) / 10000))
     if expected > maximum or maximum <= 0:
