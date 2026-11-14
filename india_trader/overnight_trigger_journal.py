@@ -347,6 +347,8 @@ def pending_crossings(state_dir, strategy, position, now):
         return []
     if journal.is_symlink() or journal.stat().st_size > MAX_EVENT_BYTES:
         raise JournalError('journal unavailable or overflowed')
+    from .strategy_contracts import stamp
+    stamp(position, strategy)
     results = {}
     with journal.open('rb') as file:
         for line in file:
@@ -354,6 +356,9 @@ def pending_crossings(state_dir, strategy, position, now):
                 raise JournalError('oversized journal record')
             try:
                 row = json.loads(line)
+                stamp(row, strategy)
+                if row["strategy_version"] != position["strategy_version"]:
+                    continue  # a legacy trigger cannot exit a new-profile holding
                 source = _instant(row['source_quote_at'])
                 received = _instant(row['received_at'])
                 if (row['strategy'] != strategy or
