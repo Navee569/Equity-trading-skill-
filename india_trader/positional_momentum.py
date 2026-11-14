@@ -95,7 +95,7 @@ def rank(as_of, members, histories, eligibility):
                         "adjusted_prices_verified", "surveillance_verified",
                         "circuit_history_verified"))):
                 raise MomentumError("ELIGIBILITY_EVIDENCE_UNVERIFIED")
-            if (evidence.get("asm_stage") != 0 or
+            if (evidence.get("asm_stage") not in (0, 1) or
                     evidence.get("gsm_stage") != 0 or
                     evidence.get("t2t") is not False):
                 raise MomentumError("EXCHANGE_SURVEILLANCE_EXCLUSION")
@@ -115,7 +115,8 @@ def rank(as_of, members, histories, eligibility):
             accepted.append({"ticker": ticker, "sector": sector, **row,
                              "recent_circuit_free": recent == 0,
                              "can_enter": row["r6"] > 0 and
-                             row["close"] > row["sma150"] and recent == 0})
+                             row["close"] > row["sma150"] and recent == 0
+                             and evidence["asm_stage"] == 0})
         except (MomentumError, KeyError, ValueError, TypeError, IndexError,
                 OverflowError) as exc:
             rejected[ticker] = (str(exc) if isinstance(exc, MomentumError)
@@ -193,7 +194,7 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
     selection_counts = dict(sector_counts)
     # Legacy positions still occupy account slots until they exit under
     # their own immutable policy. They cannot be displaced by this strategy.
-    risk_slots = count if index["state"] == "RISK-ON" else min(2, int(.4 * count))
+    risk_slots = count if index["state"] == "RISK-ON" else max(1, int(.4 * count))
     allowed_slots = max(0, risk_slots - len(legacy))
     for ticker in sorted(active, key=lambda n: (
             known[n]["rank"] if n in known else 10**9, n)):
