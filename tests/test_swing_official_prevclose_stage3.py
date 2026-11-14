@@ -23,21 +23,23 @@ class NSEPreExBhavProof(TestCase):
     @patch("india_trader.swing_official_prevclose.trading_day")
     @patch("india_trader.swing_official_prevclose.official_get")
     def test_exact_previous_session_source_and_closes(self, fetch, day):
-        day.return_value = (True, "")
+        day.side_effect = lambda session, **kwargs: (
+            session.weekday() < 5, "weekend")
         fetch.return_value = csv_blob()
         source = collect(
             ".", date(2026, 11, 16), ["ABC.NS", "XYZ.NS"], now=AT)
-        self.assertEqual(source["as_of"], "2026-11-15")
+        self.assertEqual(source["as_of"], "2026-11-13")
         self.assertEqual(source["closes"], {
             "ABC.NS": 1000.0, "XYZ.NS": 152.0})
         self.assertTrue(source["source_url"].endswith(
-            "sec_bhavdata_full_15112026.csv"))
+            "sec_bhavdata_full_13112026.csv"))
         self.assertEqual(len(source["sha256"]), 64)
 
     @patch("india_trader.swing_official_prevclose.trading_day")
     @patch("india_trader.swing_official_prevclose.official_get")
     def test_missing_member_cannot_be_treated_as_original_close(self, fetch, day):
-        day.return_value = (True, "")
+        day.side_effect = lambda session, **kwargs: (
+            session.weekday() < 5, "weekend")
         fetch.return_value = csv_blob(include_second=False)
         with self.assertRaisesRegex(
                 PrevCloseEvidenceError, "STOCK_COVERAGE_UNVERIFIED"):
