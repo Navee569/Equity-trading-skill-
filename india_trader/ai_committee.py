@@ -236,6 +236,9 @@ def _signal(raw, now, age_limit):
                 raw["atr14_5m"] <= 0 or
                 not isinstance(raw.get("entry_research_date"), str) or
                 raw.get("sector") in (None, "") or
+                type(raw.get("session_open_price")) not in (int, float) or
+                not math.isfinite(raw["session_open_price"]) or
+                raw["session_open_price"] <= 0 or
                 not isinstance(raw.get("entry_research_sha256"), str) or
                 len(raw["entry_research_sha256"]) != 64):
             raise CommitteeError("GEMINI_ORB_SIGNAL_PROOF_MISSING")
@@ -252,7 +255,7 @@ def _signal(raw, now, age_limit):
                 "atr14_5m", "initial_stop_inr", "signal_close",
                 "volume_multiple", "expires_at", "entry_research_date",
                 "entry_research_sha256", "market_regime", "prior_close",
-                "sector") } if gemini else {}),
+                "session_open_price", "sector") } if gemini else {}),
             "trigger_at": trigger.isoformat(), "recorded_at": recorded.isoformat(),
             "one_minute_last_bar": last_one.isoformat(),
             "quote_at": quote_at.isoformat(), "prices": prices,
