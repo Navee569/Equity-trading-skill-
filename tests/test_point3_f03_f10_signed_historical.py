@@ -334,3 +334,70 @@ def test_f03_portfolio_cursor_uses_only_past_fills_and_forbids_time_reversal():
     assert cash<9000
     with pytest.raises(HistoricalSignalError,match="MOVED_BACKWARD"):
         state.state_until("gemini","swing",before)
+
+
+def test_f03_exit_reconstruction_is_monotonic_and_flat_to_flat():
+    from india_trader.gemini_point3_exit_audit import PositionCycleCursor
+    class EventEvidence:
+        @staticmethod
+        def validated_fills(label):
+            return [
+                {"horizon":"swing","ticker":NAMES[0],"side":"BUY",
+                 "timestamp":f"{DAY1}T09:21:00+05:30",
+                 "quantity":100,"price_inr":100,
+                 "signal_session":"2026-11-11"},
+                {"horizon":"swing","ticker":NAMES[0],"side":"SELL",
+                 "timestamp":f"{DAY2}T09:21:00+05:30",
+                 "quantity":40,"price_inr":105,
+                 "signal_session":"2026-11-11"},
+                {"horizon":"swing","ticker":NAMES[0],"side":"SELL",
+                 "timestamp":f"{DAY2}T09:22:00+05:30",
+                 "quantity":60,"price_inr":106,
+                 "signal_session":"2026-11-11"},
+            ]
+    cursor=PositionCycleCursor(EventEvidence(),"gemini","swing")
+    first=cursor.before(datetime.fromisoformat(
+        f"{DAY1}T18:30:00+05:30"))
+    assert first[NAMES[0]]["quantity"]==100
+    halfway=cursor.before(datetime.fromisoformat(
+        f"{DAY2}T09:21:30+05:30"))
+    assert halfway[NAMES[0]]["quantity"]==60
+    assert cursor.before(datetime.fromisoformat(
+        f"{DAY2}T18:30:00+05:30"))=={}
+    with pytest.raises(HistoricalSignalError,match="DECISION_MOVED_BACKWARD"):
+        cursor.before(datetime.fromisoformat(
+            f"{DAY1}T18:30:00+05:30"))
+
+
+def test_f03_independent_regular_intraday_flat_exit_needs_prior_buy():
+    from india_trader.gemini_point3_exit_audit import (
+        PositionCycleCursor,_intraday_exit_rationale)
+    class Proof:
+        @staticmethod
+        def validated_fills(label):
+            return [{
+                "horizon":"intraday","ticker":NAMES[0],"side":"BUY",
+                "timestamp":f"{DAY1}T09:40:00+05:30",
+                "quantity":2,"price_inr":100,
+                "signal_session":DAY1,
+            }]
+    date_obj=date.fromisoformat(DAY1)
+    data=type("MinimalVerifiedSession",(),{})()
+    data.kind={date_obj:"NORMAL"}
+    candidate={
+        "ticker":NAMES[0],"side":"BUY",
+        "signal_session":DAY1,
+        "strategy_version":"intra-orb-gemini-v1",
+        "stop_inr":98,
+    }
+    signals={"signals":{"gemini":{"intraday":[candidate]}}}
+    sell={
+        "horizon":"intraday","ticker":NAMES[0],
+        "timestamp":f"{DAY1}T15:05:05+05:30",
+        "quantity":2,"side":"SELL",
+    }
+    cursor=PositionCycleCursor(Proof(),"gemini","intraday")
+    audit=_intraday_exit_rationale(
+        data,signals,Proof(),"gemini",sell,cursor)
+    assert audit["reason"]=="REGULAR_SESSION_1505_OR_LATER_FLAT"
+    assert audit["source"]=="PINNED_PAPER_INTRADAY_TIME_EXIT"
