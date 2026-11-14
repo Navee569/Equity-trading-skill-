@@ -321,3 +321,35 @@ have been executed here**. An external brokerage confirmation,
 historical constituent archive and real paper-observation window
 cannot be produced by changing source code alone. Record any missing
 coverage explicitly before evaluating economic attractiveness.
+
+## Final source review corrections
+
+- The shared paper simulated-fill journal now optionally persists exact
+  observed bid/ask, quote provider and quote timestamp with a local
+  content hash. If the quote came only from an EOD candle, it does not
+  invent a Level-1 bid/ask observation.
+- Read-only historical fee reconciliation counts one delivery DP charge
+  per ticker per trading day across independently simulated strategy
+  sleeves of a **single hypothetical shared demat account**. It never
+  mutates the source ledger or treats original fee assumptions as the
+  currently published tariff.
+- An official account contract note can only receive a `MATCH` status
+  when the model matches **each** component (brokerage, STT, NSE exchange,
+  SEBI, IPFT, stamp, DP, GST). A grand total with no components returns
+  `TOTAL_ONLY_COMPONENTS_UNVERIFIED`. Offsetting errors in brokerage
+  and tax components cannot pass.
+- The Stage 5 paper observer excludes closed legacy positions from
+  the Gemini profile sample, while separately recording their historical
+  realized P&L and preserving their actual version identity.
+- The chronological replay reports volatility, zero-cash-rate Sharpe,
+  Sortino, worst 5% session tail mean, after-cost expectancy, drawdown,
+  trade count, turnover, and capital usage. These are research metrics,
+  not a certification of profitability.
+- The sandbox initialization is all-or-nothing for new comparison
+  workspaces. An incomplete new sandbox is cleaned up without touching
+  any existing deployment files.
+
+Source acceptance: all planned Stage 5 code and test fixtures have been
+authored on the dedicated remote branch. Codex validation and real
+market-data/contract-note evidence are explicitly separate acceptance
+boundaries. **Do not claim empirical results from the synthetic fixtures.**
