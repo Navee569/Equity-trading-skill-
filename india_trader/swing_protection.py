@@ -429,7 +429,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     _save(path, state)
                     _complete_latency(metric, position_started)
                     continue
-                from .overnight_trigger_journal import pending_crossings
+                from .overnight_trigger_journal import pending_crossings, JournalError
                 journal_events = []
                 try:
                     journal_events = [e for e in pending_crossings(
