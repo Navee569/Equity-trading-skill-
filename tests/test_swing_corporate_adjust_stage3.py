@@ -8,7 +8,8 @@ from india_trader.core import IST
 from india_trader.paper_accounting import reconcile
 from india_trader.strategy_contracts import CANDIDATES, stamp
 from india_trader.swing_corporate_adjust import (
-    CorporateNormalizationError, apply, multiplier, adjusted_daily_history)
+    CorporateNormalizationError, apply, multiplier, adjusted_daily_history,
+    corroborated_upstox_ratio)
 
 AT = datetime(2026, 11, 16, 8, 30, tzinfo=IST)
 PROFILE = CANDIDATES["swing"]
@@ -79,6 +80,30 @@ class CorporateMultiplierTests(TestCase):
         with self.assertRaisesRegex(
                 CorporateNormalizationError, "FACE_VALUES_UNVERIFIED"):
             multiplier("Split 1:5")
+
+    def test_both_exchanges_must_agree_on_exact_share_ratio(self):
+        bonus = {"status": "success", "data": [
+            {"name": "Bonus issue", "ratio": "1:2"}]}
+        self.assertEqual(
+            corroborated_upstox_ratio(
+                bonus, {"name": "Bonus issue"}, "BONUS", Fraction(3, 2)),
+            "1:2")
+        split = {"status": "success", "data": [
+            {"name": "Stock split", "ratio": "1:5"}]}
+        self.assertEqual(
+            corroborated_upstox_ratio(
+                split, {"name": "Stock split"}, "SPLIT", Fraction(5, 1)),
+            "1:5")
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "SHARE_RATIO_DISAGREES"):
+            corroborated_upstox_ratio(
+                split, {"name": "Stock split"}, "SPLIT", Fraction(2, 1))
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "MISSING_OR_DUPLICATE"):
+            corroborated_upstox_ratio(
+                {"status": "success", "data": [
+                    {"name": "Stock split", "ratio": None}]},
+                {"name": "Stock split"}, "SPLIT", Fraction(5, 1))
 
     def test_split_has_no_paper_cash_or_historical_fill_rewrite(self):
         state = paper()
