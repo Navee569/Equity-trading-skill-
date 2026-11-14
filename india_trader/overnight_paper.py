@@ -848,8 +848,40 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             return {"status":"ALREADY_MONITORED_EOD","strategy":strategy,
                     "orders_possible":False}
         quotes={}
+        independent = {"exits": [], "missing_daily_tickers": [],
+                       "missing_eligibility_tickers": [],
+                       "membership_unavailable": False}
         try:
             feed=manager if manager is not None else MarketDataManager(now=clock)
+            if strategy == "positional" and any(
+                    p.get("strategy_version") == CANDIDATES["positional"]
+                    for p in state["positions"]):
+                # Catastrophe/three-close exits do not depend on the Nifty
+                # index or the histories of any OTHER held ticker.
+                from .positional_momentum_eod import (
+                    independently_verified_structural_exits,
+                    enqueue_risk_exits)
+                independent = independently_verified_structural_exits(
+                    root, state, feed, cutoff, clock)
+                if independent["exits"]:
+                    own_broker = LocalPaperBroker(
+                        state, _broker_settings(state))
+                    outcome = enqueue_risk_exits(
+                        state, own_broker,
+                        {"exits": independent["exits"],
+                         "as_of": cutoff.isoformat()}, clock)
+                    state["positional_momentum_independent_eod"] = {
+                        "as_of": cutoff.isoformat(),
+                        "queued": outcome["queued"],
+                        "blocked": outcome["blocked"],
+                        "missing_daily_tickers":
+                            independent["missing_daily_tickers"],
+                        "missing_eligibility_tickers":
+                            independent["missing_eligibility_tickers"],
+                        "membership_unavailable":
+                            independent["membership_unavailable"],
+                        "paper_only": True}
+                    _save(path, state)  # persist BEFORE any later index outage
             for pos in state["positions"]:
                 item=_verified_daily(feed,pos["ticker"],cutoff)
                 if item["session"]!=cutoff:
@@ -940,7 +972,8 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         working["last_monitor_session"]=cutoff.isoformat()
         # Clear an old outage warning only after a genuinely verified EOD
         # inspection and only when no new stop is triggered.
-        if not triggers and working.get("eod_risk_guard"):
+        if (not triggers and not independent["exits"] and
+                working.get("eod_risk_guard")):
             working["eod_risk_guard"] = {
                 "status": "EOD_STAGED_RISK_CLEARED",
                 "source_date": cutoff.isoformat(), "at": clock.isoformat(),
