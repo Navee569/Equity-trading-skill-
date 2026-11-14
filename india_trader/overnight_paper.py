@@ -22,6 +22,7 @@ from .market_data_manager import MarketDataManager
 from .paper_accounting import reconcile, report as accounting_report
 from .paper_costs import fill_charges, validate_schedule
 from .paper_lifecycle import _blank, _read, _save, _state, _state_lock
+from .strategy_contracts import CANDIDATES
 
 
 STRATEGIES = {"swing": "MOMENTUM_SWING_INDIA",
@@ -833,8 +834,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                not (strategy == "positional" and
                    any(p.get("ticker") == o.get("ticker") and
                        p.get("strategy_version") ==
-                         __import__("india_trader.strategy_contracts",
-                            fromlist=["CANDIDATES"]).CANDIDATES["positional"]
+                         CANDIDATES["positional"]
                        for p in state["positions"]))
                for o in state["orders"]):
             return {"status": "INTRADAY_PROTECTION_PENDING", "strategy": strategy,
