@@ -184,6 +184,20 @@ services:
       nifty500_refresh:
         condition: service_started
 
+  # Stage 3: paper-only pre-open factor reconciliation for verified NSE
+  # split/bonus ex-dates; unlike a normal SELL this can change share count.
+  # Its ledger events are fully reconciled and never rewrite old fills.
+  swing_corporate_preopen:
+    <<: *paper-service
+    stop_grace_period: 3m
+    command: ["python", "-m", "india_trader.swing_corporate_adjust", "run", "--interval", "300"]
+    volumes:
+      - trader_data:/app/trader
+      - codex_home:/data/codex
+    depends_on:
+      nifty500_refresh:
+        condition: service_started
+
   universe:
     <<: *paper-service
     stop_grace_period: 25m
