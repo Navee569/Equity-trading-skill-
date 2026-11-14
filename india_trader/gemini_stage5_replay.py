@@ -196,6 +196,11 @@ class Evidence:
                         "execution_evidence", "mode")
             if any(k not in row for k in required):
                 _fail("MISSING_STRATEGY_OR_EXECUTION_PROVENANCE")
+            if (not isinstance(row["fill_id"], str) or not row["fill_id"] or
+                    not isinstance(row["order_id"], str) or not row["order_id"] or
+                    row["side"] not in ("BUY", "SELL") or
+                    type(row["quantity"]) is not int or row["quantity"] < 1):
+                _fail("INVALID_REPLAY_FILL_IDENTITY_OR_QUANTITY")
             if row["fill_id"] in ids:
                 _fail("DUPLICATE_SIMULATED_FILL")
             ids.add(row["fill_id"])
