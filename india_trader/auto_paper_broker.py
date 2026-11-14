@@ -40,9 +40,11 @@ class LocalPaperBroker:
         self.state, self.settings = state, settings
 
     def _event(self, at, order, kind, **fields):
+        from .strategy_contracts import horizon_for_ledger, stamp
         row = {"at": at.isoformat(), "order_id": order["id"],
                "ticker": order["ticker"], "kind": kind, "paper_only": True,
                **fields}
+        stamp(row, horizon_for_ledger(self.state), source=order)
         self.state["events"].append(row)
         return row
 
@@ -169,8 +171,11 @@ class LocalPaperBroker:
                 for existing in self.pending(order["ticker"], "SELL"))
             if pending_exit + order["quantity"] > held:
                 raise ValueError("pending paper SELL quantity exceeds available holding")
+        from .strategy_contracts import horizon_for_ledger, stamp
         order = {**order, "filled_quantity": 0, "status": "PENDING",
                  "submitted_at": now.isoformat(), "paper_only": True}
+        position = self.position(order["ticker"]) if order["side"] == "SELL" else None
+        stamp(order, horizon_for_ledger(self.state), source=position)
         self.state["orders"].append(order)
         self._event(now, order, "SUBMITTED", quantity=order["quantity"])
         return order
@@ -193,6 +198,8 @@ class LocalPaperBroker:
                  "filled_quantity": 0, "reserved_inr": 0.0, "status": "REJECTED",
                  "submitted_at": now.isoformat(), "risk_fingerprint": proposal["fingerprint"],
                  "reasons": list(reasons), "paper_only": True}
+        from .strategy_contracts import horizon_for_ledger, stamp
+        stamp(order, horizon_for_ledger(self.state))
         self.state["orders"].append(order)
         self._event(now, order, "REJECTED", reasons=list(reasons))
         return order
@@ -302,6 +309,10 @@ class LocalPaperBroker:
             if position is not None and position["signal_id"] != order["signal_id"]:
                 self.cancel(order, now, "DUPLICATE_POSITION")
                 return None
+            if position is not None and (
+                    position.get("strategy_version") != order.get("strategy_version")):
+                self.cancel(order, now, "MIXED_STRATEGY_VERSION_FOR_POSITION")
+                return None
             other_reservations = sum((dec(o["reserved_inr"]) for o in self.pending(side="BUY")
                                       if o["id"] != order["id"]), Decimal(0))
             reserve_per_share = dec(order["reserve_per_share_inr"])
@@ -337,6 +348,8 @@ class LocalPaperBroker:
                             "stop_inr": float(stop), "target_inr": float(target),
                             "trailing_stop_inr": float(stop), "high_water_inr": float(px),
                             "opened_at": now.isoformat(), "flat_by_ist": self.settings["flat_by_ist"]}
+                from .strategy_contracts import horizon_for_ledger, stamp
+                stamp(position, horizon_for_ledger(self.state), source=order)
                 self.state["positions"].append(position)
             previous = position["quantity"]
             position["cost_basis_inr"] = float(money(
@@ -388,14 +401,17 @@ class LocalPaperBroker:
             self.state["cash_inr"] = float(money(dec(self.state["cash_inr"]) + gross - fee))
             self.state["realized_pnl_inr"] = float(money(
                 dec(self.state["realized_pnl_inr"]) + pnl))
-            self.state["trades"].append({"ticker": order["ticker"], "signal_id":
+            trade = {"ticker": order["ticker"], "signal_id":
                                          position["signal_id"], "quantity": qty,
                                          "entry_price_inr": float(basis),
                                          "entry_cost_basis_inr": float(allocated_basis),
                                          "exit_price_inr": float(px), "entry_fee_inr":
                                          float(allocated_entry_fee), "exit_fee_inr": float(fee),
                                          "net_pnl_inr": float(pnl), "reason": order["reason"],
-                                         "closed_at": now.isoformat(), "paper_only": True})
+                                         "closed_at": now.isoformat(), "paper_only": True}
+            from .strategy_contracts import horizon_for_ledger, stamp
+            stamp(trade, horizon_for_ledger(self.state), source=position)
+            self.state["trades"].append(trade)
             if position["quantity"] == 0:
                 self.state["positions"].remove(position)
         order.pop("pending_reason", None)
