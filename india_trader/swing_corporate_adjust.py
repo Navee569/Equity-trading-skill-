@@ -31,7 +31,7 @@ from .paper_lifecycle import _save, _state_lock
 from .positional_nse_actions import collect as nse_actions
 from .positional_upstox_actions import (
     _download as upstox_action_download, classify as upstox_classify)
-from .provider_credentials import get_credential
+from .provider_credentials import resolve_credentials
 from .strategy_contracts import CANDIDATES
 
 
@@ -49,6 +49,9 @@ def multiplier(purpose):
     if not isinstance(purpose, str) or not 4 <= len(purpose) <= 300:
         raise CorporateNormalizationError("CAPITAL_ACTION_PURPOSE_INVALID")
     low = purpose.lower()
+    if "bonus" in low and any(
+            word in low for word in ("split", "sub-div", "subdiv")):
+        raise CorporateNormalizationError("MULTIPLE_CAPITAL_ACTIONS_AMBIGUOUS")
     if "bonus" in low:
         matches = re.findall(r"(?<!\d)(\d{1,4})\s*:\s*(\d{1,4})(?!\d)", low)
         if len(matches) != 1:
@@ -197,8 +200,9 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                     source.get("sha256"), str) or len(source["sha256"]) != 64 or (
                     set(source.get("stocks", {})) != set(tickers)):
                 raise CorporateNormalizationError("CORPORATE_OFFICIAL_SOURCE_UNVERIFIED")
-            token = get_credential(
-                "UPSTOX_ANALYTICS_TOKEN", root=root, now=clock)
+            token = resolve_credentials(
+                root, compose_dir="/run/secrets", now=clock).get(
+                    "UPSTOX_ANALYTICS_TOKEN", "")
             if not token and upstox_fetch is None:
                 raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
             outcome = []
@@ -209,10 +213,20 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                 parsed = upstox_classify(
                     provider, isin_map[ticker], clock.date(), clock.date())
                 provider_events = parsed["events_requiring_rebuild"]
-                official_events = [
+                today_events = [
                     row for row in source["stocks"][ticker]
-                    if row["ex_date"] == clock.date().isoformat() and
-                    row["classification"] != "NON_CAPITAL_EVENT"]
+                    if row["ex_date"] == clock.date().isoformat()]
+                # Dividends require a separately proven per-share cash
+                # entitlement; an equity price adjustment is not a safe
+                # substitute. A same-date split+dividend is ambiguous and
+                # must be resolved by a human before any new BUY authorizes.
+                if any("dividend" in str(row.get("purpose", "")).lower()
+                       for row in today_events):
+                    raise CorporateNormalizationError(
+                        "EX_DIVIDEND_CASH_ENTITLEMENT_REQUIRES_REVIEW")
+                official_events = [
+                    row for row in today_events
+                    if row["classification"] != "NON_CAPITAL_EVENT"]
                 if not official_events and not provider_events:
                     outcome.append({"ticker": ticker,
                                     "status": "NO_CORPORATE_ACTION"})
