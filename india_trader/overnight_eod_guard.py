@@ -142,6 +142,7 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
             except (OvernightError, ValueError, TypeError, KeyError, OSError):
                 unavailable.append(ticker)
         if momentum_plan is not None:
+            unavailable.extend(momentum_plan.get("surveillance_missing_tickers", []))
             for action in momentum_plan["exits"]:
                 position = next((p for p in state["positions"]
                                  if p["ticker"] == action["ticker"]), None)
