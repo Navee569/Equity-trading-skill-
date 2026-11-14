@@ -203,6 +203,8 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
     witness = current_window(clock.date(), root=session_root, now=clock)
     if not isinstance(witness, dict) or witness.get("kind") != "NORMAL":
         raise DonchianEntryError("SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF")
+    if state.get("swing_drawdown_last_as_of") != order.get("source_date"):
+        raise DonchianEntryError("SWING_FILL_LATEST_EOD_DRAWDOWN_AUDIT_REQUIRED")
     from .swing_nse_events import check as check_scheduled
     book = state.get("swing_event_proof")
     if (not isinstance(book, dict) or
