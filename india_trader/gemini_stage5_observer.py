@@ -72,6 +72,8 @@ def _account(row, version, amount, horizon):
     net = rup(cash + holdings)
     closed = 0
     total_net = Decimal(0)
+    historical_total_net = Decimal(0)
+    legacy_closed_trades = 0
     fast = []
     unknown_holding_duration = []
     for trade in row["trades"]:
@@ -80,6 +82,13 @@ def _account(row, version, amount, horizon):
         if "closed_at" not in trade or "net_pnl_inr" not in trade:
             raise ObservationError("INCOMPLETE_TRADE_EVIDENCE")
         result = D(trade["net_pnl_inr"])
+        historical_total_net += result
+        identity = trade.get("strategy_version", LEGACY[horizon])
+        if identity != version:
+            if identity != LEGACY[horizon]:
+                raise ObservationError("UNRECOGNIZED_CLOSED_TRADE_PROFILE")
+            legacy_closed_trades += 1
+            continue
         closed += 1
         total_net += result
         if "opened_at" in trade:
@@ -96,6 +105,8 @@ def _account(row, version, amount, horizon):
     return {"cash_inr":float(rup(cash)), "marked_equity_inr":float(net),
             "open_positions":len(row["positions"]), "closed_trades":closed,
             "closed_net_pnl_inr":float(rup(total_net)),
+            "historical_all_versions_net_pnl_inr":float(rup(historical_total_net)),
+            "legacy_closed_trades_excluded_from_candidate_sample":legacy_closed_trades,
             "net_expectancy_inr":float(rup(total_net/closed)) if closed else None,
             "sector_exposure_inr": {k:float(rup(v)) for k,v in sector_exposure.items()},
             "suspicious_sub_two_minute_overnight_exits": fast,
