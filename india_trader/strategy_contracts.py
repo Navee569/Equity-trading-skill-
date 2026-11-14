@@ -147,7 +147,7 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     if not isinstance(state, dict):
         raise ContractError("INVALID_VERSIONED_LEDGER")
     horizon = horizon or horizon_for_ledger(state)
-    expected = contract(horizon)
+    contract(horizon)  # validate horizon before attempting any migration
     schema = state.setdefault("contract_schema_version", SCHEMA_VERSION)
     if schema != SCHEMA_VERSION:
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
