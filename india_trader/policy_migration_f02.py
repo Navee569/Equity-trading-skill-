@@ -142,9 +142,9 @@ def migrate_policy_metadata(state, *, horizon=None, now=None):
         "before_financial_sha256":before,
         "registry_sha256":_hash(registry)}
     active=state.get("active_strategy_version",LEGACY[horizon])
-    if active==CANDIDATES[horizon]:
-        state["active_policy_versions"]=contract(
-            horizon,active,execution_fee_policy=POLICY)
+    from .strategy_contracts import active_contract_for_ledger
+    state["active_policy_versions"]=active_contract_for_ledger(
+        state,horizon,active)
     if financial_fingerprint(state)!=before:
         raise PolicyMigrationError("FINANCIAL_RECORD_MUTATED_DURING_MIGRATION")
     validate_registry(state,horizon)
@@ -169,24 +169,30 @@ def migrate_file(root,horizon,*,apply=False,now=None):
     from .paper_accounting import reconcile
     from .overnight_paper import _load as load_overnight, _policy
     with _state_lock(path):
+        # Read the EXACT original on-disk JSON separately. _state/_load may
+        # add historical v1 labels to an in-memory copy during normal read.
+        # F02 must never accidentally persist those additions to old rows.
+        before=_read(path,"F02 original paper state")
         if horizon=="intraday":
-            original=_read(path,"F02 intraday state")
-            state=_state(path,{"initial_capital_inr":
-                               original["initial_capital_inr"]})
+            _state(path,{"initial_capital_inr":
+                         before["initial_capital_inr"]})
         else:
-            state=load_overnight(path,horizon)
-            _policy(state)
-        before=deepcopy(state)
-        before_accounts=reconcile(state)
+            load_overnight(path,horizon)
+        before_accounts=reconcile(before)
         proposed,changed=migrate_policy_metadata(
-            deepcopy(state),horizon=horizon,now=now)
+            deepcopy(before),horizon=horizon,now=now)
         if financial_fingerprint(proposed)!=financial_fingerprint(before):
             raise PolicyMigrationError("HISTORICAL_FINANCIAL_IDENTITY_CHANGED")
         if reconcile(proposed)!=before_accounts:
             raise PolicyMigrationError("PAPER_ACCOUNTING_CHANGED_BY_MIGRATION")
+        # Verify the persisted proposal is readable by the ordinary
+        # strategy-contract migrator WITHOUT saving its v1 row stamps.
+        from .strategy_contracts import migrate_ledger
+        checked=deepcopy(proposed)
+        migrate_ledger(checked,horizon)
+        if horizon!="intraday":
+            _policy(proposed)
         if changed and apply:
-            if horizon!="intraday":
-                _policy(proposed)
             _save(path,proposed)
         return {
             "status": ("APPLIED" if changed and apply else
