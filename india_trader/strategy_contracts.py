@@ -48,7 +48,10 @@ PROFILES = {
     "intra-orb-gemini-v1": {
         "strategy_id": "INTRA_ORB", "strategy_version": "intra-orb-gemini-v1",
         "risk_policy_version": "intra-risk-gemini-v1",
-        "cost_policy_version": "intra-cost-gemini-v1",
+        # Stage 4 still charges the existing paper broker's actual
+        # configured cost schedule. Stage 5 must independently reconcile
+        # a new cost engine before it receives a distinct policy version.
+        "cost_policy_version": "intra-cost-legacy-v1",
         "exit_policy_version": "intra-orb-exit-gemini-v1",
     },
     "swing-donchian-gemini-v1": {
