@@ -65,7 +65,12 @@ def _finish(state, broker, batch, now, *, order_prefix="SWINGE|",
         "execution_model": MODEL})
     state["last_settlement_session"] = now.date().isoformat()
     if strategy == "positional":
-        state["weekly_reviews"] += 1
+        from .strategy_contracts import CANDIDATES
+        if batch.get("strategy_version") == CANDIDATES["positional"]:
+            state["monthly_reviews"] = state.get("monthly_reviews", 0) + 1
+            state["last_monthly_review"] = batch["source_date"][:7]
+        else:
+            state["weekly_reviews"] += 1
 
 
 def expire_if_due(root, state, broker, now, *, strategy="swing",
