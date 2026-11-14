@@ -353,6 +353,12 @@ class LocalPaperBroker:
                 order["pending_reason"] = "ORB_NORMAL_NSE_PROOF_REQUIRED"
                 return None
             try:
+                from .orb_macro_blackout import entry_clear
+                macro = entry_clear(now_local.date(), root=root, now=now_local)
+                if (macro.get("status") != "CLEAR_FOR_ENTRY_RESEARCH" or
+                        self.state.get("orb_gemini_macro_proof", {}).get(
+                            "date") != now_local.date().isoformat()):
+                    raise ValueError("ORB_MACRO_OR_SESSION_PROOF_UNVERIFIED")
                 orb_quote(
                     quote, now=now_local, expected=order["ticker"],
                     previous_close=order["prior_close_inr"],
