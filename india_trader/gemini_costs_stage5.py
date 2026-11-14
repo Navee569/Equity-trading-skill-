@@ -79,11 +79,11 @@ def _checked_schedule(schedule):
     return schedule
 
 
-def _checked_fill(row):
+def _checked_fill(row, *, counterfactual=False):
     if not isinstance(row, dict) or set(row) != REQUIRED:
         raise CostEvidenceError("INVALID_FILL_SCHEMA")
     stamp = _time(row["timestamp"])
-    if stamp.date() < date(2026, 3, 1):
+    if stamp.date() < date(2026, 3, 1) and not counterfactual:
         raise CostEvidenceError("TARIFF_NOT_EFFECTIVE_FOR_HISTORICAL_FILL")
     if row["product"] not in ("I", "D") or row["side"] not in ("BUY", "SELL"):
         raise CostEvidenceError("UNSUPPORTED_MARKET_OR_PRODUCT")
@@ -147,7 +147,7 @@ def _calc(fill, preceding_notional, dp_paid, schedule):
     return {k: float(v) for k, v in parts.items()}
 
 
-def apply_fill(history, fill, schedule=None):
+def apply_fill(history, fill, schedule=None, *, counterfactual=False):
     """Idempotent, side-effect-free fee-book replay.
 
     Returned rows include each immutable input fill plus its fee model identity.
@@ -155,19 +155,22 @@ def apply_fill(history, fill, schedule=None):
     Never rewrite earlier ledger events or a historical contract-note version.
     """
     schedule = _checked_schedule(SCHEDULE if schedule is None else schedule)
-    _checked_fill(fill)
+    _checked_fill(fill, counterfactual=counterfactual)
     if not isinstance(history, list):
         raise CostEvidenceError("INVALID_FEE_HISTORY")
     for item in history:
-        _checked_fill({k: item[k] for k in REQUIRED})
-        if item.get("cost_policy_version") != POLICY:
+        _checked_fill({k: item[k] for k in REQUIRED}, counterfactual=counterfactual)
+        if (item.get("cost_policy_version") != POLICY or
+                item.get("cost_scenario") != ("RETROSPECTIVE_2026_TARIFF" if counterfactual else "2026_PUBLIC_TARIFF_ESTIMATE")):
             raise CostEvidenceError("MIXED_COST_POLICY_WITHIN_FEE_BOOK")
     kind, previous, dp_paid = _prior(history, fill)
     if kind == "DUPLICATE":
         existing = next(r for r in history if r["fill_id"] == fill["fill_id"])
         return deepcopy(history), deepcopy(existing["charges"]), False
     charges = _calc(fill, previous, dp_paid, schedule)
-    doc = {**deepcopy(fill), "cost_policy_version": POLICY, "charges": charges}
+    doc = {**deepcopy(fill), "cost_policy_version": POLICY,
+           "cost_scenario": ("RETROSPECTIVE_2026_TARIFF" if counterfactual
+                             else "2026_PUBLIC_TARIFF_ESTIMATE"), "charges": charges}
     return deepcopy(history) + [doc], charges, True
 
 
