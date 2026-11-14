@@ -1,0 +1,136 @@
+"""Stage 2 target-free, value-capped positional morning paper sizing."""
+from __future__ import annotations
+from decimal import Decimal, ROUND_FLOOR
+
+from .auto_paper_broker import dec, money
+from .paper_costs import fill_charges
+from .positional_momentum import PROFILE, slots_for
+from .strategy_contracts import contract
+
+
+class MorningEntryError(ValueError):
+    pass
+
+
+def window_ok(now, bounds, side):
+    # Ordinary Indian cash session is 09:15 to 15:30. The new profile does
+    # not open positions on an unverified special session, but may process
+    # protective SELLs during the verified continuous session.
+    if not bounds or not bounds[0] <= now.time() < bounds[1]:
+        return False
+    if side == "BUY" and (
+            bounds[0].strftime("%H:%M") != "09:15" or
+            bounds[1].strftime("%H:%M") != "15:30"):
+        return False
+    return now.time().strftime("%H:%M") >= "10:00" and (
+           now.time().strftime("%H:%M") < "11:00")
+
+
+def sizing(state, broker, plan, quote, current=None):
+    """Do not spend pending sale proceeds; actual sector/value caps and fees."""
+    from .overnight_paper import _policy
+    if plan.get("strategy_version") != PROFILE:
+        raise MorningEntryError("INVALID_POS_MOMENTUM_CONTRACT")
+    if state.get("active_strategy_version") != PROFILE:
+        raise MorningEntryError("POS_MOMENTUM_NOT_ACTIVE")
+    if not isinstance(plan.get("sector"), str) or len(plan["sector"]) < 2:
+        raise MorningEntryError("SECTOR_REQUIRED")
+    if current and current.get("strategy_version") != PROFILE:
+        raise MorningEntryError("MIXED_POSITION_STRATEGIES")
+    from .swing_entry_session import _entry_spread_ok
+    if not _entry_spread_ok(quote):
+        raise MorningEntryError("POSITIONAL_SPREAD_UNVERIFIED")
+    bid, ask, ltp = (dec(quote[k]) for k in ("bid", "ask", "price"))
+    if bid <= 0 or ask < bid or ltp <= 0:
+        raise MorningEntryError("INVALID_LEVEL1")
+    policy = _policy(state)
+    maximum = min(ask * Decimal("1.001"), ltp * Decimal("1.002"))
+    expected = money(ask * (1 + dec(policy["slippage_bps_per_side"]) / 10000))
+    if expected > maximum or maximum <= 0:
+        raise MorningEntryError("NO_MARKETABLE_LIMIT_WITHIN_SLIPPAGE_CAP")
+    available = dec(broker.available_cash())
+    holdings = state["positions"]
+    known = state.get("last_marks", {})
+    held_value = Decimal(0)
+    sector_value = Decimal(0)
+    sector_count = 0
+    for p in holdings:
+        stamp = known.get(p["ticker"], {})
+        quote_value = dec(stamp["price_inr"]) if (
+            stamp.get("as_of") == plan["source_date"] and
+            stamp.get("mark_kind") == "COMPLETED_EOD_BROKER_DAILY"
+        ) else dec(p["average_cost_inr"])
+        # Missing a fresh mark is not an eligibility pass.
+        if not stamp or quote_value <= 0:
+            raise MorningEntryError("EXPOSURE_MARK_UNAVAILABLE")
+        value = quote_value * p["quantity"]
+        held_value += value
+        if p.get("sector") == plan["sector"]:
+            sector_value += value
+            sector_count += 1
+    equity = dec(state["cash_inr"]) + held_value
+    positions = len(holdings)
+    slots = slots_for(equity)
+    if current is None and positions >= slots:
+        raise MorningEntryError("MAX_MOMENTUM_SLOTS")
+    if current is None and sector_count >= 2:
+        raise MorningEntryError("MAX_TWO_SECTOR_POSITIONS")
+    own_value = (dec(current["average_cost_inr"]) * current["quantity"]
+                 if current else Decimal(0))
+    pending_buys = broker.pending(side="BUY")
+    pending_value = sum((dec(o["max_fill_price_inr"]) *
+                         (o["quantity"] - o["filled_quantity"])
+                         for o in pending_buys), Decimal(0))
+    same_sector_pending = sum(1 for o in pending_buys
+                              if o.get("sector") == plan["sector"] and
+                              o.get("ticker") != plan["ticker"])
+    if current is None and sector_count + same_sector_pending >= 2:
+        raise MorningEntryError("PENDING_SECTOR_RESERVATIONS")
+    pending_sector_value = sum((dec(o["max_fill_price_inr"]) *
+                                (o["quantity"] - o["filled_quantity"])
+                                for o in pending_buys
+                                if o.get("sector") == plan["sector"]), Decimal(0))
+    room = min(
+        equity * Decimal(".985") - held_value - pending_value,
+        equity * Decimal(".40") - sector_value - pending_sector_value,
+        min(equity * Decimal(".20"), equity / slots) - own_value,
+        available - equity * Decimal(".015"),
+    )
+    allowed = max(0, int((room / maximum).to_integral_value(rounding=ROUND_FLOOR)))
+    requested = plan["quantity"]
+    if type(requested) is not int or requested < 1:
+        raise MorningEntryError("INVALID_TARGET_QUANTITY")
+    qty = min(requested, allowed)
+    while qty > 0:
+        fee = dec(fill_charges(state["overnight_cost_schedule"], "BUY",
+                               money(expected * qty))["total_inr"])
+        reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal(".01"))
+        reserve = money(qty * reserve_unit)
+        stop = money(expected * Decimal(".8"))
+        initial_risk = money(qty * (expected - stop) + fee + Decimal("1"))
+        if reserve <= available and reserve <= room + Decimal("10"):
+            return qty, (reserve_unit, reserve, initial_risk, maximum), "READY"
+        qty -= 1
+    return 0, None, "POS_MOMENTUM_CASH_OR_CONCENTRATION_LIMIT"
+
+
+def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP"):
+    """Queue EOD-authorized SELL, never a tick-derived structural stop."""
+    if position.get("strategy_version") != PROFILE:
+        raise MorningEntryError("NOT_A_MOMENTUM_HOLDING")
+    if broker.pending(position["ticker"], "SELL"):
+        return broker.pending(position["ticker"], "SELL")[0]
+    order_id = ("POSITIONALM|" + position["signal_id"] + "|" +
+                reason + "|" + position["opened_at"])
+    if any(o.get("id") == order_id for o in state["orders"]):
+        raise MorningEntryError("TERMINAL_EXIT_ALREADY_RECORDED")
+    return broker.submit({
+        "id": order_id, "ticker": position["ticker"],
+        "instrument_id": position["instrument_id"],
+        "signal_id": position["signal_id"], "side": "SELL",
+        "quantity": position["quantity"], "reserved_inr": 0.0,
+        "source_strategy": "positional", "reason": reason,
+        "risk_fingerprint": order_id,
+        "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+        "trigger_evidence_kind": "COMPLETED_EOD_ONLY",
+    }, now)
