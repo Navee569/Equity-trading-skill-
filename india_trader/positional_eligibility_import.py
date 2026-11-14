@@ -101,6 +101,8 @@ def import_csv(root, day, csv_source, sources, *, now=None):
             "circuit_hits_126": _int(row["circuit_hits_126"], 126),
             "circuit_hits_5": _int(row["circuit_hits_5"], 5),
         })
+        if flags["circuit_hits_5"] > flags["circuit_hits_126"]:
+            raise ImportError("RECENT_CIRCUITS_EXCEED_TOTAL_CIRCUITS")
         audited[ticker] = flags
     if sorted(audited) != expected:
         raise ImportError("INDEX_AUDIT_SYMBOL_COVERAGE_INCOMPLETE")
@@ -121,6 +123,7 @@ def import_csv(root, day, csv_source, sources, *, now=None):
         raise ImportError("AUDIT_ALREADY_EXISTS_NEVER_OVERWRITE")
     destination.parent.mkdir(parents=True, exist_ok=True)
     tmp = destination.with_name(destination.name + "." + uuid4().hex + ".tmp")
+    linked = False
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -132,6 +135,7 @@ def import_csv(root, day, csv_source, sources, *, now=None):
             raise ImportError("AUDIT_CONCURRENT_WRITE_CONFLICT")
         # Exclusive link avoids overwriting a simultaneously created audit.
         os.link(tmp, destination)
+        linked = True
         verified = load(root, day, expected, now=clock)
         if len(verified) != len(expected):
             raise ImportError("IMPORTED_AUDIT_FAILED_VERIFICATION")
@@ -139,7 +143,8 @@ def import_csv(root, day, csv_source, sources, *, now=None):
                 "members": len(verified), "csv_sha256": digest,
                 "output": str(destination), "paper_only": True}
     except Exception:
-        destination.unlink(missing_ok=True)
+        if linked:
+            destination.unlink(missing_ok=True)
         raise
     finally:
         tmp.unlink(missing_ok=True)
