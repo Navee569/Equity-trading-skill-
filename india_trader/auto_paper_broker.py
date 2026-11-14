@@ -156,9 +156,16 @@ class LocalPaperBroker:
         horizon = horizon_for_ledger(self.state)
         # Stage 1 registers proposed Gemini profiles but cannot activate them:
         # every legacy execution/exit worker still uses legacy policy rules.
-        if (order["side"] == "BUY" and
+        if order["side"] == "BUY" and (
                 order.get("strategy_version", LEGACY[horizon]) != LEGACY[horizon]):
-            raise ValueError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
+            from .strategy_contracts import CANDIDATES
+            if not (horizon == "positional" and
+                    order.get("strategy_version") == CANDIDATES["positional"] and
+                    self.state.get("account_kind") == "OVERNIGHT_PAPER" and
+                    self.state.get("active_strategy_version") == CANDIDATES["positional"] and
+                    order.get("source_strategy") == "positional" and
+                    order.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"):
+                raise ValueError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
         if order["side"] == "BUY" and reservation > self.available_cash():
             raise ValueError("insufficient available paper cash")
         if order["side"] == "SELL" and (not self.position(order["ticker"]) or
@@ -331,8 +338,14 @@ class LocalPaperBroker:
                     dec(self.state["cash_inr"]):
                 self.cancel(order, now, "PAPER_CASH_CHANGED")
                 return None
-            stop, target = dec(order["stop_inr"]), dec(order["target_inr"])
-            if not stop < px < target:
+            from .strategy_contracts import CANDIDATES
+            positional_momentum = (
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"
+                and order.get("strategy_version") == CANDIDATES["positional"])
+            stop = (money(px * dec("0.80")) if positional_momentum
+                    else dec(order["stop_inr"]))
+            target = (None if positional_momentum else dec(order["target_inr"]))
+            if not stop < px or (target is not None and px >= target):
                 self.cancel(order, now, "ENTRY_BRACKET_INVALIDATED")
                 return None
             risk_increment = money(qty * (px - stop) + fee)
@@ -346,7 +359,7 @@ class LocalPaperBroker:
             swing_t1 = None
             if order.get("source_strategy") == "swing" and order.get("t1_inr") is not None:
                 swing_t1 = dec(order["t1_inr"])
-                if not stop < swing_t1 < target:
+                if target is None or not stop < swing_t1 < target:
                     raise ValueError("invalid source Swing T1")
             self.state["cash_inr"] = float(money(dec(self.state["cash_inr"]) - gross - fee))
             if position is None:
@@ -355,7 +368,8 @@ class LocalPaperBroker:
                             "signal_id": order["signal_id"], "quantity": 0,
                             "average_cost_inr": 0.0, "cost_basis_inr": 0.0,
                             "entry_fees_inr": 0.0,
-                            "stop_inr": float(stop), "target_inr": float(target),
+                            "stop_inr": float(stop),
+                            "target_inr": float(target) if target is not None else None,
                             "trailing_stop_inr": float(stop), "high_water_inr": float(px),
                             "opened_at": now.isoformat(), "flat_by_ist": self.settings["flat_by_ist"]}
                 from .strategy_contracts import horizon_for_ledger, stamp
@@ -369,6 +383,14 @@ class LocalPaperBroker:
                 dec(position["cost_basis_inr"]) / (previous + qty)))
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) + fee))
             position["quantity"] += qty
+            if positional_momentum:
+                # Keep cost-basis initial stop at the ACTUAL first paper fill.
+                # Future additions to a held position retain its frozen first
+                # entry cost/structural guard; daily closes own final decisions.
+                position.setdefault("initial_fill_inr", float(px))
+                position["target_inr"] = None
+                position["exit_mode"] = "EOD_STRUCTURAL_ONLY"
+                position.setdefault("below_sma200_consecutive", 0)
             if swing_t1 is not None:
                 position["t1_inr"] = float(swing_t1)
                 position["swing_entry_total_quantity"] = (
