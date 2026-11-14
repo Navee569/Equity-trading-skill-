@@ -396,6 +396,108 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                         "status": order.get("pending_reason", "LIQUIDITY_PENDING")})
                 _complete_latency(metric, position_started)
                 continue
+            if (strategy == "swing" and
+                    position.get("strategy_version") == CANDIDATES["swing"]):
+                # Stage 3: a normal Donchian 2.5ATR trail, 10-day low and
+                # 15-session time exit is evaluated only at completed EOD.
+                # Live bid is allowed to trigger ONLY the separately labelled
+                # 2.5R catastrophe safety exit and execute already staged EOD
+                # paper SELL orders. The current quote still refreshes P&L.
+                state["last_marks"][ticker] = {
+                    "price_inr": doc["price"], "at": doc["time"],
+                    "provider": doc["provider"],
+                    "mark_kind": "LIVE_INTRADAY_BROKER"}
+                position["high_water_inr"] = float(money(max(
+                    dec(position["high_water_inr"]), dec(doc["price"]))))
+                threshold = dec(position["catastrophe_stop_inr"])
+                if threshold <= 0:
+                    metric["outcome"] = "SWING_CATASTROPHE_THRESHOLD_MISSING"
+                    result["alerts"].append({
+                        "ticker": ticker, "status": metric["outcome"]})
+                    _complete_latency(metric, position_started)
+                    continue
+                pending = broker.pending(ticker, "SELL")
+                existing = pending[0] if pending else None
+                if existing is not None and existing.get("reason") not in (
+                        "SWING_CATASTROPHE", "EOD_SWING_ATR_TRAIL_EXIT",
+                        "EOD_SWING_10DAY_LOW_EXIT", "EOD_SWING_TIME_15_EXIT",
+                        "EOD_SWING_MEMBERSHIP_EXIT",
+                        "EOD_SWING_SURVEILLANCE_EXIT"):
+                    metric["outcome"] = "CROSS_VERSION_EXIT_REQUIRES_REVIEW"
+                    result["alerts"].append({"ticker": ticker,
+                                              "status": metric["outcome"]})
+                    _save(path, state)
+                    _complete_latency(metric, position_started)
+                    continue
+                from .overnight_trigger_journal import pending_crossings
+                journal_events = []
+                try:
+                    journal_events = [e for e in pending_crossings(
+                        root / "trader/state", strategy, position, checked)
+                        if e.get("reason") == "SWING_CATASTROPHE"]
+                except (JournalError, ValueError, OSError, TypeError):
+                    result["alerts"].append({
+                        "ticker": ticker, "status": "DONCHIAN_JOURNAL_UNAVAILABLE"})
+                catastrophe = (dec(doc["bid"]) <= threshold or bool(journal_events))
+                if existing is None and catastrophe:
+                    identifier = ("SWINGM|" + position["signal_id"] +
+                                  "|SWING_CATASTROPHE|" + position["opened_at"])
+                    if any(o.get("id") == identifier for o in state["orders"]):
+                        metric["outcome"] = "CATASTROPHE_ALREADY_RECORDED_REVIEW"
+                        result["alerts"].append({"ticker": ticker,
+                                                  "status": metric["outcome"]})
+                        _save(path, state)
+                        _complete_latency(metric, position_started)
+                        continue
+                    existing = broker.submit({
+                        "id": identifier, "ticker": ticker,
+                        "instrument_id": position["instrument_id"],
+                        "signal_id": position["signal_id"], "side": "SELL",
+                        "quantity": position["quantity"], "reserved_inr": 0.0,
+                        "source_strategy": "swing", "reason": "SWING_CATASTROPHE",
+                        "risk_fingerprint": identifier,
+                        "trigger_evidence_kind": ("LIVE_BID" if
+                            dec(doc["bid"]) <= threshold else "RECORDED_CROSSING"),
+                        "trigger_evidence_at": doc["time"],
+                        "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+                    }, checked)
+                    broker.invalidate_overnight_entry(
+                        ticker, position["signal_id"], checked, existing)
+                    result["last_exit_trigger_at"] = checked.isoformat()
+                _save(path, state)
+                if existing is None:
+                    metric["outcome"] = "DAILY_CLOSE_ONLY_MONITORING"
+                    _complete_latency(metric, position_started)
+                    continue
+                try:
+                    volume, bar_start = _bar(
+                        manager, ticker, _clock(real_clock()), stamp,
+                        real_time=real_time)
+                    filled_at = _clock(real_clock())
+                    fill = broker.fill(existing, filled_at, doc, volume, bar_start)
+                    if fill is not None:
+                        result["last_exit_fill_at"] = filled_at.isoformat()
+                        result["fills"].append({
+                            **fill, "trigger_at": existing["submitted_at"],
+                            "quote_at": doc["time"], "fill_at": filled_at.isoformat()})
+                        metric["outcome"] = "DONCHIAN_EXIT_PAPER_FILL"
+                    else:
+                        metric["outcome"] = "DONCHIAN_EXIT_LIQUIDITY_PENDING"
+                except (FeedUnavailable, OvernightError, ValueError, TypeError,
+                        KeyError, IndexError, OSError):
+                    existing["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
+                    metric["outcome"] = "DONCHIAN_EXIT_EVIDENCE_UNAVAILABLE"
+                    result["alerts"].append({"ticker": ticker,
+                                              "status": metric["outcome"]})
+                _save(path, state)
+                if existing["status"] in ("PENDING", "PARTIAL"):
+                    result["pending_exits"].append({
+                        "ticker": ticker,
+                        "remaining": existing["quantity"] - existing["filled_quantity"],
+                        "status": existing.get("pending_reason",
+                                               "LIQUIDITY_PENDING")})
+                _complete_latency(metric, position_started)
+                continue
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
