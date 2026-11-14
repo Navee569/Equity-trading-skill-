@@ -224,6 +224,14 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                            "MOMENTUM_ENTRY_WINDOW_CLOSED"),
                 "batch_id": batch["id"]})
             continue
+        if momentum and side == "BUY":
+            from .market_session_runtime import current_window
+            proof = current_window(now.date(), root=account_root, now=now)
+            if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
+                outcomes.append({"ticker": ticker, "side": side,
+                                 "status": "FRESH_NORMAL_NSE_SESSION_REQUIRED",
+                                 "batch_id": batch["id"]})
+                continue
         identifier = PREFIX + batch["id"] + "|" + side + "|" + ticker
         order = next((o for o in state["orders"] if o.get("id") == identifier), None)
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
