@@ -145,12 +145,22 @@ def daily_actions(state, manager, as_of, now, root):
             doc = manager.fetch_daily_history(ticker, as_of)
             if doc.get("provider") not in ("UPSTOX", "FYERS", "NSE"):
                 raise DonchianEODError("EOD_SWING_STOCK_SOURCE_NOT_VERIFIED")
-            frame = _bars(doc["bars"], as_of, minimum=260 if pos in candidates else 1)
+            if pos in candidates:
+                from .swing_corporate_adjust import adjusted_daily_history
+                # Only the new Donchian version receives its exact recorded
+                # pre-ex-date factor history. Legacy raw daily bars are never
+                # rewritten, nor are new-profile exits retroactively filled.
+                valuation_bars = adjusted_daily_history(doc["bars"], pos)
+            else:
+                valuation_bars = doc["bars"]
+            frame = _bars(
+                valuation_bars, as_of,
+                minimum=260 if pos in candidates else 1)
             marks[ticker] = frame[-1]["close"]
             if pos in candidates:
                 audit = audits.get(ticker)
                 result = evaluate(
-                    pos, doc["bars"], as_of,
+                    pos, valuation_bars, as_of,
                     member=True if members is None else ticker in members,
                     surveillance=audit)
                 reports.append(result)
