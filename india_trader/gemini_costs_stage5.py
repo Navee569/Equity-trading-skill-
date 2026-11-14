@@ -159,10 +159,17 @@ def apply_fill(history, fill, schedule=None, *, counterfactual=False):
     if not isinstance(history, list):
         raise CostEvidenceError("INVALID_FEE_HISTORY")
     for item in history:
-        _checked_fill({k: item[k] for k in REQUIRED}, counterfactual=counterfactual)
+        # Each fill keeps its own historically dated tariff scenario.
+        # A study spanning March 2026 must not reprice or reject earlier
+        # counterfactual records because the next fill is post-effective.
+        original_date = _time(item["timestamp"]).date()
+        historical = original_date < date(2026, 3, 1)
+        _checked_fill({k: item[k] for k in REQUIRED}, counterfactual=historical)
+        expected_scenario = ("RETROSPECTIVE_2026_TARIFF" if historical
+                             else "2026_PUBLIC_TARIFF_ESTIMATE")
         if (item.get("cost_policy_version") != POLICY or
-                item.get("cost_scenario") != ("RETROSPECTIVE_2026_TARIFF" if counterfactual else "2026_PUBLIC_TARIFF_ESTIMATE")):
-            raise CostEvidenceError("MIXED_COST_POLICY_WITHIN_FEE_BOOK")
+                item.get("cost_scenario") != expected_scenario):
+            raise CostEvidenceError("MIXED_OR_MISDATED_COST_POLICY_WITHIN_FEE_BOOK")
     kind, previous, dp_paid = _prior(history, fill)
     if kind == "DUPLICATE":
         existing = next(r for r in history if r["fill_id"] == fill["fill_id"])
