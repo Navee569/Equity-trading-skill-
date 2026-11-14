@@ -77,11 +77,21 @@ def test_one_archived_level1_fill_preserves_original_order_price():
     journal=manifest["accounts"][label][horizon]
     journal["orders"]=[{"id":"BUY1","ticker":ticker,
                         "side":"BUY","strategy_version":version}]
+    reservation={
+        "as_of":timestamp,"order_id":"BUY1",
+        "source":"PAPER_LEDGER_ATOMIC_PRE_FILL",
+        "cash_before_inr":35000,
+        "own_reserved_before_fill_inr":1200,
+        "own_remaining_after_fill_inr":0,
+        "other_orders_reserved_inr":0,
+    }
     journal["events"]=[{"kind":"SIMULATED_FILL",
                         "order_id":"BUY1","ticker":ticker,
                         "quantity":10,"fill_price_inr":100.2,
                         "at":timestamp,"quote_provider":"UPSTOX",
-                        "quote_at":quote_at}]
+                        "quote_at":quote_at,
+                        "stage5_reservation_snapshot":reservation,
+                        "stage5_reservation_snapshot_sha256":_sha(reservation)}]
     manifest["order_evidence"][label][horizon]={
         "BUY1":{
             "order_id":"BUY1","strategy_version":version,
