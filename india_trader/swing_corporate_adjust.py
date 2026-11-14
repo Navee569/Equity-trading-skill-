@@ -255,6 +255,9 @@ def apply(state, position, *, when, official, provider_sha256, factor):
         "denominator": factor.denominator,
         "official_nse_sha256": official["sha256"],
         "upstox_sha256": provider_sha256,
+        "official_pre_ex_session": official.get("pre_ex_session"),
+        "official_pre_ex_close": official.get("pre_ex_close"),
+        "official_pre_ex_bhav_sha256": official.get("pre_ex_bhav_sha256"),
         "corporate_action_id": eid,
     })
     position["last_corporate_adjusted_at"] = when.isoformat()
@@ -310,6 +313,14 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
             token = resolve_credentials(
                 root, compose_dir="/run/secrets", now=clock).get(
                     "UPSTOX_ANALYTICS_TOKEN", "")
+            from .swing_official_prevclose import collect as official_prevclose
+            official_bhav = official_prevclose(
+                root, clock.date(), tickers, now=clock)
+            if (not isinstance(official_bhav, dict) or
+                    set(official_bhav.get("closes", {})) != set(tickers) or
+                    not isinstance(official_bhav.get("sha256"), str) or
+                    len(official_bhav["sha256"]) != 64):
+                raise CorporateNormalizationError("OFFICIAL_PRE_EX_CLOSE_REQUIRED")
             if not token and upstox_fetch is None:
                 raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
             outcome = []
@@ -351,7 +362,10 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                 verified_ratio = corroborated_upstox_ratio(
                     provider, provider_events[0], kind, factor)
                 approved = {**official_action, "sha256": source["sha256"],
-                            "kind": kind, "upstox_verified_ratio": verified_ratio}
+                            "kind": kind, "upstox_verified_ratio": verified_ratio,
+                            "pre_ex_session": official_bhav["as_of"],
+                            "pre_ex_close": official_bhav["closes"][ticker],
+                            "pre_ex_bhav_sha256": official_bhav["sha256"]}
                 outcome.append(apply(
                     working, next(p for p in holdings if p["ticker"] == ticker),
                     when=clock, official=approved,
