@@ -106,12 +106,104 @@ def decisions(as_of, positions, daily_bars, benchmark, members,
                 out[ticker] = {"ticker": ticker, "side": "SELL",
                                "quantity": p["quantity"] - new_qty,
                                "source_action": "EOD_REGIME_TRIM"}
-    return {"regime": index, "exits": sorted(
+    sector_audit = _enforce_hard_sector_caps(
+        out, holdings, positions, marks, equity)
+    return {"sector_audit": sector_audit,
+            "regime": index, "exits": sorted(
                 out.values(), key=lambda item: item["ticker"]),
             "equity_inr": float(equity),
             "risk_off_exposure_cap_inr": float(equity * Decimal(".40")),
             "as_of": as_of.isoformat(), "paper_only": True}
 
+
+
+def _enforce_hard_sector_caps(out, holdings, positions, marks, equity):
+    """Add dated, mark-to-market reductions when a sector drifts above 40%.
+
+    Legacy holdings are immutable under their own exit policy. Unknown
+    legacy sectors are conservatively charged to EVERY candidate sector,
+    rather than treated as an invented risk-free industry. Projected risk
+    cannot be reported cleared until paper SELL orders actually fill.
+    """
+    from decimal import ROUND_CEILING
+
+    cap = equity * Decimal(".395")  # room for subsequent delivery sell fees
+    candidate = {ticker: item["position"] for ticker, item in holdings.items()}
+    unknown_legacy = [
+        p for p in positions
+        if p.get("strategy_version") != PROFILE and (
+            not isinstance(p.get("sector"), str) or len(p["sector"]) < 2)
+    ]
+    unknown_value = sum(
+        (marks[p["ticker"]] * p["quantity"] for p in unknown_legacy),
+        Decimal(0))
+    unknown_count = len(unknown_legacy)
+    sectors = sorted({
+        p["sector"] for p in positions
+        if isinstance(p.get("sector"), str) and len(p["sector"]) >= 2
+    })
+    unresolved = {}
+
+    def remaining(ticker):
+        return candidate[ticker]["quantity"] - out.get(ticker, {}).get("quantity", 0)
+
+    def add_reduction(ticker, quantity):
+        if quantity < 1:
+            return
+        pos = candidate[ticker]
+        old = out.get(ticker)
+        total = min(pos["quantity"], (old["quantity"] if old else 0) + quantity)
+        out[ticker] = {
+            "ticker": ticker, "side": "SELL", "quantity": total,
+            "source_action": old["source_action"] if old else "EOD_SECTOR_TRIM",
+        }
+
+    for sec in sectors:
+        relevant = [p for p in positions if p.get("sector") == sec]
+        mutable = sorted(
+            (p["ticker"] for p in relevant if p["ticker"] in candidate),
+            key=lambda ticker: (holdings[ticker]["r6"], ticker))
+        def exposure():
+            value = unknown_value
+            count = unknown_count
+            for pos in relevant:
+                qty = (remaining(pos["ticker"]) if pos["ticker"] in candidate
+                       else pos["quantity"])
+                if qty > 0:
+                    value += marks[pos["ticker"]] * qty
+                    count += 1
+            return value, count
+
+        total, names = exposure()
+        # Enforce the two-per-sector hard cap first, selling weaker candidate
+        # names; a legacy excess is surfaced as an unresolved hard limit.
+        for ticker in mutable:
+            if names <= 2:
+                break
+            qty = remaining(ticker)
+            add_reduction(ticker, qty)
+            total, names = exposure()
+        # Then enforce the *value* limit; two large winners can breach it.
+        for ticker in mutable:
+            if total <= cap:
+                break
+            available = remaining(ticker)
+            if available <= 0:
+                continue
+            needed = int(((total - cap) / marks[ticker]).to_integral_value(
+                rounding=ROUND_CEILING))
+            add_reduction(ticker, min(available, needed))
+            total, names = exposure()
+        if total > equity * Decimal(".40") or names > 2:
+            unresolved[sec] = {"exposure_inr": float(total),
+                               "position_count": names,
+                               "reason": "LEGACY_EXPOSURE_CANNOT_BE_MUTATED"}
+    return {
+        "sector_target_cap_inr": float(cap),
+        "legacy_sector_unverified": sorted(p["ticker"] for p in unknown_legacy),
+        "unresolved_sector_caps": unresolved,
+        "sector_cap_clear_after_fills": not unresolved,
+    }
 
 
 def independently_verified_structural_exits(root, state, manager, as_of, now):
