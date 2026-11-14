@@ -363,10 +363,13 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
         except (ValueError, TypeError, KeyError, OSError):
             five = []
         try:
+            pending_fee_order = broker.pending(ticker, "SELL")
             theoretical_exit_fee = dec(anticipated_fees(
                 state, "intraday", position["strategy_version"], "SELL",
                 ticker, position["quantity"], dec(quote["price"]),
-                observed, lifecycle.cfg["cost_schedule"])["total_inr"])
+                observed, lifecycle.cfg["cost_schedule"],
+                existing_order=(pending_fee_order[0]
+                                if pending_fee_order else None))["total_inr"])
             qty = position["quantity"]
             # Apply the 1.2R cost-aware breakeven independently of the
             # 1.5R completed-low proof. Never skip an already-earned
