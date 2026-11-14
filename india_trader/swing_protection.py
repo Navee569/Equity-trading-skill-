@@ -344,7 +344,8 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                          order.get("id", "").startswith("POSITIONALM|") and
                          order.get("reason") in (
                             "EOD_STRUCTURAL_STOP", "EOD_REGIME_TRIM",
-                            "EOD_SURVEILLANCE_EXIT", "EOD_MEMBERSHIP_EXIT")]
+                            "EOD_SURVEILLANCE_EXIT", "EOD_MEMBERSHIP_EXIT",
+                            "EOD_SECTOR_TRIM")]
                 if not owned:
                     metric["outcome"] = "EOD_ONLY_MONITORING"
                     _save(path, state)
