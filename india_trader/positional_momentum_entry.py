@@ -52,6 +52,7 @@ def sizing(state, broker, plan, quote, current=None):
     holdings = state["positions"]
     known = state.get("last_marks", {})
     held_value = Decimal(0)
+    held_marks = {}
     sector_value = Decimal(0)
     sector_count = 0
     for p in holdings:
@@ -67,6 +68,7 @@ def sizing(state, broker, plan, quote, current=None):
         if quote_value <= 0:
             raise MorningEntryError("INVALID_MARK_FOR_RISK_SIZING")
         value = quote_value * p["quantity"]
+        held_marks[p["ticker"]] = value
         held_value += value
         if p.get("sector") == plan["sector"]:
             sector_value += value
@@ -78,8 +80,8 @@ def sizing(state, broker, plan, quote, current=None):
         raise MorningEntryError("MAX_MOMENTUM_SLOTS")
     if current is None and sector_count >= 2:
         raise MorningEntryError("MAX_TWO_SECTOR_POSITIONS")
-    own_value = (dec(current["average_cost_inr"]) * current["quantity"]
-                 if current else Decimal(0))
+    own_value = (held_marks[current["ticker"]] if current
+                 else Decimal(0))
     pending_buys = broker.pending(side="BUY")
     pending_value = sum((dec(o["max_fill_price_inr"]) *
                          (o["quantity"] - o["filled_quantity"])
