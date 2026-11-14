@@ -26,6 +26,20 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     feed = manager if manager is not None else MarketDataManager(now=at, root=root)
     fetch = history_fetcher or feed.fetch_daily_history
     eligibility = load_eligibility(root, as_of, symbols, now=at)
+    from .swing_entry_session import first_session
+    from .swing_nse_events import collect as collect_scheduled
+    # Final signal authorization requires known scheduled financial results
+    # and ex-capital events. This is a NEW query for every EOD run, not a
+    # calendar fabricated from company names or historic filings.
+    entry_day = first_session(as_of, now=at, root=root)
+    scheduled = collect_scheduled(
+        root, as_of, symbols, entry_day=entry_day, now=at)
+    if set(scheduled["stocks"]) != set(symbols):
+        raise DonchianError("COMPLETE_NSE_EVENT_MEMBERSHIP_REQUIRED")
+    eligibility = {ticker: {
+        **eligibility.get(ticker, {}),
+        "nse_future_event_clear": scheduled["stocks"][ticker]["clear"],
+    } for ticker in symbols}
     benchmark = fetch("^NIFTY500", as_of)
     vix = fetch("^INDIAVIX", as_of)
     if (benchmark.get("provider") != "UPSTOX" or
@@ -76,6 +90,22 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         }
     result["missing_daily_history"] = missing
     result["missing_eligibility"] = sorted(flag_gaps)
+    result["scheduled_event_proof"] = {
+        "as_of": as_of.isoformat(),
+        "entry_day": scheduled["entry_day"],
+        "captured_at": scheduled["captured_at"],
+        "sources": scheduled["sources"],
+        "blocked_tickers": sorted(
+            ticker for ticker, item in scheduled["stocks"].items()
+            if not item["clear"]),
+        "paper_only": True,
+    }
+    for ticker, meta in result["source_quality"].items():
+        meta["nse_future_event_clear"] = scheduled["stocks"][ticker]["clear"]
+        meta["nse_board_calendar_sha256"] = (
+            scheduled["sources"]["board"]["sha256"])
+        meta["nse_event_calendar_sha256"] = (
+            scheduled["sources"]["calendar"]["sha256"])
     for ticker, provider in providers.items():
         if ticker in result["source_quality"]:
             result["source_quality"][ticker]["provider"] = provider
