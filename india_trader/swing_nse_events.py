@@ -136,11 +136,11 @@ def _event_rows(raw, doc, route, first, last):
         text = (purpose + " " + (description or "")).lower()
         if any(term in text for term in EARNINGS_TEXT):
             kind = "EARNINGS_OR_FINANCIAL_RESULTS"
-        elif (route == "board" and
-              any(term in text for term in UNKNOWN_BOARD_TEXT) and
+        elif (any(term in text for term in UNKNOWN_BOARD_TEXT) and
               not any(term in text for term in NON_EARNINGS_TEXT)):
-            # A generic upcoming Board Meeting without a reliably declared
-            # purpose may include financial results. Conservatively block.
+            # An event-calendar row can contain the same ambiguous upcoming
+            # board-meeting notice as the board-specific NSE feed. Never
+            # label it clean merely because it used the alternate endpoint.
             kind = "UNKNOWN_BOARD_PURPOSE"
         else:
             kind = None
