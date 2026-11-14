@@ -170,7 +170,8 @@ def _event_fills(state, label, horizon, receipts):
             "quote_source_sha256":archive["archive_source_sha256"],
             "execution_evidence":"EXECUTABLE_LEVEL1_ARCHIVED",
             **({"reservation_at_fill":reservation,
-                "reservation_source_sha256":source_reservation_sha256}
+                "reservation_source_sha256":source_reservation_sha256,
+                "reservation_original_order_id":order_key}
                if reservation is not None else {}),
         })
     unused = [(order_id,row["event_index"]) for order_id,proof in receipts.items()
