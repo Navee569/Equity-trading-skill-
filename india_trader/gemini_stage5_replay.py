@@ -102,11 +102,14 @@ class Evidence:
                 _fail("UNSORTED_OR_DUPLICATE_SESSIONS")
             if day > self.capture.date() or item.get("session_kind") != "NORMAL":
                 _fail("SESSION_NOT_HISTORICALLY_VERIFIED_NORMAL")
-            if (not isinstance(item.get("marks"), dict) or
-                    item.get("pending_buy_reservations_inr") is None):
-                _fail("MISSING_MARK_OR_PENDING_CASH_EVIDENCE")
-            if D(item["pending_buy_reservations_inr"]) < 0:
-                _fail("INVALID_PENDING_RESERVATIONS")
+            if not isinstance(item.get("marks"), dict):
+                _fail("MISSING_ADJUSTED_EOD_MARK_EVIDENCE")
+            # F04: old tapes may include an end-of-session pending-reserve
+            # summary. Retain it only as optional descriptive provenance,
+            # never as spendable cash or a historical BUY-time assumption.
+            if ("pending_buy_reservations_inr" in item and
+                    D(item["pending_buy_reservations_inr"]) < 0):
+                _fail("INVALID_DESCRIPTIVE_EOD_PENDING_RESERVATIONS")
             _numbers(item["nifty500_tri"])
             for symbol, point in item["marks"].items():
                 if (not symbol.endswith(".NS") or
