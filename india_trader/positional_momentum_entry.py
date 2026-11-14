@@ -210,7 +210,10 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
                 stamp.get("provider") not in ("UPSTOX", "FYERS")):
             raise MorningEntryError("FILL_TIME_LIVE_EXPOSURE_MARK_REQUIRED")
         try:
-            observed = datetime.fromisoformat(stamp["at"]).astimezone(IST)
+            timestamp = datetime.fromisoformat(stamp["at"])
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError("NAIVE_MARK_TIME")
+            observed = timestamp.astimezone(IST)
         except (KeyError, ValueError, TypeError, AttributeError) as exc:
             raise MorningEntryError("FILL_TIME_EXPOSURE_MARK_TIME_INVALID") from exc
         age = (clock - observed).total_seconds()
