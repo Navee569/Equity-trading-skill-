@@ -66,6 +66,10 @@ class AtomicFillAdmission(unittest.TestCase):
                         return_value=(time(9, 15), time(15, 15)))
         self.addCleanup(patcher.stop)
         patcher.start()
+        proof = patch("india_trader.market_session_runtime.current_window",
+                      return_value={"kind": "NORMAL"})
+        self.addCleanup(proof.stop)
+        proof.start()
 
     def room(self, ledger, item, requested=50, clock=AT):
         broker = LocalPaperBroker(ledger, {})
@@ -113,6 +117,26 @@ class AtomicFillAdmission(unittest.TestCase):
         ledger = state(pending=[item, a, b])
         self.assertEqual(self.room(ledger, ledger["orders"][0]),
                          (0, "FILL_TIME_SECTOR_NAME_LIMIT"))
+
+    def test_special_session_matching_normal_hours_still_blocks_buy(self):
+        item = order()
+        ledger = state(pending=[item])
+        with patch("india_trader.market_session_runtime.current_window",
+                   return_value={"kind": "SPECIAL"}):
+            with self.assertRaisesRegex(
+                    MorningEntryError,
+                    "MOMENTUM_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
+                self.room(ledger, ledger["orders"][0])
+
+    def test_missing_open_status_proof_blocks_buy(self):
+        item = order()
+        ledger = state(pending=[item])
+        with patch("india_trader.market_session_runtime.current_window",
+                   return_value=None):
+            with self.assertRaisesRegex(
+                    MorningEntryError,
+                    "MOMENTUM_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
+                self.room(ledger, ledger["orders"][0])
 
     def test_stale_or_missing_live_marks_fail_closed(self):
         item = order()
