@@ -407,6 +407,9 @@ def _baseline_swing(data,as_of,decision,members,tape,label):
          "setup":row.get("setup"),
          "signal_source":"PINNED_MOMENTUM_SWING_INDIA",
          "entry_reference":row.get("entry"),
+         "initial_stop_reference":row.get("stop"),
+         "target_t1_reference":row.get("t1"),
+         "target_t2_reference":row.get("t2"),
          "rank":row.get("momentum_rank")}
         for row in report["signals"]]
 
@@ -471,6 +474,8 @@ def _gemini_swing(data,as_of,decision,members,histories,elig,
          "setup":"DONCHIAN_BREAKOUT",
          "signal_source":"STAGE3_EXACT_DONCHIAN_RULE",
          "entry_reference":row.get("reference_close"),
+         "atr14":row.get("atr14"),
+         "stop_reference":row.get("stop"),
          "rank":row.get("rank")}
         for row in regime.get("signals",[])]
 
