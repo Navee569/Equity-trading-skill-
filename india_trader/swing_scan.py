@@ -232,7 +232,8 @@ def _universe(symbols) -> list[str]:
 
 def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
                  as_of=None, capital=500_000, risk_pct=1.0, max_signals=30,
-                 archive=None, held_tickers=None) -> dict:
+                 archive=None, held_tickers=None,
+                 paper_snapshot=None, root=None) -> dict:
     """End-of-day, long-only screen. All output is NON-EXECUTABLE research.
 
     One session of NSE index history is sufficient only if the original
@@ -243,6 +244,32 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     clock = _clock(now)
     cutoff = _cutoff(clock, as_of)
     tickers = _universe(symbols)
+    from .strategy_contracts import CANDIDATES
+    if (isinstance(paper_snapshot, dict) and
+            paper_snapshot.get("active_strategy_version") == CANDIDATES["swing"]):
+        from .swing_donchian_scan import screen as screen_donchian
+        try:
+            return screen_donchian(
+                tickers, root=root or getattr(manager, "root", "."),
+                now=clock, as_of=cutoff, paper_snapshot=paper_snapshot,
+                manager=manager, history_fetcher=history_fetcher,
+                max_signals=max_signals)
+        except (ValueError, TypeError, KeyError, OSError, IndexError) as exc:
+            from .strategy_contracts import stamp
+            blocked = {"status": "BLOCKED", "mode": "PAPER_RESEARCH_ONLY",
+                       "strategy": "SWING_DONCHIAN",
+                       "upstream_revision": "LOCAL_GEMINI_20261114_STAGE3",
+                       "as_of": cutoff.isoformat(), "generated_at": clock.isoformat(),
+                       "signals": [], "ranked": 0, "skipped": [],
+                       "source_quality": {}, "regime": None,
+                       "orders_possible": False, "entry_ready": False,
+                       "backtest_ready": False, "paper_only": True,
+                       "reason": str(exc) if str(exc).replace("_", "").isupper()
+                                 else "VERIFIED_SWING_INPUTS_UNAVAILABLE",
+                       "error_category": type(exc).__name__}
+            stamp(blocked, "swing",
+                  source={"strategy_version": CANDIDATES["swing"]})
+            return blocked
     if held_tickers is not None and not isinstance(held_tickers, (list, tuple, set, frozenset)):
         raise SwingDataError("INVALID_PAPER_HOLDINGS")
     held_list = [] if held_tickers is None else list(held_tickers)
