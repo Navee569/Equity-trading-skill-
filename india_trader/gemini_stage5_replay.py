@@ -127,7 +127,7 @@ class Evidence:
             if (observed > self.capture or (last is not None and observed <= last) or
                     not isinstance(members, list) or
                     members != sorted(set(members)) or
-                    not 1 <= len(members) <= 510 or
+                    not 500 <= len(members) <= 510 or
                     any(not s.endswith(".NS") for s in members) or
                     len(str(entry.get("source_sha256", ""))) != 64):
                 _fail("PIT_MEMBERSHIP_SOURCE_OR_CHRONOLOGY_INVALID")
@@ -193,14 +193,16 @@ class Evidence:
                     _fail("BUY_OUTSIDE_HISTORICAL_NIFTY500")
                 if horizon in ("swing", "positional") and _day(row["signal_session"]) >= at.date():
                     _fail("SAME_DAY_EOD_SIGNAL_LOOKAHEAD")
-                if horizon == "swing" and not (at.hour == 9 and 20 <= at.minute < 25):
+                if horizon == "swing" and label == "gemini" and not (
+                        at.hour == 9 and 20 <= at.minute < 25):
                     _fail("SWING_NOT_EXECUTED_IN_MORNING_WINDOW")
-                if horizon == "positional" and not (
+                if horizon == "positional" and label == "gemini" and not (
                         10 <= at.hour < 11):
                     _fail("POSITIONAL_NOT_EXECUTED_IN_MORNING_WINDOW")
                 if horizon == "intraday" and not (
                         (at.hour, at.minute) >= (9, 35) and
-                        (at.hour, at.minute) < (13, 35)):
+                        (at.hour, at.minute) < (
+                            (13, 35) if label == "gemini" else (15, 10))):
                     _fail("INTRADAY_OUTSIDE_ENTRY_WINDOW")
             if (not isinstance(row["sector"], str) or len(row["sector"].strip()) < 2 or
                     _numbers(row["bid_inr"]) > _numbers(row["ask_inr"])):
@@ -391,6 +393,7 @@ def compare(bundle):
             "capital_inr": float(evidence.capital),
             "sleeves_inr": {k:float(v) for k,v in evidence.sleeves.items()},
             "same_sessions_cost_and_fill_model": True,
+        "execution_windows": ("NATIVE_PROFILE_SIGNAL_WINDOWS_WITH_SHARED_LEVEL1_FILL_MECHANICS"),
             "nifty500_pit_policy": "OBSERVED_AT_OR_BEFORE_DECISION",
             "warnings": evidence.warnings,
             "scenario_results": outcomes, "deltas": deltas}
