@@ -425,22 +425,34 @@ def _baseline_positional(data,as_of,decision,members,tape,label,week_count):
     marked_equity=cash+sum(
         (Decimal(str(data.bars(ticker,as_of,decision)[-1]["close"]))*qty
          for ticker,qty in held.items()),Decimal(0))
+    # Existing positions that later left the index still require exit
+    # research. The BUY audit below nevertheless rejects non-members.
+    research_members=sorted(set(members)|set(held))
     report=screen_positional(
-        symbols=members,manager=feed,
+        symbols=research_members,manager=feed,
         history_fetcher=feed.fetch_daily_history,
         now=decision,as_of=as_of,
         capital=max(1000.,float(marked_equity)),
         paper_snapshot=snapshot)
     if report.get("status") not in ("SCANNED","RISK_OFF"):
         fail("PRESERVED_BASELINE_CLENOW_ADAPTER_UNVERIFIED")
-    return [
-        {"ticker":row["ticker"],"signal_session":as_of.isoformat(),
-         "setup":row.get("action"),
-         "signal_source":"PINNED_CLENOW_WEEKLY",
-         "entry_reference":row.get("reference_close"),
-         "quantity":row.get("quantity")}
-        for row in report.get("proposals",[])
-        if row.get("action") in ("BUY","RESIZE")]
+    output=[]
+    for row in report.get("proposals",[]):
+        delta=row.get("change_shares")
+        if type(delta) is not int or delta==0:
+            continue
+        side="BUY" if delta>0 else "SELL"
+        if side=="BUY" and row["ticker"] not in members:
+            # Retired constituents are always sellable, never newly bought.
+            continue
+        output.append({
+            "ticker":row["ticker"],"signal_session":as_of.isoformat(),
+            "side":side,"setup":row.get("action"),
+            "signal_source":"PINNED_CLENOW_WEEKLY",
+            "entry_reference":row.get("reference_close"),
+            "quantity":abs(delta),
+        })
+    return output
 
 
 def _gemini_swing(data,as_of,decision,members,histories,elig,
@@ -481,12 +493,14 @@ def _gemini_positional(data,as_of,decision,members,histories,elig,
                    float(max(Decimal(0),cash)),decision)
     return [
         {"ticker":row["ticker"],"signal_session":as_of.isoformat(),
+         "side":"BUY" if row["change_shares"]>0 else "SELL",
          "setup":row["action"],
          "signal_source":"STAGE2_EXACT_MONTHLY_MOMENTUM",
          "entry_reference":row["reference_close"],
          "quantity":abs(row["change_shares"])}
         for row in outcome.get("proposals",[])
-        if row.get("change_shares",0)>0]
+        if type(row.get("change_shares")) is int and
+        row["change_shares"] != 0]
 
 
 def _baseline_intraday(data,session,members):
@@ -642,6 +656,7 @@ def independently_generate(data, tape=None):
             for horizon,rows in (
                     ("swing",swing),("positional",pos),("intraday",intra)):
                 for row in rows:
+                    row.setdefault("side","BUY")
                     row["strategy_version"]=VERSIONS[label][horizon]
                     row["horizon"]=horizon
                     row["profile"]=label
@@ -712,6 +727,7 @@ def audit_replayed_buy_signals(data,generated,evidence):
             candidates=[
                 s for s in generated["signals"][label][horizon]
                 if s["ticker"]==row["ticker"] and
+                s.get("side")=="BUY" and
                 s["signal_session"]==date_of_signal]
             if len(candidates)!=1:
                 fail("ARCHIVED_BUY_NOT_GENERATED_BY_PRESERVED_STRATEGY")
