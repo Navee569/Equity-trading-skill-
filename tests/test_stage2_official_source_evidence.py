@@ -128,6 +128,9 @@ class FullAuditTests(TestCase):
         nse = {"sha256": "d" * 64,
                "source_url": "https://www.nseindia.com/api/corporates-corporateActions?index=equities",
                "stocks": {t: [] for t in NAMES}}
+        sector = {"stocks": {t: {
+            "sector": "Financial Services", "response_sha256": "e" * 64}
+            for t in NAMES}, "missing": {}}
 
         class Manager:
             def fetch_daily_history(self, symbol, day):
@@ -146,7 +149,9 @@ class FullAuditTests(TestCase):
                 "india_trader.positional_eligibility_auto.actions.all_members",
                 return_value=action), patch(
                 "india_trader.positional_eligibility_auto.nse_actions.collect",
-                return_value=nse):
+                return_value=nse), patch(
+                "india_trader.positional_eligibility_auto.sectors.collect",
+                return_value=sector):
                 result = build(root, DAY, now=NOW, manager=Manager())
             self.assertEqual(result["status"], "AUTO_AUDIT_WRITTEN")
             verified = load_eligibility(root, DAY, NAMES, now=NOW)
@@ -198,3 +203,19 @@ class OfficialCorporateActionTests(TestCase):
                 b"CLOSE_PRICE, TTL_TRD_QNTY\nS0000,EQ,100,104,96,100,1000\n")
         result = detect_circuit(band, bhav, NAMES, DAY)
         self.assertIsNone(result["hits"]["S0000.NS"])
+
+
+class ProfileSectorTests(TestCase):
+    def test_missing_upstox_profile_never_substitutes_nse_industry(self):
+        from india_trader.positional_upstox_sectors import _profile, SectorUnavailable
+        class Response:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return None
+            def read(self, *_):
+                return b'{"status":"success","data":{"company_profile":"Example"}}'
+            def geturl(self):
+                return "https://api.upstox.com/v2/fundamentals/INE000000001/profile"
+        with self.assertRaises(SectorUnavailable):
+            _profile("INE000000001", "token", opener=lambda *_args, **_kw: Response())
