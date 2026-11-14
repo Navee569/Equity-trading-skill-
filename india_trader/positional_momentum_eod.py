@@ -122,9 +122,19 @@ def verified_daily_decisions(root, state, manager, as_of, now):
             if doc.get("provider") not in ("UPSTOX", "FYERS", "NSE"):
                 raise PositionalEODError("NONBROKER_CANDLE_CANNOT_AUTHORIZE_EOD_EXIT")
             histories[ticker] = doc["bars"]
-        return decisions(
+        from .positional_eligibility import load as load_eligibility, EligibilityError
+        try:
+            surveillance = load_eligibility(root, as_of, members, now=now)
+        except EligibilityError:
+            surveillance = {}
+        result = decisions(
             as_of, state["positions"], histories, benchmark["bars"], members,
-            cash_inr=state["cash_inr"])
+            surveillance=surveillance, cash_inr=state["cash_inr"])
+        result["surveillance_missing_tickers"] = sorted(
+            p["ticker"] for p in state["positions"]
+            if p.get("strategy_version") == PROFILE and
+            p["ticker"] in members and p["ticker"] not in surveillance)
+        return result
     except (KeyError, TypeError, ValueError, OSError) as exc:
         if isinstance(exc, PositionalEODError):
             raise
