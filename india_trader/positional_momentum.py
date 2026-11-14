@@ -201,7 +201,6 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
         row = known.get(ticker)
         if (row is None or row["rank"] > keep_rank or
                 ticker in forced_exits or
-                index["state"] == "RISK-OFF" and
                 not (row["r6"] > 0 and row["close"] > row["sma150"]) or
                 len(selected) >= allowed_slots or
                 selection_counts.get(row["sector"], 0) >= 2):
@@ -230,6 +229,10 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
                         sector_used.get(sec, Decimal(0))))
         price = Decimal(str(row["close"]))
         qty = int((value / price).to_integral_value(rounding=ROUND_FLOOR))
+        # Risk-off is a REDUCTION-only review. Never stage an increase to an
+        # existing holding even when its target slot would otherwise be larger.
+        if index["state"] == "RISK-OFF":
+            qty = min(qty, active.get(ticker, {}).get("quantity", 0))
         if qty < 1:
             continue
         target[ticker] = qty
