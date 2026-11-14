@@ -343,17 +343,28 @@ def replay(evidence, label, slippage_bps=0):
                 if any(k[1] == row["ticker"] and k != key
                        for k in positions):
                     _fail("CROSS_SLEEVE_SAME_SYMBOL_DUPLICATION")
-                marks = session["marks"]
+                # Only last available completed-session or already
+                # executed intraday price may authorize a morning BUY.
+                # Today's closing marks are future information until EOD.
+                marked_before = sum(
+                    D(v["known_price_inr"])*v["qty"] for v in positions.values())
                 other_sector = sum(
-                    D(marks[p[1]]["close_inr"])*v["qty"]
-                    for p, v in positions.items() if v["sector"] == row["sector"])
-                if (other_sector + gross > evidence.capital*Decimal(".40") or
+                    D(v["known_price_inr"])*v["qty"]
+                    for v in positions.values() if v["sector"] == row["sector"])
+                equity_at_decision = sum(cash.values()) + marked_before
+                if (other_sector + gross > equity_at_decision*Decimal(".40") or
                         sum(v["sector"] == row["sector"] for v in positions.values()) >= 2 and
                         key not in positions):
                     _fail("SHARED_PORTFOLIO_SECTOR_CAP")
                 entry = positions.setdefault(
                     key, {"qty": 0, "basis": Decimal(0), "entry_fees": Decimal(0),
-                          "sector": row["sector"]})
+                          "sector": row["sector"], "known_price_inr": exec_price})
+                if entry["sector"] != row["sector"]:
+                    _fail("POSITION_SECTOR_CHANGED_WITHOUT_PROOF")
+                if entry["qty"]:
+                    entry["known_price_inr"] = rup(
+                        (entry["known_price_inr"]*entry["qty"] + gross) /
+                        (entry["qty"] + qty))
                 entry["qty"] += qty
                 entry["basis"] += gross
                 entry["entry_fees"] += fee
@@ -383,6 +394,9 @@ def replay(evidence, label, slippage_bps=0):
             notional = rup(position["qty"]*D(mark["close_inr"]))
             held += notional
             sector_weights[position["sector"]] += notional
+            # This mark becomes available for NEXT session, never the
+            # morning BUY checks already completed above.
+            position["known_price_inr"] = D(mark["close_inr"])
         liquid = sum(cash.values())
         equity = rup(liquid + held)
         if equity < 0:
