@@ -222,6 +222,8 @@ def test_f03_preserved_baseline_orb_requires_actual_five_minute_breakout():
     assert signal[0]["ticker"]==NAMES[0]
     assert signal[0]["signal_at"]==f"{DAY1}T09:35:00+05:30"
     assert signal[0]["signal_source"]=="PINNED_MARKET_SCANNER_ORB_HIT"
+    assert signal[0]["independent_gate_status"]==(
+        "PRICE_BREAKOUT_ONLY_NOT_FINAL_ENTRY")
 
 
 def test_f03_prior_fill_costs_impact_subsequent_sizing_cash():
@@ -401,3 +403,23 @@ def test_f03_independent_regular_intraday_flat_exit_needs_prior_buy():
         data,signals,Proof(),"gemini",sell,cursor)
     assert audit["reason"]=="REGULAR_SESSION_1505_OR_LATER_FLAT"
     assert audit["source"]=="PINNED_PAPER_INTRADAY_TIME_EXIT"
+
+
+def test_f03_signed_nse_index_history_cannot_be_relabelled_as_upstox(tmp_path):
+    from india_trader.gemini_point3_signal_research import _gemini_intraday
+    docs=synthetic_documents()
+    docs["DAILY_OHLCV"]["series"]["^NIFTY500"]=[{
+        "date":DAY1,"open":100,"high":101,"low":99,
+        "close":100.5,"volume":100000,
+        "provider":"NSE",
+        "available_at":f"{DAY1}T16:30:00+05:30",
+        "adjustment_known_at":f"{DAY1}T16:30:00+05:30",
+    }]
+    root,manifest,trust,_=signed_fixture(tmp_path,docs)
+    data=Point3Dataset(AuditedArchive(root,manifest,trust))
+    assert data.source_provider("^NIFTY500",date.fromisoformat(DAY1))=="NSE"
+    with pytest.raises(
+            HistoricalSignalError,match="SOURCE_MUST_NOT_BE_FAKE_UPSTOX"):
+        _gemini_intraday(
+            data,date.fromisoformat(DAY2),
+            date.fromisoformat(DAY1),tuple(NAMES))
