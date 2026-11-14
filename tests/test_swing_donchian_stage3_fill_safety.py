@@ -22,6 +22,7 @@ def entry(ticker="NEW.NS", sector="FINANCIAL", shares=50, *, suffix="one"):
         "side": "BUY", "status": "PENDING", "quantity": shares,
         "filled_quantity": 0, "source_strategy": "swing",
         "strategy_version": PROFILE, "sector": sector,
+        "source_date": "2026-11-13",
         "execution_model": "NEXT_SESSION_INTRADAY_PAPER",
         "signal_id": "SWINGE|batch|" + suffix,
         "initial_atr14": 5.0, "initial_risk_per_share_inr": 10.0,
@@ -46,6 +47,7 @@ def ledger(*, cash=100000, holdings=(), entries=(), marked=AT):
         "active_strategy_version": PROFILE, "swing_drawdown_paused": False,
         "positions": data, "orders": [dict(item) for item in entries],
         "cash_inr": float(cash),
+        "swing_event_proof": {"as_of": "2026-11-13"},
         "last_marks": {pos["ticker"]: {
             "mark_kind": "LIVE_INTRADAY_BROKER", "provider": "UPSTOX",
             "price_inr": 1000, "at": marked.isoformat(),
@@ -148,6 +150,15 @@ class DonchianPartialFillSafety(TestCase):
                     DonchianEntryError,
                     "SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
                 self.checked(state, state["orders"][0])
+
+    def test_event_proof_must_match_original_research_date(self):
+        item = entry()
+        state = ledger(entries=[item])
+        state["swing_event_proof"]["as_of"] = "2026-11-12"
+        with self.assertRaisesRegex(
+                DonchianEntryError,
+                "SWING_FILL_EVENT_SOURCE_DATE_MISMATCH"):
+            self.checked(state, state["orders"][0])
 
     def test_missing_event_proof_blocks_every_partial_buy(self):
         item = entry()
