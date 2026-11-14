@@ -83,6 +83,7 @@ def _scan(root,strategy,config,now,manager=None,history_fetcher=None,*,as_of=Non
         return swing_scan.screen_swing(
             eligible,capital=held["initial_capital_inr"],
             held_tickers=list(held["positions"]),
+            paper_snapshot=held,root=root,
             max_signals=5,**common)
     return positional_scan.screen_positional(
         eligible,capital=held["initial_capital_inr"],
