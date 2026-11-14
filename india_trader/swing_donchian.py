@@ -76,12 +76,14 @@ def candidate(ticker, raw_history, as_of, evidence):
     if (evidence.get("asm_stage") != 0 or
             evidence.get("gsm_stage") != 0 or evidence.get("t2t") is not False):
         raise DonchianError("NSE_SURVEILLANCE_EXCLUSION")
-    if (type(evidence.get("circuit_hits_126")) is not int or
-            type(evidence.get("circuit_hits_5")) is not int):
-        raise DonchianError("CIRCUIT_HISTORY_UNVERIFIED")
-    if (evidence["circuit_hits_126"] / 126 >= .15 or
-            evidence["circuit_hits_5"] > 0):
-        raise DonchianError("NSE_CIRCUIT_EXCLUSION")
+    # Unlike Stage 2 positional, the uploaded swing specification requires
+    # fewer than six exchange-limit hits across the preceding 120 sessions.
+    # A 126-session count cannot prove the 120-session threshold.
+    hits120 = evidence.get("circuit_hits_120")
+    if type(hits120) is not int or not 0 <= hits120 <= 120:
+        raise DonchianError("CIRCUIT_120_SESSION_PROOF_REQUIRED")
+    if hits120 >= 6:
+        raise DonchianError("NSE_120_SESSION_CIRCUIT_EXCLUSION")
     if not isinstance(evidence.get("sector"), str) or len(evidence["sector"]) < 2:
         raise DonchianError("SECTOR_MAPPING_REQUIRED")
     if any(not isinstance(item, dict) or not isinstance(item.get("ex_date"), str)
