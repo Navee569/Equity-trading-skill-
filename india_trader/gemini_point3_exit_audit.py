@@ -204,6 +204,61 @@ def recalculate_exit_signals(data, generated, evidence):
     return verified
 
 
+def _intraday_exit_rationale(data, generated, evidence, label, row):
+    """Independent quote-time ORB catastrophe/target or regular flat proof.
+
+    This does NOT claim a broker fill. Actual SELL execution still requires
+    F10's independently matching Level-1 packet for the archived paper fill.
+    """
+    when=clock(row["timestamp"])
+    if data.kind.get(when.date())!="NORMAL":
+        return None
+    open_cycles=_position_cycles(evidence,label,"intraday",when)
+    holding=open_cycles.get(row["ticker"])
+    if not holding or holding["quantity"]<row["quantity"]:
+        return None
+    source=_entry_source(generated,label,"intraday",holding)
+    opened=clock(holding["opened_at"])
+    if opened.date()!=when.date():
+        fail("INTRADAY_POSITION_SURVIVED_PREVIOUS_SESSION_IN_ARCHIVE")
+    # Regular-session flat time is independent from a candle-derived price
+    # target. Current audit intentionally excludes SPECIAL sessions.
+    if when.time()>=datetime.strptime("15:05","%H:%M").time():
+        return {
+            "ticker":row["ticker"],"side":"SELL",
+            "signal_session":when.date().isoformat(),
+            "decision_at":when.isoformat(),
+            "earliest_execution_session":when.date().isoformat(),
+            "reason":"REGULAR_SESSION_1505_OR_LATER_FLAT",
+            "source":"PINNED_PAPER_INTRADAY_TIME_EXIT",
+            "strategy_version":source["strategy_version"],
+        }
+    if label=="gemini":
+        from .orb_gemini import actual_bracket
+        try:
+            stop,target,_=actual_bracket(
+                holding["initial_fill_inr"],source["stop_inr"])
+        except ValueError:
+            fail("ORB_GEMINI_INITIAL_STOP_NOT_REPRODUCIBLE")
+        crossed=_first_crossing(
+            data,row["ticker"],when.date(),
+            stop=stop,target=target,after=opened,before=when)
+        if crossed:
+            return {
+                "ticker":row["ticker"],"side":"SELL",
+                "signal_session":when.date().isoformat(),
+                "decision_at":crossed["trigger_at"],
+                "earliest_execution_session":when.date().isoformat(),
+                "reason":crossed["reason"],
+                "source":"STAGE4_ACTUAL_FILL_BRACKET_LEVEL1_CROSS",
+                "strategy_version":CANDIDATES["intraday"],
+            }
+    # Baseline AI stop parameters, Gemini cost-aware trailing milestones,
+    # quote/1m confirmation and special-session timing need their ORIGINAL
+    # source proof. An OHLC midpoint must never be substituted.
+    return None
+
+
 def audit_sell_causality(data, generated, evidence):
     exits=recalculate_exit_signals(data,generated,evidence)
     matched=[]
@@ -213,6 +268,11 @@ def audit_sell_causality(data, generated, evidence):
             if row["side"]!="SELL":
                 continue
             when=clock(row["timestamp"])
+            if row["horizon"]=="intraday":
+                observed=_intraday_exit_rationale(
+                    data,generated,evidence,label,row)
+                if observed is not None:
+                    exits[label]["intraday"].append(observed)
             candidates=[
                 source for source in exits[label][row["horizon"]]
                 if source["ticker"]==row["ticker"] and
