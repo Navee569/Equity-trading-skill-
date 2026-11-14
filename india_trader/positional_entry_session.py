@@ -243,6 +243,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                     audited.get("adjusted_prices_verified") is not True or
                     audited.get("surveillance_verified") is not True or
                     audited.get("circuit_history_verified") is not True or
+                    not isinstance(audited.get("sector"), str) or
+                    audited.get("sector") != plan.get("sector") or
                     audited.get("asm_stage") != 0 or
                     audited.get("gsm_stage") != 0 or
                     audited.get("t2t") is not False):
