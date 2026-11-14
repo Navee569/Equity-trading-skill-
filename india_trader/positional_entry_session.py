@@ -313,6 +313,24 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                 not bounds[0] <= current.time() < bounds[1]):
             outcomes.append({"ticker": ticker, "status": "ENTRY_SESSION_CLOSED"})
             continue
+        if momentum:
+            # A 500-stock pass may cross 11:00 between symbols. Check the
+            # action's actual clock, not only the snapshot taken at start.
+            instant_bounds = nse_session(
+                current.date(), now=current, root=account_root)
+            if not window_ok(current, instant_bounds, side):
+                outcomes.append({"ticker": ticker, "side": side,
+                                 "status": "MOMENTUM_EXECUTION_WINDOW_CLOSED"})
+                continue
+            if side == "BUY":
+                from .market_session_runtime import current_window
+                instant_proof = current_window(
+                    current.date(), root=account_root, now=current)
+                if (not isinstance(instant_proof, dict) or
+                        instant_proof.get("kind") != "NORMAL"):
+                    outcomes.append({"ticker": ticker, "side": side,
+                                     "status": "FRESH_NORMAL_NSE_SESSION_REQUIRED"})
+                    continue
         halted = read_control(control_path(root.parents[2] / "paper-lifecycle.json"))["halted"]
         if side == "BUY" and halted:
             if order is not None and order["status"] in ("PENDING", "PARTIAL"):
