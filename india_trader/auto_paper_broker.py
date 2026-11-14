@@ -684,6 +684,8 @@ class LocalPaperBroker:
                     position["initial_fill_inr"] = float(px)
                     position["initial_risk_inr"] = float(first_r)
                     position["exit_mode"] = "ORB_GEMINI_R_MILESTONES"
+                    position["flat_by_ist"] = "15:05"
+                    position["time_exit_calendar_aware"] = True
                     position["source_date"] = order["source_date"]
                     position["initial_atr14_5m"] = order["initial_atr14_5m"]
                     position["r_1_2_activated"] = False
