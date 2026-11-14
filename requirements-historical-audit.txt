@@ -1,0 +1,4 @@
+# Point 3: optional OFFLINE archival audit only.
+# Needed to independently verify a pre-trusted Ed25519 reviewer's
+# signed manifest. Missing dependency makes archival verification fail closed.
+cryptography>=42,<48
