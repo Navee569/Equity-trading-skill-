@@ -141,17 +141,23 @@ Then independently replay:
 
 ## Current acceptance boundary
 
-The new implementation files and tests are committed, but **Stage 5
-is NOT fully complete or accepted**. Missing historical executed-price,
-point-in-time membership and contract-note evidence prevents a real,
-honest baseline/Gemini performance comparison. Real parallel paper
-observation cannot be started or claimed using only the GitHub
-connector; the deployment operator must preserve and capture VM
-account state and explicitly authorize any future activation.
+**Stage 5 source implementation is present on this dedicated branch,
+subject to Codex QA.** The versioned fee calculator, source-journal
+reconciliation, external quote evidence builder, chronological replay,
+risk metrics, isolated six-ledger paper setup, read-only recorder and
+parallel observer have source modules and authored regression tests.
 
-No source test pass, live provider integration, profitability, account
-migration, VM deployment, or actual paper observation is claimed.
-Do not advance beyond Stage 5.
+**Evidence-dependent acceptance is still pending:** no authenticated
+Nifty 500 point-in-time historical archive, execution-level quote tape,
+actual account contract notes, or running six-profile paper ledger history
+was provided. Thus no completed, independent baseline/Gemini performance
+study or actual live-observation period can truthfully be certified.
+This is not a missing-code rationale; these are runtime inputs and
+Codex/operator acceptance prerequisites.
+
+No source test pass, live provider integration, profitability, historical
+claim, capital migration, VM deployment, or real observation is implied.
+Do not advance beyond Stage 5 without the user's further instruction.
 
 ## Six-ledger capture manifest
 
@@ -203,3 +209,115 @@ snapshot under the operator's control, without altering balances.
 - If a historical modeled fill is worse than the available quote, replay
   retains that adverse price rather than replacing it with an optimistic
   best-ask/bid fill when applying shared stresses.
+
+## Stage 5 complete source-workflow wiring
+
+The following tools are now added and committed in this branch.
+They operate on independent paper simulations and/or read-only evidence:
+
+```text
+gemini_stage5_parallel_prepare.py  -> separate baseline + Gemini ledgers
+auto_paper_broker.py              -> additive fill-time bid/ask observations
+gemini_stage5_capture.py          -> immutable six-ledger snapshot manifest
+gemini_stage5_evidence_builder.py -> journal fills + external L1 quote archive
+gemini_stage5_replay.py           -> matched cash/cost/time chronological analysis
+gemini_stage5_observer.py         -> progress and marked equity for all 6
+gemini_stage5_fee_audit.py        -> read-only old fees vs new modeled fees
+gemini_costs_stage5.py            -> one tagged charge policy used by each study
+```
+
+**1. Create new isolated simulations (never use the deployed root):**
+
+```bash
+python -m india_trader.gemini_stage5_parallel_prepare \
+  --new-destination /private/stage5-new-isolated-workspaces \
+  --lifecycle-template examples/paper_lifecycle_config.json \
+  --total 100000 --intraday 30000 --swing 35000 --positional 35000 \
+  --create-new-sandboxes
+```
+
+The sample allocations are illustrative. This command is opt-in and only
+creates NEW empty paper comparison ledgers, setting legacy profiles on the
+baseline copy and Gemini profiles on the separate candidate copy. It does
+not start workers, download broker data or simulate a trade. Do not execute
+on a production or already-existing destination. The user's currently
+running paper balances/positions/trades remain untouched.
+
+**2. Run existing workers in their correct per-profile environments.**
+The stage-specific paper workers already in the repository require
+authenticated Nifty 500, benchmark, market-session and corporate-event
+sources. Run those only after Codex QA, with the relevant isolated root,
+configuration and worker scheduling. Do not use a shared state directory.
+
+**3. Capture each observation without any order routing:**
+
+```bash
+python -m india_trader.gemini_stage5_capture \
+  --manifest /private/stage5-new-isolated-workspaces/six-paper-ledgers-manifest.json \
+  --output /private/stage5-reports/paper-capture-01.json
+
+python -m india_trader.gemini_stage5_observer \
+  --snapshots /private/stage5-reports/paper-capture-01.json \
+  --output /private/stage5-reports/paper-summary-01.json
+```
+
+On later runs, capture to another NEW file with `--previous` pointing
+at the preceding capture. Never overwrite previous evidence.
+
+**4. Reconcile fees on existing or archived paper ledgers (read-only):**
+
+```bash
+python -m india_trader.gemini_stage5_fee_audit \
+  --manifest /private/stage5-reports/three-actual-ledgers.json \
+  --output /private/stage5-reports/historical-fee-delta.json
+```
+
+The fee audit manifest contains absolute paths for three paper accounts
+named `intraday`, `swing`, and `positional`. It reports separate
+historic booked fees and a **hypothetical** 2026 tariff repricing.
+It never rewrites the accounts, and older periods must remain labelled
+counterfactual. For a combined funded account, the model handles
+delivery DP per scrip/day across all three strategy sleeves.
+
+**5. Build and compare actual historical/parallel paper actions:**
+
+```bash
+python -m india_trader.gemini_stage5_evidence_builder \
+  --manifest /private/stage5-reports/historical-six-ledger-quote-manifest.json \
+  --output /private/stage5-reports/verified-structure-tape.json
+
+python -m india_trader.gemini_stage5_replay \
+  --evidence /private/stage5-reports/verified-structure-tape.json \
+  --output /private/stage5-reports/chronological-comparison.json
+```
+
+The builder requires six original journal snapshots and **external
+content-addressed Level-1 quote archives** for each fill, including
+quote timestamp, bid/ask, provider, source SHA256 and locator. Each
+entry must match the actual historical order and simulated fill.
+Point-in-time Nifty 500 membership, independently adjusted EOD marks,
+normal market-session proof and Nifty500 TRI history are required.
+If they are absent, execution is rejected rather than treated as a
+zero-return day or a synthetic successful fill.
+
+All comparative profiles use the same sessions, same three-sleeve capital
+allocation, same independent Upstox 2026 cost assumptions, same Level-1
+quote-price interpretation, and 0/15/30/50-bp each-side stress settings.
+Their original strategy decision/entry/exit clocks remain intentionally
+distinct; comparing their native strategies does NOT mean inventing a
+09:20 price for the legacy next-close policy.
+
+**6. Codex QA commands (intentionally deferred):**
+
+```bash
+python -m compileall -q india_trader tests
+python -m pytest -q tests/test_gemini_costs_stage5.py tests/test_gemini_stage5_fee_audit.py tests/test_gemini_stage5_replay.py tests/test_gemini_stage5_evidence_builder.py tests/test_gemini_stage5_capture.py tests/test_gemini_stage5_observer.py tests/test_gemini_stage5_parallel_prepare.py
+python -m pytest -q
+docker compose config -q
+```
+
+The Stage 5 source files are committed, but **none of these commands
+have been executed here**. An external brokerage confirmation,
+historical constituent archive and real paper-observation window
+cannot be produced by changing source code alone. Record any missing
+coverage explicitly before evaluating economic attractiveness.
