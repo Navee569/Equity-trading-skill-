@@ -793,6 +793,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
     An exit can settle only on a later completed trading session.
     """
     from .market_scanner import trading_day
+    from .strategy_contracts import CANDIDATES
     path=_path(root,strategy)
     clock=_clock(now)
     completed=(trading_day(clock.date(), now=clock, root=root)[0] if replay_sessions is None else
@@ -891,7 +892,6 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             return {"status":"BLOCKED_MISSING_VERIFIED_EOD","strategy":strategy,
                     "orders_possible":False}
         working=copy.deepcopy(state)
-        from .strategy_contracts import CANDIDATES
         candidate = CANDIDATES["positional"]
         momentum_plan = None
         if strategy == "positional" and any(
