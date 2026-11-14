@@ -705,9 +705,86 @@ def audit_replayed_buy_signals(data,generated,evidence):
     return matched
 
 
+def validate_replay_against_signed_sources(data, evidence):
+    """F10: a self-labelled PIT or adjusted price cannot pass as source-audited.
+
+    Every observed EOD mark, membership event, TRI observation and session
+    date in the replay must match the EXTERNALLY signed raw archive.
+    This is checked BEFORE any net-return or Sharpe calculation.
+    """
+    if not isinstance(evidence,Evidence):
+        fail("F10_REPLAY_PROVENANCE_REQUIRES_VALIDATED_TAPE")
+    tape=evidence.tape
+    source_events={
+        (seen.isoformat(), eff.isoformat()): (set(members),sha)
+        for seen,eff,members,sha in [
+            (seen,eff,members,
+             next((item["original_source_sha256"] for item in
+                   data.source["MEMBERSHIP"]["events"]
+                   if clock(item["observed_at"])==seen and
+                   day(item["effective_date"])==eff),None))
+            for seen,eff,members in data.membership]
+    }
+    for entry in tape["membership_snapshots"]:
+        key=(clock(entry["observed_at"]).isoformat(),entry["effective_date"])
+        verified=source_events.get(key)
+        if (verified is None or set(entry["members"])!=verified[0] or
+                entry["source_sha256"]!=verified[1]):
+            fail("F10_POINT_IN_TIME_MEMBERSHIP_DOES_NOT_MATCH_SIGNED_ARCHIVE")
+    for item in tape["sessions"]:
+        session=day(item["date"])
+        if session not in data.sessions or data.kind[session]!="NORMAL":
+            fail("F10_NSE_CASH_SESSION_NOT_IN_SIGNED_CALENDAR")
+        decision=_at(session)
+        index=data.bars("^NIFTY500",session,decision)[-1]
+        tri=index.get("total_return_index")
+        if tri is None:
+            # The nightly research bars ordinarily hold OHLCV, while the
+            # performance comparator requires NSE's Total Return Index.
+            # A ticker price index is NOT an acceptable substitute.
+            original=data.daily["^NIFTY500"]
+            candidate=next((r for r in original
+                            if r["date"]==session.isoformat()),None)
+            tri=candidate.get("tri_close_inr") if candidate else None
+        if (tri is None or
+                Decimal(str(item["nifty500_tri"]))!=Decimal(str(tri))):
+            fail("F10_NIFTY500_TOTAL_RETURN_INDEX_SOURCE_MISMATCH")
+        for ticker,mark in item["marks"].items():
+            original=next((r for r in data.daily.get(ticker,[])
+                           if r["date"]==session.isoformat()),None)
+            if (original is None or
+                    original.get("source_packet_sha256") != mark.get(
+                        "source_sha256") or
+                    Decimal(str(original["close"])) !=
+                    Decimal(str(mark["close_inr"])) or
+                    data.adjustments.get(session.isoformat(),{}).get(
+                        ticker,{}).get("adjustment_verified") is not True):
+                fail("F10_ADJUSTED_EOD_MARK_DOES_NOT_MATCH_SIGNED_RAW_SOURCE")
+    expected=[d.isoformat() for d in data.sessions
+              if data.kind[d]=="NORMAL"]
+    requested_calendar=tape.get("trading_calendar")
+    if requested_calendar is not None:
+        if (requested_calendar.get("source_sha256") !=
+                data.archive.receipt("NSE_CALENDAR")["sha256"] or
+                requested_calendar.get("sessions") != expected or
+                requested_calendar.get("verified_from") != expected[0] or
+                requested_calendar.get("verified_through") != expected[-1]):
+            fail("F10_REPLAY_CALENDAR_DISAGREES_WITH_SIGNED_OFFICIAL_SOURCE")
+    return {
+        "status":"PAPER_TAPE_VALUES_MATCH_TRUSTED_SIGNED_HISTORICAL_FILES",
+        "source_signature_sha256":data.archive.identity,
+        "observed_session_count":len(tape["sessions"]),
+        "matched_membership_event_count":len(tape["membership_snapshots"]),
+        "auditor_is_not_exchange":True,
+    }
+
+
 def evaluate(archive,*,paper_tape=None):
     data=Point3Dataset(archive)
     evidence=Evidence(paper_tape) if paper_tape is not None else None
+    source_to_tape=(
+        validate_replay_against_signed_sources(data,evidence)
+        if evidence is not None else None)
     generated=independently_generate(data,evidence)
     matched=(audit_replayed_buy_signals(data,generated,evidence)
              if evidence is not None else [])
@@ -716,6 +793,7 @@ def evaluate(archive,*,paper_tape=None):
     result={
         "schema":1,"mode":"PAPER_ONLY",
         "source_audit":archive.audit_summary(),
+        "tape_to_source_cross_checks":source_to_tape,
         "signal_research":generated,
         "independently_matched_archived_buy_fills":matched,
         "baseline_vs_gemini_fill_comparison":(
