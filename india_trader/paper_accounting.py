@@ -40,6 +40,36 @@ def reconcile(state):
     for event in events:
         if not isinstance(event, dict) or event.get("order_id") not in by_id:
             raise AccountingError("event without matching order")
+        if event.get("kind") == "CORPORATE_SHARE_MULTIPLIER":
+            from .strategy_contracts import CANDIDATES
+            order = by_id[event["order_id"]]
+            ticker = event.get("ticker")
+            numerator, denominator = (
+                event.get("multiplier_numerator"),
+                event.get("multiplier_denominator"))
+            before, after = event.get("shares_before"), event.get("shares_after")
+            if (order.get("ticker") != ticker or
+                    order.get("side") != "BUY" or
+                    order.get("strategy_version") != CANDIDATES["swing"] or
+                    event.get("strategy_version") != CANDIDATES["swing"] or
+                    type(numerator) is not int or type(denominator) is not int or
+                    not 1 <= numerator <= 1000 or
+                    not 1 <= denominator <= 1000 or
+                    numerator <= denominator or
+                    type(before) is not int or type(after) is not int or
+                    before < 1 or after < 1 or
+                    quantities[ticker] != before or
+                    before * numerator % denominator != 0 or
+                    after != before * numerator // denominator or
+                    not isinstance(event.get("official_nse_sha256"), str) or
+                    len(event["official_nse_sha256"]) != 64 or
+                    not isinstance(event.get("upstox_sha256"), str) or
+                    len(event["upstox_sha256"]) != 64 or
+                    not isinstance(event.get("ex_date"), str) or
+                    event["ex_date"] != event["at"][:10]):
+                raise AccountingError("unverifiable swing share multiplier")
+            quantities[ticker] = after
+            continue
         if event.get("kind") != "SIMULATED_FILL":
             continue
         order = by_id[event["order_id"]]
@@ -167,6 +197,12 @@ def daily_summaries(state):
             submitted += kind == "SUBMITTED"
             cancelled += kind == "CANCELLED"
             rejected += kind == "REJECTED"
+            if kind == "CORPORATE_SHARE_MULTIPLIER":
+                ticker = event["ticker"]
+                if quantities[ticker] != event["shares_before"]:
+                    raise AccountingError("invalid chronological corporate multiplier")
+                quantities[ticker] = event["shares_after"]
+                continue
             if kind != "SIMULATED_FILL":
                 continue
             fills += 1
