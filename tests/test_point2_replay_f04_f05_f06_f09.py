@@ -252,3 +252,12 @@ def test_f04_same_timestamp_sell_proceeds_cannot_fund_earlier_buy():
     # inherits cash that did not yet exist. BUY-first must reject.
     with pytest.raises(ReplayError,match="SHARED_CASH_OR_PENDING_ORDER"):
         replay(Evidence(tape),"gemini")
+
+
+def test_f04_no_legacy_end_of_day_reservation_field_is_required():
+    tape=bundle()
+    tape["profiles"]["gemini"]=[fill(
+        "swing","gemini",NAMES[0],"BUY","one")]
+    for day in tape["sessions"]:
+        del day["pending_buy_reservations_inr"]
+    assert replay(Evidence(tape),"gemini")["source_fill_count"]==1
