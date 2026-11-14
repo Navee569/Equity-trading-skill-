@@ -1,0 +1,154 @@
+"""Regression fixtures for Stage 2; full suite delegated to Codex."""
+from datetime import date, datetime, timedelta
+import math
+import unittest
+
+from india_trader.core import IST
+from india_trader.positional_momentum import (
+    PROFILE, MomentumError, allocate, index_regime, rank, stock_metrics)
+from india_trader.positional_momentum_eod import structural_reason, decisions
+from india_trader.positional_momentum_stage import admit, MonthlyStageError
+from india_trader.strategy_contracts import contract
+
+
+DAY = date(2026, 11, 13)
+
+
+def bars(rate=0.001, wiggle=0.015, n=270, base=500, volume=1_000_000):
+    start = DAY - timedelta(days=n-1)
+    rows = []
+    for i in range(n):
+        close = base * math.exp(rate*i) * (1 + wiggle * math.sin(i*.19))
+        rows.append({"date": (start + timedelta(days=i)).isoformat(),
+                     "open": close, "high": close * 1.01,
+                     "low": close * .99, "close": close, "volume": volume})
+    return rows
+
+
+def fixture():
+    names = [f"TEST{i}.NS" for i in range(1, 7)]
+    data = {name: bars(.0006 + .00014*i, .01 + .001*i)
+            for i, name in enumerate(names)}
+    flags = {name: {"as_of": DAY.isoformat(),
+                    "adjusted_prices_verified": True,
+                    "surveillance_verified": True,
+                    "circuit_history_verified": True,
+                    "asm_stage": 0, "gsm_stage": 0, "t2t": False,
+                    "circuit_hits_126": 0, "circuit_hits_5": 0,
+                    "sector": "INDUSTRIAL" if i <= 2 else f"SECTOR{i}"}
+             for i, name in enumerate(names)}
+    return names, data, flags
+
+
+class MomentumMathTest(unittest.TestCase):
+    def test_skip_month_formula_and_volatility(self):
+        rows = bars()
+        result = stock_metrics(rows, DAY)
+        self.assertAlmostEqual(result["r12"],
+                               rows[-22]["close"] / rows[-253]["close"] - 1)
+        self.assertAlmostEqual(result["r6"],
+                               rows[-22]["close"] / rows[-127]["close"] - 1)
+        self.assertGreater(result["vol252"], 0)
+
+    def test_positive_and_riskoff_index(self):
+        rise = bars(.001, .004)
+        fall = bars(-.001, .004)
+        self.assertEqual(index_regime(rise, DAY)["state"], "RISK-ON")
+        self.assertEqual(index_regime(fall, DAY)["state"], "RISK-OFF")
+
+    def test_missing_surveillance_cannot_enter(self):
+        names, data, flags = fixture()
+        del flags[names[0]]["surveillance_verified"]
+        ranked, excluded = rank(DAY, names, data, flags)
+        self.assertIn(names[0], excluded)
+        self.assertNotIn(names[0], [r["ticker"] for r in ranked])
+
+    def test_no_cross_section_without_dispersion(self):
+        names, data, flags = fixture()
+        for symbol in names:
+            data[symbol] = bars()
+        with self.assertRaises(MomentumError):
+            rank(DAY, names, data, flags)
+
+    def test_target_free_sector_limit_and_new_buy(self):
+        names, data, flags = fixture()
+        plan = allocate(DAY, names, data, bars(.001), flags, [], 100000)
+        self.assertEqual(plan["regime"]["state"], "RISK-ON")
+        self.assertLessEqual(len([x for x in plan["proposals"]
+                                  if x["change_shares"] > 0]), 5)
+        sectors = [flags[x["ticker"]]["sector"] for x in plan["proposals"]
+                   if x["change_shares"] > 0]
+        self.assertLessEqual(sectors.count("INDUSTRIAL"), 2)
+        self.assertTrue(all(x["target"] is None for x in plan["proposals"]))
+
+    def test_legacy_holding_not_sold_by_new_profile(self):
+        names, data, flags = fixture()
+        old = {"ticker": names[0], "quantity": 2, "sector": "INDUSTRIAL",
+               "strategy_version": "positional-clenow-legacy-v1",
+               "verified_close": data[names[0]][-1]["close"]}
+        plan = allocate(DAY, names, data, bars(.001), flags, [old], 100000)
+        self.assertNotIn(names[0], [x["ticker"] for x in plan["proposals"]])
+
+    def test_riskoff_never_opens_new_position(self):
+        names, data, flags = fixture()
+        plan = allocate(DAY, names, data, bars(-.002), flags, [], 100000)
+        self.assertEqual(plan["regime"]["state"], "RISK-OFF")
+        self.assertFalse(any(r["change_shares"] > 0 for r in plan["proposals"]))
+
+
+class MomentumEODTest(unittest.TestCase):
+    def test_intraday_low_does_not_trigger_eod_stop(self):
+        rows = bars()
+        rows[-1]["low"] = rows[-1]["close"] * .60
+        position = {"strategy_version": PROFILE,
+                    "initial_fill_inr": rows[-1]["close"] * 1.02}
+        self.assertIsNone(structural_reason(position, rows, DAY))
+
+    def test_twenty_percent_completed_close_triggers(self):
+        rows = bars()
+        position = {"strategy_version": PROFILE,
+                    "initial_fill_inr": rows[-1]["close"] * 1.30}
+        self.assertEqual(structural_reason(position, rows, DAY),
+                         "EOD_STRUCTURAL_STOP")
+
+    def test_index_membership_loss_stages_exit(self):
+        pos = {"strategy_version": PROFILE, "initial_fill_inr": 100}
+        self.assertEqual(structural_reason(pos, bars(), DAY, member=False),
+                         "EOD_MEMBERSHIP_EXIT")
+
+    def test_riskoff_cap_by_actual_value(self):
+        names, data, _ = fixture()
+        close = data[names[0]][-1]["close"]
+        pos = {"ticker": names[0], "quantity": 100, "strategy_version": PROFILE,
+               "initial_fill_inr": close, "opened_at": DAY.isoformat(),
+               "stop_inr": close * .8}
+        out = decisions(DAY, [pos], {names[0]: data[names[0]]},
+                        bars(-.002), names, cash_inr=10000)
+        self.assertEqual(out["regime"]["state"], "RISK-OFF")
+        self.assertTrue(any(x["source_action"] == "EOD_REGIME_TRIM"
+                            for x in out["exits"]))
+
+
+class MonthlyStageTests(unittest.TestCase):
+    def test_new_profile_is_not_clenow(self):
+        self.assertEqual(contract("positional", PROFILE)["strategy_id"],
+                         "POS_MOMENTUM")
+
+    def test_incomplete_member_coverage_blocks_order_stage(self):
+        state = {"active_strategy_version": PROFILE, "positions": []}
+        row = {"strategy": "POS_MOMENTUM", "strategy_version": PROFILE,
+               "upstream_revision": "LOCAL_GEMINI_20261114_STAGE2",
+               "mode": "PAPER_RESEARCH_ONLY", "orders_possible": False,
+               "entry_ready": False, "backtest_ready": False,
+               "status": "SCANNED", "as_of": DAY.isoformat(),
+               "generated_at": datetime(2026, 11, 13, 18, 30, tzinfo=IST).isoformat(),
+               "regime": {"state": "RISK-ON"},
+               "universe_coverage": {"total": 500, "valid": 450,
+                                     "complete": False},
+               "proposals": [], "ranked": [], "source_quality": {}}
+        with self.assertRaises(MonthlyStageError):
+            admit(row, state, datetime(2026, 11, 13, 19, tzinfo=IST), root=".")
+
+
+if __name__ == "__main__":
+    unittest.main()
