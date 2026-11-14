@@ -177,9 +177,10 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
     # The new swing profile is not a buy-stop that waits all day. Only
     # completed 09:20-09:25 regular-session evidence can authorize a BUY.
     if donchian:
-        # Never reuse a previous morning's market-event authorization after
-        # a restart or news feed outage. Rebuild fresh proof before any BUY.
-        state.pop("swing_event_proof", None)
+        # Reuse at most a 5-minute verified proof across the 15-second
+        # protection-worker iterations. Its as-of, session and timestamp
+        # are independently revalidated before every BUY and partial fill.
+        # An expired/unknown record never becomes authorization.
         from .swing_donchian_entry import window_ok
         if not window_ok(now, bounds):
             return [{"batch_id": batch["id"], "status":
@@ -201,13 +202,25 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             master = current_nifty500_master(account_root, now=now)
             fresh_flags = load_eligibility(
                 account_root, prior_day, master, now=now)
-            from .swing_nse_events import collect as collect_scheduled
-            # Financial-results and corporate-action notices can be filed
-            # after yesterday's EOD. The next-session execution performs
-            # a NEW official NSE fetch, independent of historical ranking.
-            fresh_events = collect_scheduled(
-                account_root, prior_day, sorted(master),
-                entry_day=now.date(), now=now)
+            from .swing_nse_events import (
+                collect as collect_scheduled, check as check_scheduled)
+            # Board/earnings events reported after the monthly EOD research
+            # must be re-queried by morning. Cache only a fully sourced,
+            # strictly bounded 5-minute snapshot; unavailable NSE evidence
+            # immediately blocks new BUYs instead of widening eligibility.
+            cached_events = state.get("swing_event_proof")
+            try:
+                if cached_events.get("as_of") != prior_day.isoformat():
+                    raise ValueError("WRONG_EOD_EVENT_DATE")
+                if set(cached_events.get("stocks", {})) != set(master):
+                    raise ValueError("INCOMPLETE_EVENT_UNIVERSE")
+                check_scheduled(cached_events, sorted(master)[0],
+                                now.date(), max_age_seconds=300, now=now)
+                fresh_events = cached_events
+            except (ValueError, TypeError, AttributeError):
+                fresh_events = collect_scheduled(
+                    account_root, prior_day, sorted(master),
+                    entry_day=now.date(), now=now)
             state["swing_event_proof"] = fresh_events
             if state.get("swing_drawdown_paused") is True:
                 raise OvernightError("SWING_DRAWDOWN_PAUSED")
