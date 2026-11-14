@@ -336,6 +336,8 @@ def stage(root, strategy, report, *, now=None):
     with _state_lock(path):
         state = _load(path, strategy)
         session, source_created, actions = _report_actions(report, strategy, state, clock)
+        from .strategy_contracts import stamp
+        stamp(report, strategy)
         if any(item["side"] == "BUY" for item in actions):
             from .nifty500_universe import current_nifty500_master
             try:
@@ -353,6 +355,8 @@ def stage(root, strategy, report, *, now=None):
              "source_created": source_created.isoformat(), "actions": actions},
             sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
         identifier = hashlib.sha256(canonical).hexdigest()[:32]
+        for action in actions:
+            stamp(action, strategy, source=report)
         for item in state["overnight_batches"]:
             if item["id"] == identifier:
                 return {"status": "ALREADY_" + item["status"], "batch_id": identifier,
@@ -369,6 +373,7 @@ def stage(root, strategy, report, *, now=None):
             "settlement_session": None,
             "settled_at": clock.isoformat() if review_only else None,
         }
+        stamp(batch, strategy, source=report)
         if strategy in ("swing", "positional"):
             # Capture the strategy-specific execution mode at staging.
             # No existing batch is converted when settings change.
@@ -565,6 +570,8 @@ def _model_one(working, broker, plan, quote, when, session, result):
             "stop_inr": float(stop), "target_inr": float(target),
             "risk_cap_inr": float(risk),
         })
+    from .strategy_contracts import stamp
+    stamp(base, result["strategy"], source=plan)
     order = broker.submit(base, when)
     bar_start = datetime.combine(session, time(15, 15), IST).isoformat()
     filled = broker.fill(order, when, {
@@ -981,6 +988,8 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
     with _state_lock(path):
         state = _load(path, strategy)
         summary = accounting_report(state)
+        from .strategy_contracts import summary as contract_summary
+        contracts = contract_summary(state)
         last = state.get("last_monitor_session") or state["last_settlement_session"]
         coherent = bool(last and all(
             state["last_marks"].get(p["ticker"], {}).get("as_of") == last and
@@ -1020,6 +1029,11 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
                     if live["status"] == "FRESH" else None)
                 protected_rows.append({
                     "ticker": p["ticker"], "quantity": p["quantity"],
+                    "strategy_id": p.get("strategy_id"),
+                    "strategy_version": p.get("strategy_version"),
+                    "risk_policy_version": p.get("risk_policy_version"),
+                    "cost_policy_version": p.get("cost_policy_version"),
+                    "exit_policy_version": p.get("exit_policy_version"),
                     "last_exit_trigger_at": last_exit,
                     "last_exit_fill_at": last_fill,
                     "unrealized_mark_pnl_inr": raw_unrealized,
@@ -1043,6 +1057,7 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
                 })
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+            "strategy_contracts": contracts,
             "swing_protection": protect if strategy == "swing" else None,
             "swing_protected_positions": protected_rows if strategy == "swing" else [],
             "positional_protection": protect if strategy == "positional" else None,
