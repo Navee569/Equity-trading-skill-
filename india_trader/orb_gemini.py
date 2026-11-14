@@ -182,10 +182,15 @@ def first_signal(bars, now, *, session_normal, previously_signalled=False):
         raise ORBGeminiError("ORB_NORMAL_SESSION_OR_ONCE_PER_DAY_REQUIRED")
     completed = _minutes(bars, clock)
     today = [r for r in completed if r["at"].date() == clock.date()]
-    expected = [
-        datetime.combine(clock.date(), REGULAR_OPEN, IST) +
-        timedelta(minutes=i*5) for i in range(3)]
-    if len(today) < 4 or [x["at"] for x in today[:3]] != expected:
+    expected = datetime.combine(clock.date(), REGULAR_OPEN, IST)
+    if len(today) < 4 or any(
+            candle["at"] != expected+timedelta(minutes=i*5)
+            for i, candle in enumerate(today)):
+        # No missing 09:30 or intermediate cash candle may silently turn a
+        # later bar into the "first" eligible breakout.
+        raise ORBGeminiError("ORB_COMPLETED_SESSION_5M_BAR_GAP")
+    if [x["at"] for x in today[:3]] != [
+            expected+timedelta(minutes=i*5) for i in range(3)]:
         raise ORBGeminiError("ORB_OPENING_THREE_BARS_MISSING")
     opening, opening_high, opening_low = today[:3], max(
         r["high"] for r in today[:3]), min(r["low"] for r in today[:3])
