@@ -584,6 +584,11 @@ class LocalPaperBroker:
             except (ValueError, KeyError, TypeError) as exc:
                 order["pending_reason"] = str(exc)[:100]
                 return None
+        # F04: freeze the actual PRE-FILL cash reservation facts; do not
+        # replay a single end-of-day reservation against earlier fills.
+        # All values below are from this locked PAPER ledger and are written
+        # in the same atomic journal update as the simulated fill.
+        stage5_reservation_record = {}
         if order["side"] == "BUY":
             position = self.position(order["ticker"])
             if position is not None and position["signal_id"] != order["signal_id"]:
@@ -601,6 +606,24 @@ class LocalPaperBroker:
                     dec(self.state["cash_inr"]):
                 self.cancel(order, now, "PAPER_CASH_CHANGED")
                 return None
+            from hashlib import sha256 as _res_sha256
+            import json as _res_json
+            res_snapshot = {
+                "as_of": now.isoformat(),
+                "order_id": order["id"],
+                "source": "PAPER_LEDGER_ATOMIC_PRE_FILL",
+                "cash_before_inr": float(money(self.state["cash_inr"])),
+                "own_reserved_before_fill_inr": float(money(order["reserved_inr"])),
+                "own_remaining_after_fill_inr": float(remaining_reservation),
+                "other_orders_reserved_inr": float(money(other_reservations)),
+            }
+            stage5_reservation_record = {
+                "stage5_reservation_snapshot": res_snapshot,
+                "stage5_reservation_snapshot_sha256": _res_sha256(
+                    _res_json.dumps(
+                        res_snapshot, sort_keys=True, separators=(",", ":"),
+                        allow_nan=False).encode("utf8")).hexdigest(),
+            }
             from .strategy_contracts import CANDIDATES
             positional_momentum = (
                 self.state.get("account_kind") == "OVERNIGHT_PAPER"
@@ -819,6 +842,7 @@ class LocalPaperBroker:
                     max_loss_inr=float(risk_increment) if order["side"] == "BUY" else 0.0,
                     quote_provider=quote["provider"], quote_at=quote["time"],
                     **book_record,
+                    **stage5_reservation_record,
                     **({"stage5_execution_fee_policy": order[
                         "stage5_execution_fee_policy"]} if order.get(
                             "stage5_execution_fee_policy") else {}),
