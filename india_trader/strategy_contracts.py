@@ -181,6 +181,36 @@ def stamp(row: dict, horizon: str, *, source: Mapping | None = None) -> dict:
     return row
 
 
+def align_uncommitted_exit_plan(order: dict, position: Mapping | None,
+                                horizon: str) -> dict:
+    """Preserve an older staged plan's policy label without blocking a SELL.
+
+    The order is still unsubmitted and uniquely identified; its held position
+    is read-only. This is allowed ONLY for a candidate schema-v2 holding and
+    a separately stamped schema-v1 candidate SELL plan. The effective order
+    inherits its held position's versioned contract; old plan metadata
+    is retained as source_planned_cost_policy_version.
+    """
+    if (position is None or not isinstance(order, dict) or
+            order.get("side") != "SELL" or
+            position.get("contract_schema_version") != NEW_CONTRACT_SCHEMA):
+        return order
+    version=position.get("strategy_version")
+    if version != CANDIDATES.get(horizon):
+        return order
+    old=contract(horizon,version)
+    if (order.get("strategy_version") == version and
+            order.get("contract_schema_version",SCHEMA_VERSION)==SCHEMA_VERSION and
+            order.get("cost_policy_version")==old["cost_policy_version"] and
+            order.get(FEE_MARKER) is None):
+        # Only a NEW order is normalized; historical saved order IDs are
+        # rejected by LocalPaperBroker.submit before this helper runs.
+        order["source_planned_cost_policy_version"]=old["cost_policy_version"]
+        del order["cost_policy_version"]
+        order.pop("contract_schema_version",None)
+    return order
+
+
 def promote_new_order_cost_identity(order: dict, horizon: str) -> dict:
     """Only convert a JUST-CREATED order after its version is first stamped.
 
