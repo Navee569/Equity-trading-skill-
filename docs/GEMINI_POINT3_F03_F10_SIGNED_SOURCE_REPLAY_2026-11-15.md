@@ -150,8 +150,16 @@ python -m india_trader.gemini_point3_signal_research \
   --manifest /data/nifty500-audit/manifest.json \
   --trusted-reviewers /data/trusted-independent-reviewers.json \
   --portfolio-spec /data/paper-research-capital.json \
+  --start 2005-01-03 --end 2026-11-13 \
   --output /data/reports/f03-research-only.json
 ```
+
+The optional `--start` / `--end` dates must be actual listed signed
+NSE sessions. Earlier source OHLCV bars provide the 260-session indicator
+warmup without being treated as evaluation results. The example dates are
+illustrative and only work when the archive truly covers them; the runner
+never invents earlier source availability. The date range is explicitly
+reported in the resulting signal research file.
 
 To cross-check the exact same six profiles against an already verified **real paper** fill tape, replace `--portfolio-spec` with `--paper-tape /data/replay/evidence.json`. The two input options are mutually exclusive in source validation. Neither option contacts a broker, executes a trade, or fabricates fill events.
 
