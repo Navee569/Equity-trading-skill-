@@ -610,17 +610,20 @@ class ContinuousMarketEngine:
         if opening == SESSION_OPEN:
             last_signal = min(last_signal, LAST_NEW_SIGNAL)
         active = eligible and opening <= now.time() < closing
-        if eligible and time(8, 30) <= now.time() < opening and \
-                (self.state.get("premarket", {}).get("status") == "NOT_RUN" or
-                 (self.settings["intraday_strategy_version"] ==
-                  __import__("india_trader.strategy_contracts",
-                             fromlist=["CANDIDATES"]).CANDIDATES["intraday"] and
-                  self.state.get("premarket", {}).get("status") == "BLOCKED")):
+        from .strategy_contracts import CANDIDATES
+        candidate_profile = (self.settings["intraday_strategy_version"] ==
+                             CANDIDATES["intraday"])
+        if eligible and (
+                (time(8, 30) <= now.time() < opening and
+                 self.state.get("premarket", {}).get("status") == "NOT_RUN") or
+                (candidate_profile and opening <= now.time() < time(13, 30)
+                 and self.state.get("premarket", {}).get("status") != "READY")):
+            # Scanner restarts after 09:15 must still recover the approved
+            # top25 nightly watchlist; 08:30 is not its only load chance.
             self._premarket(now)
         broad = None
         detail = None
-        from .strategy_contracts import CANDIDATES
-        if self.settings["intraday_strategy_version"] == CANDIDATES["intraday"]:
+        if candidate_profile:
             # No new Gemini candidates outside the report's ordinary
             # completed-signal window; legacy scanner remains unchanged.
             from .market_session_runtime import current_window
