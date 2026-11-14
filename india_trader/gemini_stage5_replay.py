@@ -232,7 +232,25 @@ def _metrics(points, trades, fees, turnover, initial):
     wins = sum(x > 0 for x in pnl)
     gains = sum(x for x in pnl if x > 0)
     losses = -sum(x for x in pnl if x < 0)
+    observations = len(returns)
+    annualized = ((last/float(initial))**(252/observations)-1)*100 if (
+        observations >= 2 and last > 0) else None
+    volatility = statistics.pstdev(returns) if len(returns)>1 else 0.
+    down = [min(0.,r) for r in returns]
+    downside = math.sqrt(sum(r*r for r in down)/observations)
+    annual_vol = volatility*math.sqrt(252)*100
+    sharpe = (statistics.mean(returns)/volatility*math.sqrt(252)
+              if volatility>1e-12 else None)
+    sortino = (statistics.mean(returns)/downside*math.sqrt(252)
+               if downside>1e-12 else None)
+    below = sorted(returns)[:max(1,int(math.ceil(.05*observations)))]
+    cvar = statistics.mean(below)*100
     return {
+        "annualized_return_pct":round(annualized,4) if annualized is not None else None,
+        "annualized_volatility_pct":round(annual_vol,4),
+        "sharpe_zero_cash_rate":round(sharpe,4) if sharpe is not None else None,
+        "sortino_zero_cash_rate":round(sortino,4) if sortino is not None else None,
+        "worst_5pct_session_tail_mean_pct":round(cvar,4),
         "initial_inr": float(initial), "final_equity_inr": round(last, 2),
         "return_pct": round((last/float(initial)-1)*100, 4),
         "max_drawdown_pct": round(max_dd*100, 4),
