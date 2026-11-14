@@ -953,6 +953,23 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                 })
         momentum_queue = {"queued": [], "pending": [], "blocked": []}
         if momentum_plan is not None:
+            # Projected exposure is *not* realized exposure. Keep a durable
+            # truthful audit, especially when frozen legacy holdings make the
+            # 40-percent risk-off cap mathematically unattainable.
+            working["positional_momentum_eod_audit"] = {
+                "as_of": cutoff.isoformat(),
+                "regime": momentum_plan["regime"]["state"],
+                "equity_inr": momentum_plan["equity_inr"],
+                "risk_off_cap_inr": momentum_plan["risk_off_exposure_cap_inr"],
+                "projected_post_sell_exposure_inr":
+                    momentum_plan["projected_post_sell_exposure_inr"],
+                "riskoff_cap_unachievable_with_legacy_exits_frozen":
+                    momentum_plan["riskoff_cap_unachievable_with_legacy_exits_frozen"],
+                "sector_audit": momentum_plan["sector_audit"],
+                "planned_exits": len(momentum_plan["exits"]),
+                "planned_sells_are_not_fills": True,
+                "paper_only": True,
+            }
             from .positional_momentum_eod import enqueue_risk_exits
             broker = LocalPaperBroker(working, _broker_settings(working))
             momentum_queue = enqueue_risk_exits(
