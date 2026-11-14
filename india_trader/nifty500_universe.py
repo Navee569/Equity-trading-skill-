@@ -240,14 +240,21 @@ def load_nifty500_master(root, *, now=None, fetcher=None):
             csv_bytes = fetch(url)
             constituents = parse_constituents(csv_bytes)
             company_names = _company_names(csv_bytes, constituents)
-            industry_names = parse_official_industries(csv_bytes, constituents)
         except (OSError, DataError, UnicodeError, ValueError, TypeError):
             continue
+        # Industry metadata is mandatory for NEW positional risk sizing, but
+        # must never invalidate the pre-existing current-index membership
+        # refresh used by unrelated intraday and swing strategies.
+        try:
+            industry_names = parse_official_industries(csv_bytes, constituents)
+        except (OSError, DataError, UnicodeError, ValueError, TypeError):
+            industry_names = None
         document = {"version": 1, "source": url,
                     "fetched_at": at.isoformat(),
                     "count": len(constituents), "constituents": constituents,
-                    "company_names": company_names,
-                    "industry_names": industry_names}
+                    "company_names": company_names}
+        if industry_names is not None:
+            document["industry_names"] = industry_names
         data = (json.dumps(document, sort_keys=True, separators=(",", ":"),
                            allow_nan=False) + "\n").encode("utf-8")
         if len(data) > MAX_CACHE_BYTES:
