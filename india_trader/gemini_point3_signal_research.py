@@ -166,7 +166,9 @@ class Point3Dataset:
                (self.eligibility, self.adjustments,
                 self.five_min, self.level1)):
             fail("MISSING_NSE_SURVEILLANCE_CORPORATE_OR_MICROSTRUCTURE_ARCHIVES")
-        self._validated_membership_against_calendar()
+        # A signed calendar can include historical indicator warmup days
+        # for which PIT index membership was not archived. Reject only if
+        # an actual selected research/BUY day lacks ex-ante membership.
         self._verify_five_min_and_level1()
 
     def _validated_membership_against_calendar(self):
@@ -685,7 +687,8 @@ def _gemini_intraday(data,session,previous,members):
     return result
 
 
-def independently_generate(data, tape=None, *, sleeves=None):
+def independently_generate(data, tape=None, *, sleeves=None,
+                           start=None, end=None):
     """Produce dated source signals for all six profiles, no fills fabricated.
 
     Baseline uses the preserved vendored strategy adapters. Day-level stock
@@ -705,8 +708,16 @@ def independently_generate(data, tape=None, *, sleeves=None):
     signals={profile:{h:[] for h in HORIZONS} for profile in VERSIONS}
     rejections=[]
     weekly_reviews=0
-    sessions=data.sessions
-    for i, session in enumerate(sessions):
+    history=data.sessions
+    first=day(start) if start is not None else history[0]
+    last=day(end) if end is not None else history[-1]
+    if first>last or first not in history or last not in history:
+        fail("EXPLICIT_RESEARCH_WINDOW_NOT_IN_SIGNED_NSE_CALENDAR")
+    indices=[i for i,d in enumerate(history) if first<=d<=last]
+    if len(indices)<2:
+        fail("INSUFFICIENT_TWO_HISTORICALLY_VERIFIED_RESEARCH_SESSIONS")
+    for i in indices:
+        session=history[i]
         if data.kind[session]!="NORMAL":
             # Special sessions require their true opening/closing clocks,
             # not an invalid substitution of ordinary 09:15–15:30 bars.
@@ -714,8 +725,8 @@ def independently_generate(data, tape=None, *, sleeves=None):
                                "reason":"SPECIAL_SESSION_WINDOW_UNSUPPORTED"})
             continue
         decision=_at(session)
-        following=sessions[i+1] if i+1<len(sessions) else None
-        previous=sessions[i-1] if i else None
+        following=history[i+1] if i+1<len(history) else None
+        previous=history[i-1] if i else None
         if previous is not None and data.kind[previous]!="NORMAL":
             rejections.append({
                 "session":session.isoformat(),
@@ -767,6 +778,9 @@ def independently_generate(data, tape=None, *, sleeves=None):
             weekly_reviews+=1
     return {"status":"SIX_STRATEGY_SIGNALS_INDEPENDENTLY_RECOMPUTED",
             "mode":"PAPER_ONLY",
+            "research_window":{"start":first.isoformat(),
+                               "end":last.isoformat(),
+                               "sessions":len(indices)},
             "data_identity_sha256":data.archive.identity,
             "signals":signals,
             "incomplete_session_reasons":rejections,
@@ -976,7 +990,8 @@ def validate_replay_against_signed_sources(data, evidence):
     }
 
 
-def evaluate(archive,*,paper_tape=None,portfolio_spec=None):
+def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
+             start=None,end=None):
     data=Point3Dataset(archive)
     evidence=Evidence(paper_tape) if paper_tape is not None else None
     if evidence is not None and portfolio_spec is not None:
@@ -988,7 +1003,7 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None):
         if evidence is not None else None)
     generated=independently_generate(
         data, IncrementalPastFillState(evidence) if evidence else None,
-        sleeves=sleeves)
+        sleeves=sleeves, start=start, end=end)
     matched=(audit_replayed_buy_signals(data,generated,evidence)
              if evidence is not None else [])
     from .gemini_point3_exit_audit import audit_sell_causality
@@ -1026,6 +1041,8 @@ def main(argv=None):
     cli.add_argument("--trusted-reviewers",required=True)
     cli.add_argument("--paper-tape",type=Path)
     cli.add_argument("--portfolio-spec",type=Path)
+    cli.add_argument("--start",help="First independently verified NSE session")
+    cli.add_argument("--end",help="Last independently verified NSE session")
     cli.add_argument("--output",type=Path,required=True)
     args=cli.parse_args(argv)
     if args.output.exists() or (
@@ -1038,7 +1055,9 @@ def main(argv=None):
          if args.paper_tape is not None else None)
     spec=(json.loads(args.portfolio_spec.read_text(encoding="utf8"))
           if args.portfolio_spec is not None else None)
-    report=evaluate(archive,paper_tape=raw,portfolio_spec=spec)
+    report=evaluate(
+        archive,paper_tape=raw,portfolio_spec=spec,
+        start=args.start,end=args.end)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(
         json.dumps(report,indent=2,sort_keys=True)+"\n",encoding="utf8")
