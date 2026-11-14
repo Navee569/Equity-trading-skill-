@@ -226,7 +226,11 @@ class LocalPaperBroker:
         # F01: pin new effective execution fees only for NEW Gemini orders.
         # Pre-upgrade pending and legacy orders retain the old paper tariff.
         from .stage5_paper_fee_bridge import mark_new_order
+        from .strategy_contracts import promote_new_order_cost_identity
         mark_new_order(self.state, order, now)
+        # F02 promotes only THIS newly created, still-uncommitted order.
+        # An existing candidate position's prior cost label is untouched.
+        promote_new_order_cost_identity(order, horizon)
         if isinstance(order.get("exit_plan"), dict):
             stamp(order["exit_plan"], horizon, source=order)
         self.state["orders"].append(order)
@@ -758,6 +762,13 @@ class LocalPaperBroker:
                                          "closed_at": now.isoformat(), "paper_only": True}
             from .strategy_contracts import horizon_for_ledger, stamp
             stamp(trade, horizon_for_ledger(self.state), source=position)
+            # Keep the trade's cost_policy_version as its historical BUY
+            # acquisition contract. The effective SELL fee identity is a
+            # separate field, because a new protective order may close an
+            # older, differently charged position without repricing it.
+            trade["exit_execution_fee_policy"] = (
+                order.get("stage5_execution_fee_policy") or
+                order.get("cost_policy_version"))
             self.state["trades"].append(trade)
             if position["quantity"] == 0:
                 self.state["positions"].remove(position)
