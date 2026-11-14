@@ -187,13 +187,48 @@ def book_digest(history):
 
 
 def reconcile_contract_note(book, actual, tolerance_inr="0.01"):
-    """Explicit audit only; no automatic account switch on estimated fees."""
+    """Per-component contract-note reconciliation; never modifies accounts.
+
+    A matching grand total alone CANNOT certify a tariff because two
+    incorrect component amounts can cancel one another.
+    """
     if not isinstance(actual, dict) or not isinstance(book, list):
         raise CostEvidenceError("INVALID_CONTRACT_NOTE_COMPARISON")
-    predicted = rup(sum((D(r["charges"]["total_inr"]) for r in book), Decimal(0)))
-    observed = rup(actual.get("total_fees_inr"))
-    difference = rup(predicted - observed)
-    return {"status": "MATCH" if abs(difference) <= D(tolerance_inr) else "MISMATCH",
-            "predicted_inr": float(predicted), "observed_inr": float(observed),
-            "difference_inr": float(difference), "fee_book_sha256": book_digest(book),
-            "cost_policy_version": POLICY, "source": PROVENANCE}
+    tolerance = D(tolerance_inr)
+    if tolerance < 0 or tolerance > D("1"):
+        raise CostEvidenceError("CONTRACT_NOTE_TOLERANCE_OUTSIDE_RANGE")
+    fields = ("brokerage_inr", "stt_inr", "exchange_inr", "sebi_inr",
+              "ipft_inr", "stamp_inr", "dp_inr", "gst_inr")
+    totals = {key:rup(sum((D(r["charges"].get(key, 0)) for r in book),
+                          Decimal(0))) for key in fields}
+    predicted=rup(sum(totals.values(),Decimal(0)))
+    observed=rup(actual.get("total_fees_inr"))
+    difference=rup(predicted-observed)
+    posted=actual.get("components")
+    parts=None
+    if posted is not None:
+        if not isinstance(posted,dict) or set(posted)!=set(fields):
+            raise CostEvidenceError("INCOMPLETE_CONTRACT_NOTE_COMPONENTS")
+        parts={}
+        for key in fields:
+            billed=rup(posted[key])
+            if billed<0:
+                raise CostEvidenceError("NEGATIVE_ACCOUNT_NOTE_CHARGE")
+            parts[key]={"modeled_inr":float(totals[key]),
+                        "contract_note_inr":float(billed),
+                        "difference_inr":float(rup(totals[key]-billed)),
+                        "matched":abs(totals[key]-billed)<=tolerance}
+        if abs(sum((rup(posted[k]) for k in fields),Decimal(0)) -
+               observed)>tolerance:
+            raise CostEvidenceError("CONTRACT_NOTE_TOTAL_AND_PARTS_DISAGREE")
+    status = ("MATCH" if abs(difference)<=tolerance and parts is not None and
+              all(row["matched"] for row in parts.values()) else
+              "MISMATCH" if abs(difference)>tolerance or
+              parts is not None and not all(row["matched"] for row in parts.values())
+              else "TOTAL_ONLY_COMPONENTS_UNVERIFIED")
+    return {"status":status,"predicted_inr":float(predicted),
+            "observed_inr":float(observed),"difference_inr":float(difference),
+            "components":parts,
+            "fee_book_sha256":book_digest(book),
+            "cost_policy_version":POLICY,"source":PROVENANCE,
+            "account_specific_tariff_verified":status=="MATCH"}
