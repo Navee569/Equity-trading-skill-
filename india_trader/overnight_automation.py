@@ -70,7 +70,12 @@ def _scan(root,strategy,config,now,manager=None,history_fetcher=None):
     # index; never let manual configuration widen new EOD BUY selection.
     from .nifty500_universe import current_nifty500_master
     members = current_nifty500_master(root, now=now)
-    eligible = [ticker for ticker in config["symbols"] if ticker in members]
+    from .strategy_contracts import CANDIDATES
+    if (strategy == "positional" and
+            held.get("active_strategy_version") == CANDIDATES["positional"]):
+        eligible = sorted(members)
+    else:
+        eligible = [ticker for ticker in config["symbols"] if ticker in members]
     if not eligible:
         raise OvernightError("NIFTY500_MEMBERSHIP_REQUIRED")
     common={"now":now,"manager":manager,"history_fetcher":history_fetcher}
@@ -81,7 +86,7 @@ def _scan(root,strategy,config,now,manager=None,history_fetcher=None):
             max_signals=5,**common)
     return positional_scan.screen_positional(
         eligible,capital=held["initial_capital_inr"],
-        paper_snapshot=held,**common)
+        paper_snapshot=held,root=root,**common)
 
 
 def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
@@ -186,9 +191,16 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
             if cfg["universe_enabled"]:
                 details.append({"strategy":strategy,"status":"WAIT_UNIVERSE_PASS"})
                 continue
-            if strategy=="positional" and clock.weekday()!=cfg["positional"]["review_weekday"]:
-                details.append({"strategy":strategy,"status":"WAIT_WEEKLY_REVIEW_DAY"})
-                continue
+            if strategy == "positional":
+                from .strategy_contracts import CANDIDATES
+                from .positional_momentum_scan import is_month_end
+                if portfolio.get("active_strategy_version") == CANDIDATES["positional"]:
+                    if not is_month_end(clock.date(), root=root, now=clock):
+                        details.append({"strategy": strategy, "status": "WAIT_MONTH_END"})
+                        continue
+                elif clock.weekday() != cfg["positional"]["review_weekday"]:
+                    details.append({"strategy": strategy, "status": "WAIT_WEEKLY_REVIEW_DAY"})
+                    continue
             if state["last_scan"].get(strategy)==clock.date().isoformat():
                 details.append({"strategy":strategy,"status":"EOD_ALREADY_SCANNED"})
                 continue
