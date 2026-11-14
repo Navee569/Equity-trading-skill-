@@ -92,6 +92,39 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
         unavailable = []
         from .strategy_contracts import CANDIDATES
         momentum_plan = None
+        swing_daily = None
+        if strategy == "swing" and any(
+                p.get("strategy_version") == CANDIDATES["swing"]
+                for p in state["positions"]):
+            from .swing_donchian_eod import inspect_and_queue
+            fresh_broker = LocalPaperBroker(state, {
+                **_broker_settings(state), "intraday_book_required": True,
+                "max_quote_age_seconds": 30})
+            swing_daily = inspect_and_queue(
+                root, state, fresh_broker, feed, cutoff, clock)
+            unavailable.extend(swing_daily["missing_daily_tickers"])
+            unavailable.extend(swing_daily["eligibility_missing_tickers"])
+            if swing_daily["membership_unavailable"]:
+                unavailable.extend(p["ticker"] for p in state["positions"]
+                                   if p.get("strategy_version") ==
+                                      CANDIDATES["swing"])
+            if swing_daily["drawdown_audit_blocked"]:
+                unavailable.extend(p["ticker"] for p in state["positions"])
+            unavailable.extend(r["ticker"] for r in swing_daily["blocked"])
+            for confirmed_exit in swing_daily["confirmed"]:
+                confirmed.append({
+                    "ticker": confirmed_exit["ticker"],
+                    "signal_id": next(p["signal_id"] for p in state["positions"]
+                                      if p["ticker"] == confirmed_exit["ticker"]),
+                    "opened_at": next(p["opened_at"] for p in state["positions"]
+                                      if p["ticker"] == confirmed_exit["ticker"]),
+                    "reason": confirmed_exit["reason"],
+                    "quantity": confirmed_exit["quantity"],
+                    "stop_inr": None, "reference_close_inr": None,
+                    "provider": "VERIFIED_DAILY_STOCK_HISTORY",
+                    "source_date": cutoff.isoformat(),
+                    "evidence_kind": "COMPLETED_EOD_ONLY",
+                })
         independent = {"exits": [], "missing_daily_tickers": [],
                        "missing_eligibility_tickers": [],
                        "membership_unavailable": False}
@@ -119,10 +152,13 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                                    if p.get("strategy_version") ==
                                       CANDIDATES["positional"])
         for position in state["positions"]:
-            if (strategy == "positional" and
+            if ((strategy == "positional" and
                     position.get("strategy_version") ==
-                    CANDIDATES["positional"]):
-                continue  # EOD-close policy; no legacy intraday-low breaches.
+                    CANDIDATES["positional"]) or
+                (strategy == "swing" and
+                    position.get("strategy_version") ==
+                    CANDIDATES["swing"])):
+                continue  # new daily-close policies never use EOD low breach.
             ticker = position["ticker"]
             try:
                 verified = _verified_daily(feed, ticker, cutoff)
@@ -188,6 +224,14 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
         for item in confirmed:
             ticker = item["ticker"]
             position = broker.position(ticker)
+            if (position is not None and strategy == "swing" and
+                    position.get("strategy_version") ==
+                    CANDIDATES["swing"]):
+                # inspect_and_queue already persisted this verified order in
+                # the same locked ledger. Do not submit a legacy duplicate.
+                protected_ids.extend(o["id"] for o in broker.pending(
+                    ticker, "SELL") if o.get("reason", "").startswith("EOD_SWING_"))
+                continue
             if position is None or position["signal_id"] != item["signal_id"]:
                 # Fail closed rather than placing a SELL for a replaced holding.
                 conflicting_ids.append(ticker)
@@ -265,6 +309,8 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
         hard_caps_unresolved = bool(momentum_plan and (
             momentum_plan.get("riskoff_cap_unachievable_with_legacy_exits_frozen")
             or hard_cap_audit.get("unresolved_sector_caps")))
+        if swing_daily is not None and swing_daily["blocked"]:
+            conflicting_ids.extend(r["ticker"] for r in swing_daily["blocked"])
         if unavailable or conflicting_ids:
             status = "EOD_RISK_EVIDENCE_UNAVAILABLE"
         elif confirmed or unresolved_pending or hard_caps_unresolved:
@@ -280,6 +326,7 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
             "conflicting_order_tickers": sorted(set(conflicting_ids)),
             "pending_protective_tickers": unresolved_pending,
             "protected_sell_intents": protected_ids,
+            "swing_donchian_daily": swing_daily,
             "hard_caps_unresolved_without_legacy_mutation": hard_caps_unresolved,
             "sector_audit": hard_cap_audit,
             "risk_off_cap_unachievable":
