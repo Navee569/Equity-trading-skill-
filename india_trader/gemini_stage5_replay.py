@@ -14,6 +14,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import statistics
 
 from .core import IST
 from .strategy_contracts import CANDIDATES, LEGACY
