@@ -15,6 +15,9 @@ from india_trader.positional_nse_circuits import (
     daily as detect_circuit, rolling, CircuitUnavailable)
 from india_trader.positional_upstox_actions import (
     classify as classify_actions, ActionUnavailable)
+from india_trader.positional_nse_actions import (
+    parse as parse_nse_actions, reconcile as reconcile_nse_actions,
+    NSEActionError)
 from india_trader.positional_eligibility_auto import build
 from india_trader.positional_eligibility import load as load_eligibility
 
@@ -122,6 +125,9 @@ class FullAuditTests(TestCase):
                                 "events_requiring_rebuild":
                                     [{"name": "Split"}] if t == "S0000.NS" else []}
                              for t in NAMES}, "missing": {}}
+        nse = {"sha256": "d" * 64,
+               "source_url": "https://www.nseindia.com/api/corporates-corporateActions?index=equities",
+               "stocks": {t: [] for t in NAMES}}
 
         class Manager:
             def fetch_daily_history(self, symbol, day):
@@ -138,7 +144,9 @@ class FullAuditTests(TestCase):
                 "india_trader.positional_eligibility_auto.circuits.rolling",
                 return_value=ci), patch(
                 "india_trader.positional_eligibility_auto.actions.all_members",
-                return_value=action):
+                return_value=action), patch(
+                "india_trader.positional_eligibility_auto.nse_actions.collect",
+                return_value=nse):
                 result = build(root, DAY, now=NOW, manager=Manager())
             self.assertEqual(result["status"], "AUTO_AUDIT_WRITTEN")
             verified = load_eligibility(root, DAY, NAMES, now=NOW)
@@ -151,3 +159,42 @@ class FullAuditTests(TestCase):
                        return_value=NAMES):
                 report = build(root, DAY, now=NOW, manager=Manager())
             self.assertEqual(report["status"], "ALREADY_AUDITED")
+
+
+class OfficialCorporateActionTests(TestCase):
+    def test_nse_split_blocks_even_when_upstox_omits_it(self):
+        records = [{"symbol": "S0000", "series": "EQ",
+                    "subject": "Face Value Split",
+                    "exDate": "10-Nov-2026"}]
+        raw = b'[{"symbol":"S0000","series":"EQ","subject":"Face Value Split","exDate":"10-Nov-2026"}]'
+        nse = parse_nse_actions(raw, records,
+                                date(2026, 11, 1), DAY, NAMES)
+        upstream = {"stocks": {ticker: {
+            "adjusted_prices_verified": True, "future_price_actions": []}
+            for ticker in NAMES}}
+        clean = reconcile_nse_actions(upstream, nse,
+                                      first=date(2026, 11, 1), as_of=DAY)
+        self.assertFalse(clean["S0000.NS"]["adjusted_prices_verified"])
+        self.assertTrue(clean["S0001.NS"]["adjusted_prices_verified"])
+        self.assertEqual(len(clean), 500)
+
+    def test_unclassified_nse_event_requires_review(self):
+        records = [{"symbol": "S0000", "series": "EQ",
+                    "subject": "Restructuring Proposal",
+                    "exDate": "10-Nov-2026"}]
+        raw = b'[{"symbol":"S0000","subject":"Restructuring Proposal"}]'
+        nse = parse_nse_actions(raw, records,
+                                date(2026, 11, 1), DAY, NAMES)
+        upstream = {"stocks": {ticker: {
+            "adjusted_prices_verified": True, "future_price_actions": []}
+            for ticker in NAMES}}
+        result = reconcile_nse_actions(upstream, nse,
+                                      first=date(2026, 11, 1), as_of=DAY)
+        self.assertFalse(result["S0000.NS"]["adjusted_prices_verified"])
+
+    def test_no_fixed_price_band_cannot_be_cleared_as_no_circuit(self):
+        band = b"Symbol,Series,Security Name,Band,Remarks\nS0000,EQ,X,No Band,\n"
+        bhav = (b"SYMBOL, SERIES, PREV_CLOSE, HIGH_PRICE, LOW_PRICE, "
+                b"CLOSE_PRICE, TTL_TRD_QNTY\nS0000,EQ,100,104,96,100,1000\n")
+        result = detect_circuit(band, bhav, NAMES, DAY)
+        self.assertIsNone(result["hits"]["S0000.NS"])
