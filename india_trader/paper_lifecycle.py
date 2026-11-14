@@ -945,14 +945,14 @@ class PaperLifecycle:
         clock_fn = self.now_fn if now is None else None
         now = (self.now_fn() if now is None else now).astimezone(IST)
         state = _state(self.state_path, self.cfg)
-        from .strategy_contracts import CANDIDATES, LEGACY, contract
+        from .strategy_contracts import CANDIDATES, LEGACY, active_contract_for_ledger
         active = self.cfg["intraday_strategy_version"]
         if state.get("active_strategy_version", LEGACY["intraday"]) != active:
             # Explicit configuration is the only new-profile activation.
             # Historical fills/trades retain their own stamped contracts;
             # no capital reset, mark rewrite or old stop conversion.
             state["active_strategy_version"] = active
-            state["active_policy_versions"] = contract("intraday", active)
+            state["active_policy_versions"] = active_contract_for_ledger(state, "intraday", active)
             _save(self.state_path, state)
         broker = self._broker(state)
         report = {"at": now.isoformat(), "mode": "PAPER_ONLY", "fills": [],
