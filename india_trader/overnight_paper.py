@@ -114,10 +114,16 @@ def _pct_floor(numerator, denominator):
 
 
 def _policy(state):
+    # Do NOT replace legacy constants with the new Upstox tariff: saved
+    # ledgers would become unreadable and historical fills falsely repriced.
+    # F02 instead pins a separate schema-2 execution-cost registry, while
+    # these original risk/cost assumptions remain immutable.
     if state.get("overnight_cost_schedule") != DELIVERY_SCHEDULE or (
             state.get("overnight_risk_policy") != RISK_POLICY):
         raise OvernightError("OVERNIGHT_ASSUMPTIONS_CHANGED")
     validate_schedule(state["overnight_cost_schedule"])
+    from .policy_migration_f02 import validate_registry
+    validate_registry(state, state.get("overnight_strategy"))
     return state["overnight_risk_policy"]
 
 
