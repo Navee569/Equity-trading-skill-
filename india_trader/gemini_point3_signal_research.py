@@ -213,6 +213,16 @@ class Point3Dataset:
             fail("CORPORATE_ACTION_ADJUSTMENT_NOT_VERIFIED_AT_SOURCE")
         return deepcopy(e)
 
+    def historical_sector(self, ticker, d, decision):
+        """A previously held symbol remains sellable after index removal."""
+        for prior in reversed([session for session in self.sessions
+                               if session <= d]):
+            e=self.eligibility.get(prior.isoformat(),{}).get(ticker)
+            if isinstance(e,dict) and isinstance(e.get("sector"),str):
+                _release(e,decision)
+                return e["sector"]
+        fail("DELISTED_HOLDING_HISTORICAL_SECTOR_UNKNOWN")
+
     def nightly_context(self, d, decision):
         members, histories = self.current_members_and_bars(d,decision)
         eligibility = {ticker:self.eligibility_at(d,ticker,decision)
@@ -311,9 +321,12 @@ def _stock_inventory(tape, label, horizon, until):
     NEVER accepted as proof of why a BUY was eligible.
     """
     shares=defaultdict(int)
+    basis=defaultdict(Decimal)
     book={}
     cash=Decimal(str(tape.sleeves[horizon])) if tape else Decimal(100000)
     if tape:
+        from .gemini_costs_stage5 import apply_fill, rup
+        journal=[]
         rows=tape.validated_fills(label)
         for row in rows:
             at=clock(row["timestamp"])
@@ -322,15 +335,31 @@ def _stock_inventory(tape, label, horizon, until):
             qty=row["quantity"]
             ticker=row["ticker"]
             price=Decimal(str(row["price_inr"]))
+            archive_row={name:row[name] for name in (
+                "fill_id","order_id","ticker","product","side",
+                "timestamp","quantity","price_inr")}
+            journal, charges, added=apply_fill(
+                journal,archive_row,
+                counterfactual=at.date()<date(2026,3,1))
+            if not added:
+                fail("DUPLICATED_PAST_FILL_DURING_SIGNAL_STATE_REBUILD")
+            amount=rup(price*qty)
+            fees=Decimal(str(charges["total_inr"]))
             if row["side"]=="BUY":
+                basis[ticker]+=amount
                 shares[ticker]+=qty
-                cash-=price*qty
-                book[ticker]=price
+                cash-=amount+fees
             else:
+                if shares[ticker]<qty:
+                    fail("HISTORICAL_SIGNAL_STATE_NEGATIVE_HOLDING")
+                proportional=rup(basis[ticker]*qty/shares[ticker])
+                basis[ticker]-=proportional
                 shares[ticker]-=qty
-                cash+=price*qty
-            if shares[ticker]<0:
-                fail("HISTORICAL_SIGNAL_STATE_NEGATIVE_HOLDING")
+                cash+=amount-fees
+            if shares[ticker]>0:
+                book[ticker]=basis[ticker]/shares[ticker]
+            else:
+                book.pop(ticker,None)
     return {ticker:qty for ticker,qty in shares.items() if qty}, cash, book
 
 
@@ -348,10 +377,13 @@ def _baseline_swing(data,as_of,decision,members,tape,label):
     feed=_HistoricalReadOnlyFeed(data,as_of,decision)
     def fetch(ticker,cutoff):
         return feed.fetch_daily_history(ticker,cutoff)
+    marked_equity=cash+sum(
+        (Decimal(str(data.bars(ticker,as_of,decision)[-1]["close"]))*qty
+         for ticker,qty in held.items()),Decimal(0))
     report=screen_swing(
         symbols=members, manager=feed, history_fetcher=fetch,
         now=decision, as_of=as_of,
-        capital=float(max(Decimal(1000),cash)),
+        capital=float(max(Decimal(1000),marked_equity)),
         risk_pct=1.0,max_signals=30,held_tickers=list(held))
     if report.get("status") not in ("SCANNED","RISK_OFF"):
         fail("PRESERVED_BASELINE_SWING_ADAPTER_UNVERIFIED")
@@ -375,11 +407,14 @@ def _baseline_positional(data,as_of,decision,members,tape,label,week_count):
                      for ticker,qty in held.items()},
         "week_count":week_count,
     }
+    marked_equity=cash+sum(
+        (Decimal(str(data.bars(ticker,as_of,decision)[-1]["close"]))*qty
+         for ticker,qty in held.items()),Decimal(0))
     report=screen_positional(
         symbols=members,manager=feed,
         history_fetcher=feed.fetch_daily_history,
         now=decision,as_of=as_of,
-        capital=max(1000.,float(cash)),
+        capital=max(1000.,float(marked_equity)),
         paper_snapshot=snapshot)
     if report.get("status") not in ("SCANNED","RISK_OFF"):
         fail("PRESERVED_BASELINE_CLENOW_ADAPTER_UNVERIFIED")
@@ -397,8 +432,11 @@ def _gemini_swing(data,as_of,decision,members,histories,elig,
                   index,vix,tape,label):
     from .swing_donchian import screen
     held, cash, _=_stock_inventory(tape,label,"swing",decision)
+    marked_equity=cash+sum(
+        (Decimal(str(data.bars(ticker,as_of,decision)[-1]["close"]))*qty
+         for ticker,qty in held.items()),Decimal(0))
     regime=screen(as_of,list(members),histories,index,vix,elig,
-                  list(held),max(1000.,float(cash)),decision)
+                  list(held),max(1000.,float(marked_equity)),decision)
     if regime.get("status") not in ("SCANNED","RISK_OFF","DRAWDOWN_PAUSED"):
         fail("GEMINI_DONCHIAN_COMPLETE_SESSION_RESEARCH_BLOCKED")
     return [
@@ -419,7 +457,8 @@ def _gemini_positional(data,as_of,decision,members,histories,elig,
         bars=data.bars(ticker,as_of,decision)
         positions.append({
             "ticker":ticker,"quantity":qty,
-            "sector":elig[ticker]["sector"],
+            "sector":(elig[ticker]["sector"] if ticker in elig else
+                      data.historical_sector(ticker,as_of,decision)),
             "verified_close":bars[-1]["close"],
             "strategy_version":CANDIDATES["positional"],
         })
@@ -547,7 +586,8 @@ def independently_generate(data, tape=None):
                 pos=(_baseline_positional(
                     data,session,decision,members,tape,label,weekly_reviews)
                      if _weekly_end(session,following) else [])
-                intra=(_baseline_intraday(data,session,members)
+                intra=(_baseline_intraday(
+                    data,session,data.members_at(_at(previous)))
                        if previous else [])
             else:
                 swing=_gemini_swing(
