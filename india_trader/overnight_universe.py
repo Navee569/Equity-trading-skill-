@@ -320,7 +320,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 report = swing_scan.screen_swing(
                     available, capital=held['initial_capital_inr'],
                     held_tickers=list(held['positions']),
-                    max_signals=5, paper_snapshot=held, root=root, **common)
+                    max_signals=(30 if held.get("active_strategy_version") ==
+                                 CANDIDATES["swing"] else 5),
+                    paper_snapshot=held, root=root, **common)
             else:
                 report = positional_scan.screen_positional(available,
                     capital=held['initial_capital_inr'], paper_snapshot=held,
