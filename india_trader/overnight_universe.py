@@ -132,10 +132,10 @@ class CachedManager:
 
 def _positional_due(root, day, now, cfg):
     from .strategy_contracts import CANDIDATES
-    from .positional_momentum_scan import is_month_end
+    from .positional_momentum_scan import recoverable_completed_month_end
     active = snapshot(root, "positional").get("active_strategy_version")
-    return (is_month_end(day, root=root, now=now) if
-            active == CANDIDATES["positional"] else
+    return (recoverable_completed_month_end(day, root=root, now=now) is not None
+            if active == CANDIDATES["positional"] else
             day.weekday() == cfg["positional"]["review_weekday"])
 
 
@@ -159,7 +159,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
     manifest_path = folder / 'manifest.json'
     if manager is None:
         _refresh_credentials(root, now)
-    source = manager if manager is not None else MarketDataManager(now=now)
+    source = manager if manager is not None else MarketDataManager(now=now, root=root)
     fetch = history_fetcher or getattr(source, 'fetch_daily_history', swing_scan.yahoo_daily_history)
     with _state_lock(root / STATE / 'worker.json'):
         if manifest_path.is_symlink():
@@ -304,8 +304,17 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 except (OSError, ValueError, TypeError):
                     pass
             held = snapshot(root, strategy)
+            research_day = day
+            if (strategy == 'positional' and
+                    held.get('active_strategy_version') == CANDIDATES['positional']):
+                from .positional_momentum_scan import recoverable_completed_month_end
+                research_day = recoverable_completed_month_end(
+                    day, root=root, now=now)
+                if research_day is None:
+                    staged[strategy] = 'WAIT_VERIFIED_MONTH_END'
+                    continue
             common = {'manager': cached, 'history_fetcher': cached_history,
-                      'now': now, 'as_of': day}
+                      'now': now, 'as_of': research_day}
             if strategy == 'swing':
                 report = swing_scan.screen_swing(available,
                     capital=held['initial_capital_inr'], held_tickers=list(held['positions']),
@@ -351,7 +360,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 _save_research_attempt(report_path, report, day, now)
             else:
                 _save(report_path, report)
-            if report.get('as_of') != day.isoformat():
+            if report.get('as_of') != research_day.isoformat():
                 staged[strategy] = 'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS'
                 continue
             if research_only or day != _source_day(now):
