@@ -50,6 +50,7 @@ def fill(horizon, label, ticker, side, name, *,
             "own_reserved_before_fill_inr":quantity*101,
             "own_remaining_after_fill_inr":0,
             "other_orders_reserved_inr":0,
+            "other_pending_buys":[],
         }
         output["reservation_source_sha256"]=_digest(
             output["reservation_at_fill"])
@@ -100,6 +101,11 @@ def test_f04_real_at_fill_other_orders_not_future_eod_total():
     tape=bundle()
     row=fill("swing","gemini",NAMES[0],"BUY","one")
     row["reservation_at_fill"]["other_orders_reserved_inr"]=99999
+    row["reservation_at_fill"]["other_pending_buys"]=[{
+        "order_id":"another-pending","ticker":NAMES[1],
+        "sector":"OTHER_SECTOR","remaining_quantity":1,
+        "reserved_inr":99999,"max_fill_price_inr":101,
+    }]
     row["reservation_source_sha256"]=_digest(row["reservation_at_fill"])
     tape["profiles"]["gemini"]=[row]
     with pytest.raises(ReplayError,match="SHARED_CASH_OR_PENDING_ORDER"):
