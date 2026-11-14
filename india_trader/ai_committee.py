@@ -169,6 +169,9 @@ def _signal(raw, now, age_limit):
             raw.get("data_gaps") != 0 or raw.get("volume_quality") != "POSITIVE" or \
             raw.get("market_status_verified") is not True:
         raise CommitteeError("SIGNAL_NOT_VERIFIED")
+    from .strategy_contracts import CANDIDATES, LEGACY, stamp
+    stamp(raw, "intraday")
+    gemini = raw["strategy_version"] == CANDIDATES["intraday"]
     ticker = _text(raw.get("ticker"), 40, "TICKER")
     if not re.fullmatch(r"[A-Z0-9&.-]+\.NS", ticker) or \
             raw.get("instrument_id") != "NSE:" + ticker[:-3] + "-EQ" or \
@@ -203,7 +206,8 @@ def _signal(raw, now, age_limit):
             raise CommitteeError("INVALID_SIGNAL_PRICE")
         prices[key] = value
     if prices["opening_range_low"] >= prices["opening_range_high"] or \
-            prices["one_minute_last_close"] <= prices["opening_range_high"] or \
+            (not gemini and
+             prices["one_minute_last_close"] <= prices["opening_range_high"]) or \
             prices["five_minute_last_close"] <= prices["opening_range_high"] or \
             abs(prices["quote_price"] / prices["one_minute_last_close"] - 1) > 0.02:
         raise CommitteeError("BREAKOUT_OR_QUOTE_NOT_CONFIRMED")
@@ -220,8 +224,21 @@ def _signal(raw, now, age_limit):
         clean_metrics[key] = value
     if clean_metrics["turnover_inr"] < 1_000_000 or \
             not 0.1 <= clean_metrics["range_pct"] <= 8.0 or \
-            clean_metrics["spread_pct"] > 0.5:
+            clean_metrics["spread_pct"] > (0.12 if gemini else 0.5):
         raise CommitteeError("QUALITY_FILTER_NOT_MET")
+    if gemini:
+        from .orb_gemini import PROFILE
+        if (raw.get("nifty500_top25_verified") is not True or
+                raw.get("market_regime", {}).get("provider") != "UPSTOX" or
+                type(raw.get("volume_multiple")) not in (int, float) or
+                raw["volume_multiple"] < 1.5 or
+                type(raw.get("atr14_5m")) not in (int, float) or
+                raw["atr14_5m"] <= 0 or
+                not isinstance(raw.get("entry_research_date"), str) or
+                raw.get("sector") in (None, "") or
+                not isinstance(raw.get("entry_research_sha256"), str) or
+                len(raw["entry_research_sha256"]) != 64):
+            raise CommitteeError("GEMINI_ORB_SIGNAL_PROOF_MISSING")
     for key in ("ma20", "rsi14", "atr14"):
         value = metrics.get(key)
         if value is not None and (type(value) not in (int, float) or
@@ -230,6 +247,12 @@ def _signal(raw, now, age_limit):
         clean_metrics[key] = value
     return {"candidate_id": signal_id, "ticker": ticker,
             "instrument_id": raw["instrument_id"], "setup": "orb",
+            "strategy_version": raw["strategy_version"],
+            **({key: raw[key] for key in (
+                "atr14_5m", "initial_stop_inr", "signal_close",
+                "volume_multiple", "expires_at", "entry_research_date",
+                "entry_research_sha256", "market_regime", "prior_close",
+                "sector") } if gemini else {}),
             "trigger_at": trigger.isoformat(), "recorded_at": recorded.isoformat(),
             "one_minute_last_bar": last_one.isoformat(),
             "quote_at": quote_at.isoformat(), "prices": prices,
