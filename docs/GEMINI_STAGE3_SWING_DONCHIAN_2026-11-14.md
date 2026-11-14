@@ -141,6 +141,8 @@ Additional deterministic regressions authored (not executed here):
 - `tests/test_swing_corporate_adjust_stage3.py` (raw vs already-adjusted
   official pre-ex candles, numeric ratio agreement, worker all-or-none replay)
 - `tests/test_swing_donchian_stage3_terminal_invalidation.py`
+- `tests/test_swing_official_prevclose_stage3.py` (exact dated official
+  bhavcopy, weekend/holiday and incomplete stock coverage)
 - expanded `tests/test_swing_donchian_stage3_fill_safety.py`
 
 ## Final Codex validation and operational release boundary
