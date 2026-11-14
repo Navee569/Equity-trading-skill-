@@ -245,7 +245,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                     audit.get("adjusted_prices_verified") is not True or
                     audit.get("asm_stage") != 0 or
                     audit.get("gsm_stage") != 0 or audit.get("t2t") is not False or
-                    audit.get("circuit_hits_5") != 0 or
+                    type(audit.get("circuit_hits_120")) is not int or
+                    not 0 <= audit["circuit_hits_120"] < 6 or
                     audit.get("sector") != item.get("sector")):
                 outcomes.append({"ticker": ticker,
                                  "status": "DONCHIAN_FRESH_EOD_ELIGIBILITY_REQUIRED"})
