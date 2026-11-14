@@ -33,6 +33,7 @@ def _approved_quote(lifecycle, now, clean, quote):
     verified = isinstance(witness, dict) and witness.get("kind") == "NORMAL"
     return entry_quote(quote, now=now, expected=clean["ticker"],
                        previous_close=clean["prior_close"],
+                       opening_price=clean["session_open_price"],
                        verified_normal=verified)
 
 
@@ -113,6 +114,8 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         if (_stamp(expected["trigger_at"]) != _stamp(raw["trigger_at"]) or
                 dec(expected["or_high"]) != dec(raw["opening_range_high"]) or
                 dec(expected["or_low"]) != dec(raw["opening_range_low"]) or
+                dec(expected["session_open_price"]) !=
+                dec(raw["session_open_price"]) or
                 abs(dec(expected["stop_inr"]) - dec(raw["initial_stop_inr"])) >
                 Decimal(".01")):
             raise ORBGeminiError("ORB_FINAL_FIRST_QUALIFIED_BAR_CHANGED")
@@ -149,6 +152,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             "source_completed_five_at": expected["at"],
             "source_date": watch["research_date"],
             "prior_close_inr": selected["prev_close"],
+            "session_open_price_inr": expected["session_open_price"],
             "verified_index_previous_close_inr": watch["market"]["nifty500_close"],
             "execution_model": "INTRADAY_ORB_GEMINI_PAPER",
             "source_index_sha256": watch["index_sha256"],
