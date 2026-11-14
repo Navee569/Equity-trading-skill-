@@ -682,6 +682,14 @@ def _verify_one_archived_quote(data,row):
     if (not isinstance(packet,dict) or
             digest(packet)!=row["quote_source_sha256"]):
         fail("F10_ORIGINAL_LEVEL1_PACKET_SHA_DOES_NOT_MATCH_PAPER_FILL")
+    # The signed packet and its normalized quote must agree numerically.
+    # Otherwise an unrelated genuine packet could be paired with invented
+    # executable bid/ask prices.
+    if (packet.get("time")!=q["time"] or
+            packet.get("provider")!=q["provider"] or
+            Decimal(str(packet.get("bid_inr")))!=Decimal(str(q["bid"])) or
+            Decimal(str(packet.get("ask_inr")))!=Decimal(str(q["ask"]))):
+        fail("F10_SIGNED_PACKET_BID_ASK_DOES_NOT_MATCH_NORMALIZED_BOOK")
     return q
 
 
