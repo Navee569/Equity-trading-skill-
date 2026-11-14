@@ -101,6 +101,7 @@ class MomentumEODTest(unittest.TestCase):
         rows = bars()
         rows[-1]["low"] = rows[-1]["close"] * .60
         position = {"strategy_version": PROFILE,
+                    "opened_at": (DAY - timedelta(days=2)).isoformat(),
                     "initial_fill_inr": rows[-1]["close"] * 1.02}
         self.assertIsNone(structural_reason(position, rows, DAY))
 
