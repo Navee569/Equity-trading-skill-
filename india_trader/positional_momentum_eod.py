@@ -113,6 +113,62 @@ def decisions(as_of, positions, daily_bars, benchmark, members,
             "as_of": as_of.isoformat(), "paper_only": True}
 
 
+
+def independently_verified_structural_exits(root, state, manager, as_of, now):
+    """Check each held POS_MOMENTUM stock independently of index availability.
+
+    Missing index/member/other-symbol data MUST NOT hide a verified 20% loss
+    or three completed SMA200 closes. Unknown index membership/ASM is never
+    treated as affirmative evidence for a membership/surveillance exit.
+    Full regime reduction remains blocked until its own data is verified.
+    """
+    from .nifty500_universe import current_nifty500_master
+    from .positional_eligibility import load as load_eligibility, EligibilityError
+    from .strategy_contracts import CANDIDATES
+
+    candidates = [p for p in state["positions"]
+                  if p.get("strategy_version") == CANDIDATES["positional"]]
+    result = {"exits": [], "missing_daily_tickers": [],
+              "missing_eligibility_tickers": [],
+              "membership_unavailable": False, "paper_only": True}
+    if not candidates:
+        return result
+    try:
+        members = current_nifty500_master(root, now=now)
+    except (OSError, ValueError, TypeError):
+        members = None
+        result["membership_unavailable"] = True
+    try:
+        audit = load_eligibility(root, as_of, members, now=now) if members else {}
+    except (EligibilityError, OSError, ValueError, TypeError):
+        audit = {}
+    for pos in candidates:
+        name = pos["ticker"]
+        if members is not None and name in members and name not in audit:
+            result["missing_eligibility_tickers"].append(name)
+        try:
+            doc = manager.fetch_daily_history(name, as_of)
+            if (not isinstance(doc, dict) or
+                    doc.get("provider") not in ("UPSTOX", "FYERS", "NSE")):
+                raise PositionalEODError("STRUCTURAL_EXIT_REQUIRES_VERIFIED_DAILY")
+            # A live 1-minute quote or an unverified Yahoo history is NOT an
+            # acceptable historical daily-close structural trigger.
+            reason = structural_reason(
+                pos, doc["bars"], as_of,
+                member=True if members is None else name in members,
+                surveillance=audit.get(name))
+            if reason:
+                result["exits"].append({
+                    "ticker": name, "quantity": pos["quantity"],
+                    "source_action": reason, "side": "SELL",
+                    "provider": doc["provider"], "evidence_date": as_of.isoformat()})
+        except (ValueError, TypeError, OSError, KeyError, IndexError):
+            result["missing_daily_tickers"].append(name)
+    result["missing_daily_tickers"].sort()
+    result["missing_eligibility_tickers"].sort()
+    result["exits"].sort(key=lambda row: row["ticker"])
+    return result
+
 def verified_daily_decisions(root, state, manager, as_of, now):
     """Require fresh broker-index history and each holding's verified EOD."""
     from .nifty500_universe import current_nifty500_master
