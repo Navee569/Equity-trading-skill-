@@ -375,7 +375,9 @@ def _run_one(tape,strategy,*,capital=500000,first=None,last=None,
         bench=round((end/begin-1)*100,4)
         metrics["nifty_reference_return_pct"]=bench
         metrics["excess_vs_nifty_pct_points"]=round(metrics["return_pct"]-bench,4)
+        from .strategy_contracts import contract
         return {"status":"REPLAY_COMPLETE" if full_points else "REPLAY_BLOCKED",
+                "strategy_contract": contract(strategy),
                 "strategy":strategy,"capital_inr":_money(capital),
                 "start_session":sessions[first].isoformat(),
                 "end_session":sessions[last].isoformat(),
@@ -474,7 +476,9 @@ def evaluate(record, strategy, *, folds=3, holdout_sessions=20,
         if stress[i]["metrics"]["return_pct"] < 0:
             diagnostic.append("FOLD_"+str(i+1)+"_SLIPPAGE_STRESS_NEGATIVE")
     diagnostic.extend(tape.audit_failures)
-    return {"schema":1,"strategy":strategy,"upstream_revision":
+    from .strategy_contracts import contract
+    return {"schema":1,"strategy":strategy,"strategy_contract":contract(strategy),
+            "upstream_revision":
             overnight_paper.PINS[strategy],"source_sha256":tape.digest,
             "status":"REPLAY_COMPLETE_UNCERTIFIED" if all_done else "REPLAY_BLOCKED",
             "acceptance":"NOT_ACCEPTED","research_only":True,"backtest_ready":False,
