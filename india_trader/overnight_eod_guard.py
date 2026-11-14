@@ -87,7 +87,7 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                     "paper_only": True, "orders_possible": False}
         # Check every held symbol independently. A source outage on one symbol
         # never suppresses confirmed risk on another symbol.
-        feed = manager if manager is not None else MarketDataManager(now=clock)
+        feed = manager if manager is not None else MarketDataManager(now=clock, root=root)
         confirmed = []
         unavailable = []
         from .strategy_contracts import CANDIDATES
