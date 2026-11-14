@@ -86,6 +86,10 @@ def candidate(ticker, raw_history, as_of, evidence):
         raise DonchianError("NSE_120_SESSION_CIRCUIT_EXCLUSION")
     if not isinstance(evidence.get("sector"), str) or len(evidence["sector"]) < 2:
         raise DonchianError("SECTOR_MAPPING_REQUIRED")
+    if evidence.get("nse_future_event_clear") is not True:
+        # No earnings announcement is NOT proven by a missing feed. The
+        # event/calendar and board-meeting sources must be freshly fetched.
+        raise DonchianError("NSE_EARNINGS_OR_EX_ACTION_BLACKOUT_UNVERIFIED")
     if any(not isinstance(item, dict) or not isinstance(item.get("ex_date"), str)
            for item in evidence.get("future_price_actions", ())):
         raise DonchianError("CORPORATE_ACTION_EVENT_UNVERIFIED")
