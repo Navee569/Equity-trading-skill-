@@ -165,8 +165,15 @@ def terminal_exit(state, position, now, broker, reason="EOD_STRUCTURAL_STOP",
             return pending
         else:
             raise MorningEntryError("CONFLICTING_INCOMPLETE_EOD_SELL")
+    if reason == "EOD_REGIME_TRIM" and not evidence_date:
+        raise MorningEntryError("DATED_RISK_OFF_EOD_PROOF_REQUIRED")
+    # A daily risk-off reduction may recur after partial fills or renewed
+    # equity drift. Its intent must be unique per proven EOD session, while
+    # full structural exits remain one-way for the life of this holding.
+    event_key = (reason + "|" + evidence_date if reason == "EOD_REGIME_TRIM"
+                 else reason)
     order_id = ("POSITIONALM|" + position["signal_id"] + "|" +
-                reason + "|" + position["opened_at"])
+                event_key + "|" + position["opened_at"])
     if any(o.get("id") == order_id for o in state["orders"]):
         raise MorningEntryError("TERMINAL_EXIT_ALREADY_RECORDED")
     return broker.submit({
