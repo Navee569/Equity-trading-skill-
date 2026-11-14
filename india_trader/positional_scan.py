@@ -177,6 +177,8 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
         "historically_point_in_time_verified": False,
         "backtest_ready": False, "research_archive": None,
     }
+    from .strategy_contracts import stamp
+    stamp(report, "positional")
     try:
         benchmark_history = fetch("^NSEI", cutoff)
         index = swing_scan._validated_rows(benchmark_history["bars"] if isinstance(benchmark_history, dict)
@@ -246,6 +248,8 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
         ]
         report["regime"] = {"state": "RISK-ON" if sig["regime_ok"] else "RISK-OFF",
                             "nifty_close": float(index["close"].iloc[-1])}
+        for proposal in proposals:
+            stamp(proposal, "positional", source=report)
         report["proposals"] = proposals
         report["status"] = "SCANNED" if sig["regime_ok"] else "RISK_OFF"
         return swing_scan._safe_json_numbers(report)
