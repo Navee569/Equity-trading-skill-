@@ -70,6 +70,10 @@ class DonchianPartialFillSafety(TestCase):
                         return_value={"kind": "NORMAL"})
         self.addCleanup(witness.stop)
         witness.start()
+        proof = patch("india_trader.swing_nse_events.check",
+                      return_value=(True, []))
+        self.addCleanup(proof.stop)
+        proof.start()
 
     def checked(self, state, order, *, now=AT, price=1000, requested=50, fee=0):
         return fill_room(state, LocalPaperBroker(state, {}), order, now,
@@ -143,6 +147,27 @@ class DonchianPartialFillSafety(TestCase):
             with self.assertRaisesRegex(
                     DonchianEntryError,
                     "SWING_FILL_REQUIRES_FRESH_NORMAL_PROOF"):
+                self.checked(state, state["orders"][0])
+
+    def test_missing_event_proof_blocks_every_partial_buy(self):
+        item = entry()
+        state = ledger(entries=[item])
+        with patch("india_trader.swing_nse_events.check",
+                   side_effect=ValueError("NO_NSE_SOURCE")):
+            with self.assertRaisesRegex(
+                    DonchianEntryError,
+                    "SWING_FILL_FRESH_EVENT_PROOF_REQUIRED"):
+                self.checked(state, state["orders"][0])
+        self.assertEqual(state["cash_inr"], 100000.0)
+
+    def test_known_earnings_in_next_two_sessions_blocks_fill(self):
+        item = entry()
+        state = ledger(entries=[item])
+        with patch("india_trader.swing_nse_events.check",
+                   return_value=(False, [{"kind": "EARNINGS"}])):
+            with self.assertRaisesRegex(
+                    DonchianEntryError,
+                    "SWING_FILL_EARNINGS_OR_EX_ACTION_BLACKOUT"):
                 self.checked(state, state["orders"][0])
 
     def test_execution_cannot_continue_at_0925(self):
