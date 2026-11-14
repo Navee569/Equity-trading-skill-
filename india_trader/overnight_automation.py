@@ -158,7 +158,12 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     ("SWING_INTRADAY_ENTRY_PENDING" if strategy=="swing" else
                      "POSITIONAL_INTRADAY_REBALANCE_PENDING")})
                 continue
-            if not cfg["monitor_stops"]:
+            from .strategy_contracts import CANDIDATES
+            candidate_holding_requires_monitor = (
+                strategy == "positional" and any(
+                    p.get("strategy_version") == CANDIDATES["positional"]
+                    for p in _load(_path(root, strategy), strategy)["positions"]))
+            if not cfg["monitor_stops"] and not candidate_holding_requires_monitor:
                 # Never create a new holding whose protective EOD monitor is
                 # disabled. Existing holdings require visible attention, even
                 # when entry automation itself is switched off.
@@ -168,7 +173,7 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     "ENTRY_BLOCKED_MONITOR_DISABLED" if enabled else
                     "ENTRY_AUTOMATION_DISABLED"})
                 continue
-            if cfg["monitor_stops"]:
+            if cfg["monitor_stops"] or candidate_holding_requires_monitor:
                 monitor=monitor_eod(root,strategy,manager=manager,now=clock)
                 if monitor["status"].startswith("BLOCKED"):
                     details.append({"strategy":strategy,"status":"MONITOR_DATA_BLOCKED"})
