@@ -220,7 +220,9 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             "entry_spread_limit_pct": float(SPREAD_PCT),
             "expires_at": expected["expires_at"], "paper_only": True,
         }
-        allowed, reason = risk_room(state, order, current, worst, estimated_fee)
+        allowed, reason = risk_room(
+            state, order, current, worst, estimated_fee,
+            cost_schedule=lifecycle.cfg["cost_schedule"])
         if allowed < 1:
             raise ORBGeminiError(reason)
         qty = min(qty_hint, allowed)
