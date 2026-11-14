@@ -28,6 +28,7 @@ from .positional_momentum import _bars
 from . import positional_nse_surveillance as surveillance
 from . import positional_nse_circuits as circuits
 from . import positional_upstox_actions as actions
+from . import positional_nse_actions as nse_actions
 
 DEST = Path("trader/state/overnight/eligibility")
 MAX_BYTES = 2_000_000
@@ -110,6 +111,10 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
     corporate = actions.all_members(
         base, members, oldest, as_of, token=token,
         opener=opener, workers=action_workers)
+    official_actions = nse_actions.collect(
+        oldest, as_of + timedelta(days=3), members, opener=opener)
+    reconciliation = nse_actions.reconcile(
+        corporate, official_actions, first=oldest, as_of=as_of)
     stocks = {}
     excluded = {"surveillance": 0, "corporate_action": 0,
                 "circuit_unverified": 0, "corporate_feed_missing": 0}
@@ -117,8 +122,8 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         regs = reg["stocks"][ticker]
         ci = circuit["stocks"][ticker]
         corp = corporate["stocks"].get(ticker)
-        verified_corp = bool(
-            corp and corp.get("adjusted_prices_verified") is True)
+        matched = reconciliation[ticker]
+        verified_corp = matched["adjusted_prices_verified"] is True
         if corp is None:
             excluded["corporate_feed_missing"] += 1
         elif not verified_corp:
@@ -151,9 +156,11 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
                 corp.get("response_sha256") if corp else None,
             "corporate_action_evidence_missing": corp is None,
             "unadjusted_price_history_has_actions":
-                bool(corp and corp.get("events_requiring_rebuild")),
-            "future_price_actions":
-                corp.get("future_price_actions", []) if corp else [],
+                bool((corp and corp.get("events_requiring_rebuild")) or
+                     matched.get("nse_capital_events")),
+            "nse_corporate_action_evidence_sha256":
+                matched["nse_corporate_actions_sha256"],
+            "future_price_actions": matched["future_price_actions"],
             "source_instrument_isin": members[ticker],
         }
     digest = hashlib.sha256("\n".join(sorted(members)).encode()).hexdigest()
@@ -168,10 +175,12 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             "sector": "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
             "surveillance": reg["source_url"],
             "circuit": "NSE_BHAVCOPY_BANDS_126_SESSIONS_SHA256:" + circuit["sha256"],
-            "adjustments": "https://upstox.com/developer/api-documentation/get-corporate-actions/",
+            "adjustments": official_actions["source_url"] + " AND " +
+                           "https://upstox.com/developer/api-documentation/get-corporate-actions/",
         },
         "source_checksums": {"reg1_sha256": reg["sha256"],
-                             "circuit_126_sha256": circuit["sha256"]},
+                             "circuit_126_sha256": circuit["sha256"],
+                             "nse_corporate_actions_sha256": official_actions["sha256"]},
         "source_day_count": len(dates), "stock_count": len(members),
         "unavailable_corporate_action_tickers": sorted(corporate["missing"]),
         "exclusions": excluded, "stocks": stocks,
@@ -186,6 +195,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             "members": len(members), "excluded": excluded,
             "corporate_action_fetch_failures": len(corporate["missing"]),
             "reg1_sha256": reg["sha256"], "circuit_sha256": circuit["sha256"],
+            "nse_actions_sha256": official_actions["sha256"],
             "path": str(target), "orders_possible": False, "paper_only": True}
 
 
