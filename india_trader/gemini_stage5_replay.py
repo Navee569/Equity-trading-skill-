@@ -362,8 +362,23 @@ def _chronological_partitions(points, sessions, trading_calendar=None):
     for name, low, high in windows:
         subset = [p for p in points if low <= p["date"] <= high]
         if not subset:
-            result[name] = {"status":"MISSING_HISTORICAL_SESSIONS",
-                            "sessions":0, "result_is_not_edge_evidence":True}
+            calendar_spans = (
+                trading_calendar is not None and
+                trading_calendar["verified_from"] <= low and
+                trading_calendar["verified_through"] >= high)
+            expected = ([d for d in trading_calendar["sessions"]
+                         if low <= d <= high] if calendar_spans else [])
+            result[name] = {
+                "status":"MISSING_HISTORICAL_SESSIONS",
+                "sessions":0, "complete_requested_history":False,
+                "structurally_covered_against_supplied_calendar":False,
+                "expected_session_count":len(expected) if calendar_spans else None,
+                "missing_session_count":len(expected) if calendar_spans else None,
+                "missing_sessions_sample":expected[:20],
+                "unexpected_sessions_sample":[],
+                "calendar_independently_audited":False,
+                "result_is_not_edge_evidence":True,
+            }
             continue
         first, last = subset[0], subset[-1]
         peak = first["equity_inr"]
@@ -394,6 +409,7 @@ def _chronological_partitions(points, sessions, trading_calendar=None):
             "return_pct":round((last["equity_inr"]/first["equity_inr"]-1)*100,4),
             "max_drawdown_pct":round(max_dd*100,4),
             "nifty500_tri_return_pct":float(rup((last_tri/first_tri-1)*100)),
+            "return_interval": "OBSERVED_SUBSET_ONLY",
             # A supplied SHA256 and complete date list provide structural
             # evidence, not independent authenticity. Never mark the
             # requested history as fully VERIFIED without external audit.
