@@ -187,7 +187,10 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
 
     outcomes = []
     fresh_flags = None
-    if momentum and now.date() != eligible:
+    # The opening monthly session needs the SAME fresh previous-session
+    # Nifty 500 regime and surveillance proof as later retries. The staged
+    # month-end research is not perpetual permission to BUY.
+    if momentum:
         try:
             from . import swing_scan
             from .positional_momentum import index_regime
@@ -222,8 +225,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
             outcomes.append({"ticker": ticker, "status": order["status"]})
             continue
-        if side == "BUY" and momentum and fresh_flags is not None:
-            audited = fresh_flags.get(ticker)
+        if side == "BUY" and momentum:
+            audited = (fresh_flags or {}).get(ticker)
             if (not isinstance(audited, dict) or
                     audited.get("adjusted_prices_verified") is not True or
                     audited.get("surveillance_verified") is not True or
@@ -231,8 +234,26 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                     audited.get("asm_stage") != 0 or
                     audited.get("gsm_stage") != 0 or
                     audited.get("t2t") is not False):
+                if order is not None and order["status"] in ("PENDING", "PARTIAL"):
+                    broker.cancel(order, real_clock().astimezone(IST),
+                                  "FRESH_EOD_ELIGIBILITY_UNAVAILABLE")
+                    _save(root, state)
                 outcomes.append({"ticker": ticker,
-                                 "status": "MONTHLY_RETRY_FRESH_ELIGIBILITY_REQUIRED"})
+                                 "status": "FRESH_PREVIOUS_SESSION_ELIGIBILITY_REQUIRED"})
+                continue
+            # A known ex-date immediately around this entry is not ordinary
+            # market slippage. Abort until a fresh price-adjusted signal
+            # history has been recomputed; no guessed ex-date gap fills.
+            from datetime import timedelta
+            next_events = audited.get("future_price_actions", ())
+            if (not isinstance(next_events, (list, tuple)) or
+                    any(isinstance(item, dict) and
+                        current_date <= _date(item.get("ex_date")) <=
+                        current_date + timedelta(days=3)
+                        for item in next_events
+                        for current_date in (now.date(),))):
+                outcomes.append({"ticker": ticker,
+                                 "status": "UPCOMING_PRICE_CHANGING_CORPORATE_ACTION"})
                 continue
         if side == "BUY":
             from .nifty500_universe import current_nifty500_master
