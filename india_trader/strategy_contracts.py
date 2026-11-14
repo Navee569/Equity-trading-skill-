@@ -172,7 +172,9 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
         fingerprints = state.setdefault("policy_snapshots", {})
         if not isinstance(fingerprints, dict):
             raise ContractError("INVALID_POLICY_SNAPSHOTS")
-        key = active
+        # Stage 1's actual ledger assumptions are the preserved legacy
+        # schedule even if future entry metadata is set prematurely.
+        key = LEGACY[horizon]
         signature = _hash_policy(actual)
         old = fingerprints.setdefault(key, {"sha256": signature,
                                             "risk": actual["risk"],
