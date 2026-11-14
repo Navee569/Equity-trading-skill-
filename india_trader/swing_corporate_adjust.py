@@ -78,6 +78,49 @@ def multiplier(purpose):
     raise CorporateNormalizationError("UNSUPPORTED_CAPITAL_ACTION_KIND")
 
 
+def corroborated_upstox_ratio(provider, event, kind, factor):
+    """Require a matching authenticated upstream numeric share ratio.
+
+    NSE's explanatory text owns the ratio interpretation. Upstox's
+    structured ratio must independently agree, regardless of the two
+    displayed sides' ordering for split conversion. Absent, multiple,
+    contradictory, or vague provider event rows block rebasing.
+    """
+    if (not isinstance(provider, dict) or
+            provider.get("status") != "success" or
+            not isinstance(provider.get("data"), list) or
+            not isinstance(event, dict) or
+            not isinstance(event.get("name"), str)):
+        raise CorporateNormalizationError("UPSTOX_RATIO_SOURCE_UNVERIFIED")
+    rows = [
+        row for row in provider["data"]
+        if isinstance(row, dict) and
+        row.get("name") == event["name"] and
+        isinstance(row.get("ratio"), str)
+    ]
+    if len(rows) != 1:
+        raise CorporateNormalizationError("UPSTOX_RATIO_PROOF_MISSING_OR_DUPLICATE")
+    match = re.fullmatch(
+        r"\s*(\d{1,4})\s*:\s*(\d{1,4})\s*", rows[0]["ratio"])
+    if not match:
+        raise CorporateNormalizationError("UPSTOX_RATIO_FORMAT_UNVERIFIED")
+    first, second = int(match.group(1)), int(match.group(2))
+    if not 1 <= first <= 1000 or not 1 <= second <= 1000:
+        raise CorporateNormalizationError("UPSTOX_RATIO_INVALID")
+    if kind == "BONUS":
+        allowable = {
+            Fraction(first + second, second),
+            Fraction(first + second, first),
+        }
+    elif kind == "SPLIT":
+        allowable = {Fraction(first, second), Fraction(second, first)}
+    else:
+        raise CorporateNormalizationError("UNSUPPORTED_UPSTOX_RATIO_KIND")
+    if factor not in allowable:
+        raise CorporateNormalizationError("NSE_UPSTOX_SHARE_RATIO_DISAGREES")
+    return rows[0]["ratio"]
+
+
 def adjusted_daily_history(rows, position):
     """Build a non-mutating, provenance-backed continuous candle view.
 
@@ -305,8 +348,10 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                         kind == "SPLIT" and "sub-div" in title)):
                     raise CorporateNormalizationError(
                         "NSE_UPSTOX_CORPORATE_ACTION_KIND_MISMATCH")
+                verified_ratio = corroborated_upstox_ratio(
+                    provider, provider_events[0], kind, factor)
                 approved = {**official_action, "sha256": source["sha256"],
-                            "kind": kind}
+                            "kind": kind, "upstox_verified_ratio": verified_ratio}
                 outcome.append(apply(
                     working, next(p for p in holdings if p["ticker"] == ticker),
                     when=clock, official=approved,
