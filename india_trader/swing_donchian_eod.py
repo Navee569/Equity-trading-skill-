@@ -37,8 +37,10 @@ def evaluate(position, rows, as_of, *, member=True, surveillance=None):
     close = Decimal(str(frame[-1]["close"]))
     last_highest = position.get("highest_completed_close_inr")
     observed_peak = max(Decimal(str(r["close"])) for r in after)
+    # The entry print is NOT a completed close. In the first holding
+    # session use the actual EOD close, not the simulated intraday fill.
     peak = max(observed_peak, Decimal(str(last_highest))
-               if last_highest is not None else entry)
+               if last_highest is not None else observed_peak)
     atr = Decimal(str(_atr14(frame)))
     stop = max(
         Decimal(str(position["initial_stop_inr"])),
