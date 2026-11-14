@@ -559,7 +559,7 @@ def replay(evidence, label, slippage_bps=0):
                 pending_new_tickers = {
                     p["ticker"] for p in pending_docs
                     if p["ticker"] not in held_tickers}
-                if row["ticker"] in pending_new_tickers:
+                if any(p["ticker"] == row["ticker"] for p in pending_docs):
                     _fail("DUPLICATE_PENDING_BUY_ON_SAME_STOCK")
                 equity_at_decision = sum(cash.values()) + marked_before
                 stock_cap = (Decimal(".25") if horizon == "intraday"
