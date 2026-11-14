@@ -693,6 +693,12 @@ def independently_generate(data, tape=None, *, sleeves=None):
         decision=_at(session)
         following=sessions[i+1] if i+1<len(sessions) else None
         previous=sessions[i-1] if i else None
+        if previous is not None and data.kind[previous]!="NORMAL":
+            rejections.append({
+                "session":session.isoformat(),
+                "reason":"PREVIOUS_SPECIAL_SESSION_ORB_WARMUP_REQUIRES_REAL_CALENDAR",
+            })
+            previous=None
         members,histories,elig,index,nifty50,vix=data.nightly_context(
             session,decision)
         for label in VERSIONS:
