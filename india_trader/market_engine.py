@@ -94,6 +94,9 @@ def _read_state(path):
             any(not isinstance(signal, dict) for signal in doc["signals"]) or \
             doc.get("last_broad") is not None and not isinstance(doc["last_broad"], dict):
         raise EngineError("market-engine state has malformed candidate or coverage records")
+    from .strategy_contracts import stamp
+    for signal in doc["signals"]:
+        stamp(signal, "intraday")
     return doc
 
 
@@ -436,6 +439,8 @@ class ContinuousMarketEngine:
                      "quote_transport": quote.get("quote_transport", "REST"),
                      "metrics": metrics,
                      "status": "AWAITING_AI_REVIEW", "orders_possible": False}
+            from .strategy_contracts import stamp
+            stamp(event, "intraday")
             self.state["signals"].append(event)
             candidate["status"] = "AWAITING_AI_REVIEW"
             return event
