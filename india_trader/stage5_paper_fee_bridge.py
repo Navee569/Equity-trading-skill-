@@ -84,7 +84,12 @@ def _prior(state, *, order_id, ticker, side, product, when):
             if recorded.date() == when.date():
                 amounts = row.get("charges")
                 if not isinstance(amounts, dict):
-                    raise CostEvidenceError("SELL_CHARGES_MISSING_DP_PROVENANCE")
+                    # An old legacy SELL may predate component-level charge
+                    # telemetry. Never refuse an otherwise safe protective
+                    # SELL for this reason: assume no DP was paid and charge
+                    # the full current DP conservatively. It remains a paper
+                    # estimate, not a claim of contract-note reconciliation.
+                    continue
                 dp = D(amounts.get("dp_inr", 0))
                 if dp < 0:
                     raise CostEvidenceError("NEGATIVE_HISTORICAL_DP_CHARGE")
