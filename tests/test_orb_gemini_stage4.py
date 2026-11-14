@@ -152,9 +152,10 @@ class GeminiORBMath(TestCase):
                     "stop_inr": 99, "trailing_stop_inr": 99,
                     "high_water_inr": 101.6, "entry_fees_inr": 0,
                     "quantity": 10}
-        with self.assertRaisesRegex(
-                ORBGeminiError, "TWO_COMPLETED"):
-            trailing(position, {"price": 101.6}, [{"low": 100.3}])
+        outcome = trailing(position, {"price": 101.6},
+                           [{"low": 100.3}], exit_fee_per_share=".20")
+        self.assertTrue(outcome["two_completed_five_min_lows_missing"])
+        self.assertGreaterEqual(outcome["trailing_stop_inr"], 100.2)
 
     def test_spread_and_gap_freshness_are_final_quote_rules(self):
         self.assertLess(
