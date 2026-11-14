@@ -130,7 +130,7 @@ def sizing(state, broker, plan, quote, current=None):
     while qty > 0:
         fee = dec(anticipated_fees(
             state, "positional", PROFILE, "BUY", plan["ticker"],
-            qty, expected, datetime.fromisoformat(quote["time"]),
+            qty, maximum, datetime.fromisoformat(quote["time"]),
             state["overnight_cost_schedule"])["total_inr"])
         reserve_unit = money(expected + (fee + Decimal("2")) / qty + Decimal(".01"))
         reserve = money(qty * reserve_unit)
