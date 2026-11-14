@@ -146,6 +146,54 @@ The legacy \`overnight_risk_policy\` and \`overnight_cost_schedule\` remain
 unchanged in Stage 2. Versioned cost-model reconciliation belongs to Stage 5.
 Do not misrepresent the schedule as the verified updated Upstox fee schedule.
 
+## Final source-level hardening — 14 November 2026
+
+Implementation includes the additional end-to-end Stage 2 safeguards below:
+
+- Every **partial BUY fill** goes through the isolated candidate-version
+  `positional_momentum_entry.fill_room` gate inside
+  `LocalPaperBroker.fill`, with account paper-only identity, explicit
+  NORMAL session watcher proof and a current 10:00–11:00 action-time window.
+  An order previously approved at 10:01 is *not* perpetual fill authority.
+- **All pre-existing holdings**, including legacy Clenow shares, count toward
+  marked total exposure, sector values, and 5/10–15 filled positions.
+  Every other pending BUY also consumes outstanding value, sector capacity
+  and an eventual portfolio slot. Pending SELLs do not release cash or
+  exposure. Missing or stale live marks and unverified legacy sector labels
+  block **new BUYs**, never disable protective exits.
+- Fill caps are reevaluated after modeled fees reduce actual cash/equity.
+  If a lower whole-share quantity is still within the limit, the broker
+  recomputes that quantity's modeled charges and checks the new limits
+  again before mutating the ledger. No fee-adjusted concentration breach
+  is accepted on the basis of a pre-fee calculation.
+- The per-action execution worker independently rechecks the true current
+  clock and fresh `NORMAL` session proof before creating a new BUY.
+  An equally timed `SPECIAL` session cannot authorize a new entry.
+  Already-authorized EOD protective SELLs still use the supported
+  continuous-session exit path.
+- Recovered month-end research is allowed only after the *source session's*
+  completed EOD, including a post-midnight Docker scan. Unverified future
+  holiday/session calendars fail closed rather than declaring a guessed
+  last trading day. The existing month-keyed ledger staging prevents
+  duplicate rebalances on restart.
+- Existing holdings below the required positive 6–1/SMA150 trend cannot
+  remain merely because they are still top-25 ranked. A risk-off
+  monthly review cannot generate an upward share resize or new BUY.
+- Every pending/retrying BUY rechecks source-close gap, top-of-book spread,
+  date-specific corporate-action/surveillance evidence, and *the current
+  sector against the staged month-end sector*. A changed sector cancels
+  the outstanding stale entry rather than using its obsolete risk bucket.
+- New deterministic test coverage:
+  `tests/test_positional_momentum_stage2_fill_caps.py`, as well as
+  updated `tests/test_positional_momentum_stage2.py` and
+  `tests/test_positional_momentum_stage2_recovery.py`.
+
+**Scope and certification:** These are committed *source-level changes*.
+The tests above have been authored, **not executed or reported as passing**.
+Full Codex validation, approved NSE/Upstox evidence, VM staging, operator
+activation, and production deployment have **not** been performed. The
+next strategy stage is explicitly **not started**.
+
 ## Codex QA checklist (tests intentionally not run here)
 
 - New \`tests/test_positional_momentum_stage2.py\`, all prior tests and
