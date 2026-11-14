@@ -198,6 +198,12 @@ def _enforce_hard_sector_caps(out, holdings, positions, marks, equity):
             unresolved[sec] = {"exposure_inr": float(total),
                                "position_count": names,
                                "reason": "LEGACY_EXPOSURE_CANNOT_BE_MUTATED"}
+    if unknown_legacy:
+        unresolved["UNVERIFIED_LEGACY_SECTOR"] = {
+            "exposure_inr": float(unknown_value),
+            "position_count": unknown_count,
+            "reason": "LEGACY_SECTOR_EVIDENCE_MISSING",
+        }
     return {
         "sector_target_cap_inr": float(cap),
         "legacy_sector_unverified": sorted(p["ticker"] for p in unknown_legacy),
