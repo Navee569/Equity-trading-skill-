@@ -297,14 +297,6 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
         return 0, "SWING_FILL_TWO_SECTOR_NAMES_EXCEEDED"
     per_nominal = 2 * atr
     per_stress = 5 * atr
-    cap = min(
-        Decimal(".985") * equity - held_value - pending_value,
-        Decimal(".40") * equity - sector_value - pending_sector,
-        Decimal(".20") * equity - own_value,
-        Decimal(".05") * equity - held_risk - pending_risk,
-        Decimal(".01") * equity - own_risk,
-        Decimal(".025") * equity - own_risk * Decimal("2.5"),
-    )
     # Monetary exposure and risk allowances have different per-share units.
     shares = min(
         int(max(Decimal(0),
