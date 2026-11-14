@@ -403,7 +403,8 @@ class LocalPaperBroker:
                             marker["official_previous_close"]) - 1 <= dec("-.015")):
                     raise ValueError("ORB_LIVE_INDEX_PROOF_STALE_OR_NEGATIVE")
                 allowed, reason = orb_room(
-                    self.state, order, now_local, px)
+                    self.state, order, now_local, px,
+                    cost_schedule=self.settings.get("cost_schedule"))
             except (ValueError, KeyError, TypeError) as exc:
                 order["pending_reason"] = (
                     str(exc)[:100] or "ORB_FILL_PROOF_UNVERIFIED")
@@ -555,7 +556,9 @@ class LocalPaperBroker:
         if gemini_orb:
             from .orb_gemini import risk_room as orb_room
             try:
-                admitted, reason = orb_room(self.state, order, now, px, fee)
+                admitted, reason = orb_room(
+                    self.state, order, now, px, fee,
+                    cost_schedule=self.settings.get("cost_schedule"))
                 if admitted < 1:
                     order["pending_reason"] = reason
                     return None
@@ -574,7 +577,9 @@ class LocalPaperBroker:
                             10000 + dec(self.settings["fixed_fee_inr_per_fill"]))
                         charges = {"other_inr": float(fee),
                                    "total_inr": float(fee)}
-                    second, reason = orb_room(self.state, order, now, px, fee)
+                    second, reason = orb_room(
+                        self.state, order, now, px, fee,
+                        cost_schedule=self.settings.get("cost_schedule"))
                     if second < qty:
                         order["pending_reason"] = (
                             reason if second < 1 else
