@@ -1,0 +1,418 @@
+"""Stage 5 strict chronological baseline-vs-Gemini shared-capital replay.
+
+Consumes independently generated, timestamped strategy decision/fill evidence.
+Never invents 09:20, 10:00, or 5-minute fills from EOD candles. Does not
+generate signals, change paper accounts, optimize parameters or route orders.
+A retrospective tape is NOT equivalent to audited point-in-time data.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from collections import defaultdict
+from copy import deepcopy
+import hashlib
+import json
+import math
+
+from .core import IST
+from .strategy_contracts import CANDIDATES, LEGACY
+from .gemini_costs_stage5 import D, rup, apply_fill, CostEvidenceError, POLICY
+
+VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
+HORIZONS = ("intraday", "swing", "positional")
+STRESSES_BPS = (0, 15, 30, 50)
+PAPER_ONLY = "PAPER_ONLY"
+
+
+class ReplayError(ValueError):
+    pass
+
+
+def _fail(message):
+    raise ReplayError(message)
+
+
+def _day(value):
+    try:
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() == value:
+            return parsed
+    except (ValueError, TypeError, AttributeError):
+        pass
+    _fail("INVALID_SESSION_DATE")
+
+
+def _stamp(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None and parsed.utcoffset() is not None:
+            return parsed.astimezone(IST)
+    except (TypeError, ValueError):
+        pass
+    _fail("INVALID_TIMESTAMP_OR_TIMEZONE")
+
+
+def _digest(value):
+    try:
+        data = json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          allow_nan=False).encode("utf8")
+    except (ValueError, TypeError) as exc:
+        raise ReplayError("NONCANONICAL_EVIDENCE") from exc
+    return hashlib.sha256(data).hexdigest()
+
+
+def _numbers(value):
+    number = D(value)
+    if number <= 0:
+        _fail("INVALID_NONPOSITIVE_VALUE")
+    return number
+
+
+class Evidence:
+    def __init__(self, tape):
+        if (not isinstance(tape, dict) or tape.get("schema") != 1 or
+                tape.get("mode") != PAPER_ONLY or
+                tape.get("membership_policy") != "POINT_IN_TIME_OBSERVED" or
+                tape.get("price_policy") != "CORPORATE_ACTION_ADJUSTMENT_AUDITED" or
+                set(tape.get("profiles", {})) != {"baseline", "gemini"}):
+            _fail("UNVERIFIED_OR_UNSUPPORTED_STAGE5_TAPE")
+        self.tape = tape
+        self.digest = _digest(tape)
+        self.capture = _stamp(tape["captured_at"])
+        self.capital = rup(_numbers(tape["capital_inr"]))
+        if not 1000 <= self.capital <= 100000000:
+            _fail("CAPITAL_OUTSIDE_PAPER_REPLAY_RANGE")
+        allocation = tape.get("sleeves")
+        if not isinstance(allocation, dict) or set(allocation) != set(HORIZONS):
+            _fail("EXPLICIT_SHARED_SLEEVES_REQUIRED")
+        self.sleeves = {h: rup(_numbers(allocation[h])) for h in HORIZONS}
+        if sum(self.sleeves.values()) != self.capital:
+            _fail("SLEEVES_MUST_SUM_TO_SHARED_CAPITAL")
+        rows = tape.get("sessions")
+        if not isinstance(rows, list) or len(rows) < 2:
+            _fail("CHRONOLOGICAL_SESSIONS_REQUIRED")
+        self.sessions = {}
+        for item in rows:
+            if not isinstance(item, dict):
+                _fail("BAD_SESSION_RECORD")
+            day = _day(item["date"])
+            if day in self.sessions or (self.sessions and day <= list(self.sessions)[-1]):
+                _fail("UNSORTED_OR_DUPLICATE_SESSIONS")
+            if day > self.capture.date() or item.get("session_kind") != "NORMAL":
+                _fail("SESSION_NOT_HISTORICALLY_VERIFIED_NORMAL")
+            if (not isinstance(item.get("marks"), dict) or
+                    item.get("pending_buy_reservations_inr") is None):
+                _fail("MISSING_MARK_OR_PENDING_CASH_EVIDENCE")
+            if D(item["pending_buy_reservations_inr"]) < 0:
+                _fail("INVALID_PENDING_RESERVATIONS")
+            _numbers(item["nifty500_tri"])
+            for symbol, point in item["marks"].items():
+                if (not symbol.endswith(".NS") or
+                        not isinstance(point, dict) or
+                        point.get("adjustment_verified") is not True or
+                        len(str(point.get("source_sha256", ""))) != 64 or
+                        _stamp(point["as_of"]).date() != day or
+                        _numbers(point["close_inr"]) <= 0):
+                    _fail("EOD_MARK_OR_CORPORATE_ACTION_UNVERIFIED")
+            self.sessions[day] = item
+        self.events = tape.get("membership_snapshots")
+        if not isinstance(self.events, list) or not self.events:
+            _fail("MISSING_POINT_IN_TIME_MEMBERSHIP")
+        last = None
+        for entry in self.events:
+            observed = _stamp(entry["observed_at"])
+            effective = _day(entry["effective_date"])
+            members = entry["members"]
+            if (observed > self.capture or (last is not None and observed <= last) or
+                    not isinstance(members, list) or
+                    members != sorted(set(members)) or
+                    not 1 <= len(members) <= 510 or
+                    any(not s.endswith(".NS") for s in members) or
+                    len(str(entry.get("source_sha256", ""))) != 64):
+                _fail("PIT_MEMBERSHIP_SOURCE_OR_CHRONOLOGY_INVALID")
+            last = observed
+        self.review_evidence = tape.get("independent_audit", {})
+        # Audit acknowledgements must come from actual source review; a
+        # self-asserted boolean in an uploaded tape cannot certify itself.
+        self.warnings = [
+            "PIT_INDEX_MEMBERSHIP_REQUIRES_INDEPENDENT_SOURCE_AUDIT",
+            "CORPORATE_ACTION_AND_MARKS_REQUIRE_INDEPENDENT_SOURCE_AUDIT",
+            "EXECUTION_LEVEL1_AND_BROKER_COST_REQUIRE_INDEPENDENT_AUDIT",
+            "2026_TARIFF_APPLIED_RETROSPECTIVELY_FOR_PRE_2026_SESSIONS",
+        ]
+
+    def members_at(self, when):
+        possible = [r for r in self.events
+                    if _stamp(r["observed_at"]) <= when and
+                    _day(r["effective_date"]) <= when.date()]
+        if not possible:
+            _fail("NO_PIT_MEMBERSHIP_KNOWN_BEFORE_DECISION")
+        return frozenset(possible[-1]["members"])
+
+    def validated_fills(self, label):
+        raw = self.tape["profiles"][label]
+        if not isinstance(raw, list):
+            _fail("PROFILE_FILLS_NOT_LIST")
+        result = []
+        ids = set()
+        for row in raw:
+            if not isinstance(row, dict) or row.get("mode") != PAPER_ONLY:
+                _fail("NON_PAPER_REPLAY_EVENT")
+            required = ("fill_id", "order_id", "ticker", "product", "side",
+                        "timestamp", "quantity", "price_inr", "horizon",
+                        "strategy_version", "decision_at", "signal_at",
+                        "signal_session", "sector", "quote_at", "bid_inr",
+                        "ask_inr", "quote_provider", "quote_source_sha256",
+                        "execution_evidence", "mode")
+            if any(k not in row for k in required):
+                _fail("MISSING_STRATEGY_OR_EXECUTION_PROVENANCE")
+            if row["fill_id"] in ids:
+                _fail("DUPLICATE_SIMULATED_FILL")
+            ids.add(row["fill_id"])
+            horizon = row["horizon"]
+            if horizon not in HORIZONS or row["strategy_version"] != VERSIONS[label][horizon]:
+                _fail("WRONG_PROFILE_VERSION_FOR_HORIZON")
+            if row["product"] != ("I" if horizon == "intraday" else "D"):
+                _fail("CROSS_HORIZON_PRODUCT_LEAK")
+            at = _stamp(row["timestamp"])
+            decision, signal, observed = (_stamp(row[k]) for k in
+                                          ("decision_at", "signal_at", "quote_at"))
+            if (at.date() not in self.sessions or at > self.capture or
+                    not signal <= decision <= at or
+                    not observed <= at or (at-observed).total_seconds() > 15 or
+                    _day(row["signal_session"]) > at.date()):
+                _fail("LOOKAHEAD_OR_STALE_EXECUTION_EVIDENCE")
+            if row["quote_provider"] not in ("UPSTOX", "NSE_ARCHIVED_LEVEL1", "FYERS"):
+                _fail("UNTRUSTED_EXECUTION_QUOTE_PROVIDER")
+            if (row["execution_evidence"] != "EXECUTABLE_LEVEL1_ARCHIVED" or
+                    len(str(row["quote_source_sha256"])) != 64):
+                _fail("NO_AUDITABLE_LEVEL1_FILL")
+            if row["side"] == "BUY":
+                if row["ticker"] not in self.members_at(decision):
+                    _fail("BUY_OUTSIDE_HISTORICAL_NIFTY500")
+                if horizon in ("swing", "positional") and _day(row["signal_session"]) >= at.date():
+                    _fail("SAME_DAY_EOD_SIGNAL_LOOKAHEAD")
+                if horizon == "swing" and not (at.hour == 9 and 20 <= at.minute < 25):
+                    _fail("SWING_NOT_EXECUTED_IN_MORNING_WINDOW")
+                if horizon == "positional" and not (
+                        10 <= at.hour < 11):
+                    _fail("POSITIONAL_NOT_EXECUTED_IN_MORNING_WINDOW")
+                if horizon == "intraday" and not (
+                        (at.hour, at.minute) >= (9, 35) and
+                        (at.hour, at.minute) < (13, 35)):
+                    _fail("INTRADAY_OUTSIDE_ENTRY_WINDOW")
+            if (not isinstance(row["sector"], str) or len(row["sector"].strip()) < 2 or
+                    _numbers(row["bid_inr"]) > _numbers(row["ask_inr"])):
+                _fail("UNKNOWN_SECTOR_OR_INVALID_LEVEL1_BOOK")
+            if _numbers(row["price_inr"]) <= 0:
+                _fail("UNVERIFIED_FILL_PRICE")
+            result.append(row)
+        return sorted(result, key=lambda r: (
+            _stamp(r["timestamp"]), 0 if r["side"] == "SELL" else 1,
+            r["horizon"], r["ticker"], r["fill_id"]))
+
+
+def _metrics(points, trades, fees, turnover, initial):
+    if not points:
+        _fail("NO_CHRONOLOGICAL_ACCOUNTING")
+    peak = float(initial)
+    max_dd = 0.
+    returns = []
+    last = float(initial)
+    for p in points:
+        equity = p["equity_inr"]
+        peak = max(peak, equity)
+        max_dd = max(max_dd, (peak-equity)/peak if peak else 0.)
+        returns.append(equity/last-1 if last else 0.)
+        last = equity
+    pnl = [t["net_pnl_inr"] for t in trades]
+    wins = sum(x > 0 for x in pnl)
+    gains = sum(x for x in pnl if x > 0)
+    losses = -sum(x for x in pnl if x < 0)
+    return {
+        "initial_inr": float(initial), "final_equity_inr": round(last, 2),
+        "return_pct": round((last/float(initial)-1)*100, 4),
+        "max_drawdown_pct": round(max_dd*100, 4),
+        "closed_trades": len(pnl),
+        "net_expectancy_inr": round(sum(pnl)/len(pnl), 2) if pnl else None,
+        "win_rate_pct": round(wins*100/len(pnl), 3) if pnl else None,
+        "profit_factor": round(gains/losses, 4) if losses else None,
+        "modeled_fees_inr": round(fees, 2),
+        "gross_turnover_inr": round(turnover, 2),
+        "mean_exposure_pct": round(sum(p["exposure_pct"] for p in points)/len(points), 3),
+        "max_exposure_pct": round(max(p["exposure_pct"] for p in points), 3),
+        "min_cash_inr": round(min(p["cash_inr"] for p in points), 2),
+        "session_count": len(points),
+        "daily_returns": returns,
+    }
+
+
+def replay(evidence, label, slippage_bps=0):
+    """Reconstruct cash/positions chronologically from documented paper fills.
+
+    A fill missing historical quote evidence is rejected by Evidence, never
+    guessed from a candle high, low, opening price, or future close.
+    """
+    if label not in VERSIONS or slippage_bps not in STRESSES_BPS:
+        _fail("UNSUPPORTED_PROFILE_OR_SLIPPAGE_STRESS")
+    fills = evidence.validated_fills(label)
+    cash = dict(evidence.sleeves)
+    positions = {}
+    fee_book = []
+    closed = []
+    points = []
+    turnover = Decimal(0)
+    by_day = defaultdict(list)
+    for row in fills:
+        by_day[_stamp(row["timestamp"]).date()].append(row)
+    for day, session in evidence.sessions.items():
+        for row in by_day[day]:
+            key = (row["horizon"], row["ticker"])
+            horizon = row["horizon"]
+            qty = row["quantity"]
+            if type(qty) is not int or qty <= 0:
+                _fail("INVALID_POSITION_QUANTITY")
+            bid, ask = D(row["bid_inr"]), D(row["ask_inr"])
+            multiplier = (Decimal(1) + D(slippage_bps)/10000 if row["side"] == "BUY"
+                          else Decimal(1) - D(slippage_bps)/10000)
+            exec_price = rup((ask if row["side"] == "BUY" else bid)*multiplier)
+            if exec_price <= 0:
+                _fail("NONEXECUTABLE_STRESS_PRICE")
+            # Feed truth: source reported modeled fill must not be better than
+            # executable quote without explaining the difference.
+            if (row["side"] == "BUY" and D(row["price_inr"]) < ask or
+                    row["side"] == "SELL" and D(row["price_inr"]) > bid):
+                _fail("SOURCE_FILL_BEATS_LEVEL1_WITHOUT_PROOF")
+            original = {k: row[k] for k in (
+                "fill_id", "order_id", "ticker", "product", "side",
+                "timestamp", "quantity", "price_inr")}
+            original["price_inr"] = str(exec_price)
+            fee_book, charge, was_new = apply_fill(
+                fee_book, original, counterfactual=day<date(2026, 3, 1))
+            if not was_new:
+                _fail("DUPLICATE_FILL_DURING_REPLAY")
+            fee = D(charge["total_inr"])
+            gross = rup(exec_price*qty)
+            turnover += gross
+            if row["side"] == "BUY":
+                reserved = D(session["pending_buy_reservations_inr"])
+                if cash[horizon] < gross + fee + reserved:
+                    _fail("SHARED_CASH_OR_PENDING_ORDER_RESERVATION_EXCEEDED")
+                # Distinct horizons share the same account; no duplicate
+                # symbol can be independently counted as available inventory.
+                if any(k[1] == row["ticker"] and k != key
+                       for k in positions):
+                    _fail("CROSS_SLEEVE_SAME_SYMBOL_DUPLICATION")
+                marks = session["marks"]
+                other_sector = sum(
+                    D(marks[p[1]]["close_inr"])*v["qty"]
+                    for p, v in positions.items() if v["sector"] == row["sector"])
+                if (other_sector + gross > evidence.capital*Decimal(".40") or
+                        sum(v["sector"] == row["sector"] for v in positions.values()) >= 2 and
+                        key not in positions):
+                    _fail("SHARED_PORTFOLIO_SECTOR_CAP")
+                entry = positions.setdefault(
+                    key, {"qty": 0, "basis": Decimal(0), "entry_fees": Decimal(0),
+                          "sector": row["sector"]})
+                entry["qty"] += qty
+                entry["basis"] += gross
+                entry["entry_fees"] += fee
+                cash[horizon] = rup(cash[horizon] - gross - fee)
+            else:
+                position = positions.get(key)
+                if position is None or position["qty"] < qty:
+                    _fail("SELL_WITHOUT_STRATEGY_MATCHED_INVENTORY")
+                original_qty = position["qty"]
+                basis = rup(position["basis"]*qty/original_qty)
+                paid_entry = rup(position["entry_fees"]*qty/original_qty)
+                net = rup(gross - fee - basis - paid_entry)
+                closed.append({"session": day.isoformat(), "horizon": horizon,
+                               "ticker": row["ticker"], "net_pnl_inr": float(net)})
+                cash[horizon] = rup(cash[horizon] + gross - fee)
+                position["qty"] -= qty
+                position["basis"] -= basis
+                position["entry_fees"] -= paid_entry
+                if position["qty"] == 0:
+                    del positions[key]
+        held = Decimal(0)
+        sector_weights = defaultdict(Decimal)
+        for (horizon, ticker), position in positions.items():
+            mark = session["marks"].get(ticker)
+            if mark is None:
+                _fail("HOLDING_MISSING_ADJUSTED_EOD_MARK")
+            notional = rup(position["qty"]*D(mark["close_inr"]))
+            held += notional
+            sector_weights[position["sector"]] += notional
+        liquid = sum(cash.values())
+        equity = rup(liquid + held)
+        if equity < 0:
+            _fail("NEGATIVE_SHARED_PORTFOLIO_EQUITY")
+        if any(weight > equity*Decimal(".40") for weight in sector_weights.values()):
+            _fail("DRIFTED_SECTOR_EXPOSURE_CAP_NOT_HONOURED")
+        points.append({"date": day.isoformat(),
+                       "equity_inr": float(equity),
+                       "cash_inr": float(rup(liquid)),
+                       "exposure_inr": float(rup(held)),
+                       "exposure_pct": float(held*100/equity) if equity else 0})
+    fees = sum((D(row["charges"]["total_inr"]) for row in fee_book), Decimal(0))
+    metrics = _metrics(points, closed, float(fees), float(turnover), evidence.capital)
+    first_tri = D(next(iter(evidence.sessions.values()))["nifty500_tri"])
+    last_tri = D(list(evidence.sessions.values())[-1]["nifty500_tri"])
+    return {"profile": label, "slippage_bps_each_side": slippage_bps,
+            "cost_policy": POLICY, "cost_note_reconciled": False,
+            "data_audit_status": "NOT_INDEPENDENTLY_VERIFIED",
+            "metrics": {k:v for k,v in metrics.items() if k!="daily_returns"},
+            "nifty500_tri_return_pct": float(rup((last_tri/first_tri-1)*100)),
+            "points": points, "closed": closed,
+            "fee_book_digest": _digest(fee_book),
+            "source_fill_count": len(fills)}
+
+
+def compare(bundle):
+    evidence = Evidence(bundle)
+    outcomes = {str(bps): {label: replay(evidence, label, bps)
+                          for label in ("baseline", "gemini")}
+                for bps in STRESSES_BPS}
+    deltas = {}
+    for stress, profiles in outcomes.items():
+        old, new = profiles["baseline"]["metrics"], profiles["gemini"]["metrics"]
+        deltas[stress] = {
+            "net_return_delta_pct_points": round(
+                new["return_pct"]-old["return_pct"], 4),
+            "max_drawdown_delta_pct_points": round(
+                new["max_drawdown_pct"]-old["max_drawdown_pct"], 4),
+            "net_turnover_delta_inr": round(
+                new["gross_turnover_inr"]-old["gross_turnover_inr"], 2),
+            "avg_capital_usage_delta_pct_points": round(
+                new["mean_exposure_pct"]-old["mean_exposure_pct"], 3)}
+    return {"status": "REPLAYED_PAPER_ACTIONS_NOT_STRATEGY_EDGE_VALIDATED",
+            "mode": PAPER_ONLY, "source_sha256": evidence.digest,
+            "capital_inr": float(evidence.capital),
+            "sleeves_inr": {k:float(v) for k,v in evidence.sleeves.items()},
+            "same_sessions_cost_and_fill_model": True,
+            "nifty500_pit_policy": "OBSERVED_AT_OR_BEFORE_DECISION",
+            "warnings": evidence.warnings,
+            "scenario_results": outcomes, "deltas": deltas}
+
+
+def main(argv=None):
+    import argparse
+    from pathlib import Path
+    cli = argparse.ArgumentParser(description="Offline Stage5 paper action comparison")
+    cli.add_argument("--evidence", type=Path, required=True)
+    cli.add_argument("--output", type=Path, required=True)
+    opts = cli.parse_args(argv)
+    if opts.evidence.resolve() == opts.output.resolve():
+        _fail("INPUT_OUTPUT_MUST_BE_DIFFERENT")
+    doc = json.loads(opts.evidence.read_text(encoding="utf8"))
+    result = compare(doc)
+    if opts.output.exists():
+        _fail("REFUSE_OVERWRITE_STAGE5_OBSERVATION")
+    opts.output.write_text(json.dumps(result, indent=2, sort_keys=True)+"\n",
+                           encoding="utf8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
