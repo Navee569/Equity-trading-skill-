@@ -1199,15 +1199,24 @@ class PaperLifecycle:
                           self.cfg["max_quote_age_seconds"]
                           for p in state["positions"])
         if fresh_marks:
-            unrealized = sum((money(dec(marks[p["ticker"]]["price_inr"]) *
-                                    p["quantity"] -
-                                    dec(p.get("cost_basis_inr",
-                                              dec(p["average_cost_inr"]) * p["quantity"])) -
-                                    dec(p["entry_fees_inr"]) -
-                                    dec(fill_charges(self.cfg["cost_schedule"], "SELL",
-                                                     dec(marks[p["ticker"]]["price_inr"]) *
-                                                     p["quantity"])["total_inr"]))
-                              for p in state["positions"]), Decimal(0))
+            from .stage5_paper_fee_bridge import anticipated_fees
+            # Existing positions keep their own booked entry charges; an
+            # estimated future candidate SELL uses the same 2026 tariff as
+            # the simulated broker. Legacy exit estimates stay unchanged.
+            unrealized = Decimal(0)
+            for position in state["positions"]:
+                last_mark = dec(marks[position["ticker"]]["price_inr"])
+                exit_charge = dec(anticipated_fees(
+                    state, "intraday", position["strategy_version"], "SELL",
+                    position["ticker"], position["quantity"], last_mark,
+                    valuation_at, self.cfg["cost_schedule"])["total_inr"])
+                unrealized += (
+                    money(last_mark * position["quantity"] -
+                          dec(position.get(
+                              "cost_basis_inr",
+                              dec(position["average_cost_inr"]) *
+                              position["quantity"])) -
+                          dec(position["entry_fees_inr"]) - exit_charge))
             equity = dec(state["cash_inr"]) + sum(
                 dec(marks[p["ticker"]]["price_inr"]) * p["quantity"]
                 for p in state["positions"])
