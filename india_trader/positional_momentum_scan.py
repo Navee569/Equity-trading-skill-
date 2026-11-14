@@ -27,6 +27,41 @@ def is_month_end(day, *, root=".", now=None):
     return True
 
 
+def recoverable_month_end(now, *, root="."):
+    """Resolve a bounded missed month-end research session after a restart.
+
+    Run only after today's completed verified session. A missed EOD may be
+    researched on one of the next month's first three verified sessions,
+    with any eventual fill still restricted to a *later* session. Source
+    membership and dated eligibility must independently match that earlier
+    month-end; current constituents are never silently asserted historical.
+    """
+    from datetime import date, time, timedelta
+    at = now.astimezone(IST)
+    if at.time() < time(18, 0):
+        return None
+    today = at.date()
+    if not trading_day(today, now=at, root=root)[0]:
+        return None
+    if is_month_end(today, root=root, now=at):
+        return today
+    first = today.replace(day=1)
+    prior = first - timedelta(days=1)
+    elapsed = 0
+    cursor = first
+    while cursor <= today:
+        if trading_day(cursor, now=at, root=root)[0]:
+            elapsed += 1
+        cursor += timedelta(days=1)
+    if elapsed > 3 or elapsed == 0 or (today - prior).days > 15:
+        return None
+    while prior.month == (first - timedelta(days=1)).month:
+        if trading_day(prior, now=at, root=root)[0]:
+            return prior
+        prior -= timedelta(days=1)
+    return None
+
+
 def screen(symbols, *, root, now, as_of, paper_snapshot,
            manager=None, history_fetcher=None):
     clock = now.astimezone(IST)
