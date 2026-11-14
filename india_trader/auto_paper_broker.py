@@ -355,6 +355,23 @@ class LocalPaperBroker:
             try:
                 from .orb_macro_blackout import entry_clear
                 from .swing_nse_events import check as check_events
+                from .intraday_orb_universe import load as orb_watch
+                from .nifty500_universe import current_nifty500_master
+                from .orb_gemini import validate_nightly
+                approved = current_nifty500_master(root, now=now_local)
+                watch = orb_watch(root, now_local, approved)
+                selected = next((stock for stock in watch["watchlist"]
+                                 if stock["ticker"] == order["ticker"]), None)
+                if (selected is None or
+                        order.get("source_index_sha256") != watch["index_sha256"] or
+                        order.get("source_date") != watch["research_date"] or
+                        order.get("sector") != selected.get("sector") or
+                        dec(order.get("prior_close_inr")) !=
+                        dec(selected.get("prev_close")) or
+                        dec(order.get("verified_index_previous_close_inr")) !=
+                        dec(watch["market"]["nifty500_close"])):
+                    raise ValueError("ORB_RESTART_WATCHLIST_VERSION_OR_MEMBERSHIP_CHANGED")
+                validate_nightly(watch["market"], selected)
                 macro = entry_clear(now_local.date(), root=root, now=now_local)
                 if (macro.get("status") != "CLEAR_FOR_ENTRY_RESEARCH" or
                         self.state.get("orb_gemini_macro_proof", {}).get(
