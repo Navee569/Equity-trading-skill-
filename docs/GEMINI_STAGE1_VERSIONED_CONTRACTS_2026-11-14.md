@@ -60,11 +60,12 @@ images, live ledgers or persisted settings. Verify their actual revision
 on the deployment host. Do this **BEFORE** deploying Stage 1 or allowing
 the new code to rewrite a ledger.
 
-Choose a NEW private backup destination OUTSIDE the repository and a
-path to the checkout containing this implementation. Example:
+Choose a NEW private backup destination OUTSIDE the repository. Run
+the new helper from a SEPARATE Stage 1 checkout while --root points to the
+CURRENT deployment checkout, before changing that deployment. Example:
 
-    python -m india_trader.strategy_baseline_snapshot \
-      --root /path/to/equity-trading-skill \
+    python /path/to/stage1-checkout/india_trader/strategy_baseline_snapshot.py \
+      --root /path/to/current/deployed-checkout \
       --destination /private/backups/strategy-before-stage1-2026-11-14
 
 Use --expected-revision fd271605fd74c34b9fcc93ac74fab7ed1c999d94
