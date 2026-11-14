@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+import shutil
 import argparse
 import json
 import os
@@ -69,10 +70,9 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
         configured["ai_debate_enabled"]=False
         if label=="gemini":
             configured["max_open_positions"]=min(2,configured["max_open_positions"])
-        check_path=template.parent/("__stage5_temp_never_write__")
         try:
-            # load_config takes a path; confirm template fields using a
-            # separate, direct in-memory validation of the essential keys.
+            # Validate source constraints without touching an original
+            # lifecycle config. The ordinary workers still validate again.
             from .paper_costs import validate_schedule, estimated_roundtrip
             from .risk_manager import limits
             validate_schedule(configured["cost_schedule"])
@@ -88,38 +88,46 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
         except (KeyError,TypeError,ValueError) as exc:
             raise ParallelSetupError("TEMPLATE_RISK_OR_FEE_VALIDATION_FAILED") from exc
         variants[label]=configured
+    if not output.parent.is_dir():
+        raise ParallelSetupError("ISOLATED_DESTINATION_PARENT_NOT_FOUND")
     output.mkdir(parents=False,exist_ok=False,mode=0o700)
     paths={}
-    for label,profile in (("baseline",LEGACY),("gemini",CANDIDATES)):
-        root=output/label
-        root.mkdir(mode=0o700)
-        state_path=root/"trader/state/paper-lifecycle.json"
-        state_path.parent.mkdir(parents=True,exist_ok=True)
-        config_path=root/"trader/settings/paper_lifecycle.json"
-        engine_path=root/"trader/settings/market_engine.json"
-        _exclusive_json(config_path,variants[label])
-        _exclusive_json(engine_path,
-                        {"intraday_strategy_version":profile["intraday"]})
-        state=_blank({"initial_capital_inr":float(amounts["intraday"])})
-        state["active_strategy_version"]=profile["intraday"]
-        state["active_policy_versions"]=contract("intraday",profile["intraday"])
-        _save(state_path,state)
-        overnight_initialize(root,"swing",float(amounts["swing"]))
-        overnight_initialize(root,"positional",float(amounts["positional"]))
-        if label=="gemini":
-            activate_swing_donchian(root)
-            activate_positional_momentum(root)
-        paths[label]={
-            "intraday":str(state_path),
-            "swing":str(root/"trader/state/overnight/swing/ledger.json"),
-            "positional":str(root/"trader/state/overnight/positional/ledger.json"),
-        }
-    manifest={"mode":"PAPER_ONLY","capital_inr":float(total),
-              "sleeves_inr":{h:float(amounts[h]) for h in HORIZONS},
-              "accounts":paths}
-    _exclusive_json(output/"six-paper-ledgers-manifest.json",manifest)
+    try:
+        for label,profile in (("baseline",LEGACY),("gemini",CANDIDATES)):
+            root=output/label
+            root.mkdir(mode=0o700)
+            state_path=root/"trader/state/paper-lifecycle.json"
+            state_path.parent.mkdir(parents=True,exist_ok=True)
+            config_path=root/"trader/settings/paper_lifecycle.json"
+            engine_path=root/"trader/settings/market_engine.json"
+            _exclusive_json(config_path,variants[label])
+            _exclusive_json(engine_path,
+                            {"intraday_strategy_version":profile["intraday"]})
+            state=_blank({"initial_capital_inr":float(amounts["intraday"])})
+            state["active_strategy_version"]=profile["intraday"]
+            state["active_policy_versions"]=contract("intraday",profile["intraday"])
+            _save(state_path,state)
+            overnight_initialize(root,"swing",float(amounts["swing"]))
+            overnight_initialize(root,"positional",float(amounts["positional"]))
+            if label=="gemini":
+                activate_swing_donchian(root)
+                activate_positional_momentum(root)
+            paths[label]={
+                "intraday":str(state_path),
+                "swing":str(root/"trader/state/overnight/swing/ledger.json"),
+                "positional":str(root/"trader/state/overnight/positional/ledger.json"),
+            }
+        manifest={"mode":"PAPER_ONLY","capital_inr":float(total),
+                  "sleeves_inr":{h:float(amounts[h]) for h in HORIZONS},
+                  "accounts":paths}
+        _exclusive_json(output/"six-paper-ledgers-manifest.json",manifest)
+    except Exception:
+        # The destination was verified nonexistent and we start NO workers.
+        # No operator account or pre-existing data can be inside it.
+        shutil.rmtree(output)
+        raise
     return {
-        "status":"NEW_EMPTY_ISOLATED_PAPER_SANDOBS_CREATED_NO_WORKERS_STARTED",
+        "status":"NEW_EMPTY_ISOLATED_PAPER_SANDBOXES_CREATED_NO_WORKERS_STARTED",
         "mode":"PAPER_ONLY","six_account_manifest":
             str(output/"six-paper-ledgers-manifest.json"),
         "capital_per_independent_comparison_profile_inr":float(total),
