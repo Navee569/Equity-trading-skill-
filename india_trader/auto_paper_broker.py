@@ -163,11 +163,12 @@ class LocalPaperBroker:
         if order["side"] == "BUY" and (
                 order.get("strategy_version", LEGACY[horizon]) != LEGACY[horizon]):
             from .strategy_contracts import CANDIDATES
-            if not (horizon == "positional" and
-                    order.get("strategy_version") == CANDIDATES["positional"] and
+            candidate = CANDIDATES.get(horizon)
+            if not (horizon in ("swing", "positional") and
+                    order.get("strategy_version") == candidate and
                     self.state.get("account_kind") == "OVERNIGHT_PAPER" and
-                    self.state.get("active_strategy_version") == CANDIDATES["positional"] and
-                    order.get("source_strategy") == "positional" and
+                    self.state.get("active_strategy_version") == candidate and
+                    order.get("source_strategy") == horizon and
                     order.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER"):
                 raise ValueError("CANDIDATE_STRATEGY_NOT_YET_ACTIVATED")
         if order["side"] == "BUY" and reservation > self.available_cash():
@@ -346,9 +347,22 @@ class LocalPaperBroker:
             positional_momentum = (
                 self.state.get("account_kind") == "OVERNIGHT_PAPER"
                 and order.get("strategy_version") == CANDIDATES["positional"])
-            stop = (money(px * dec("0.80")) if positional_momentum
-                    else dec(order["stop_inr"]))
-            target = (None if positional_momentum else dec(order["target_inr"]))
+            swing_donchian = (
+                self.state.get("account_kind") == "OVERNIGHT_PAPER"
+                and order.get("strategy_version") == CANDIDATES["swing"])
+            if swing_donchian:
+                atr = dec(order["initial_atr14"])
+                if atr <= 0:
+                    raise ValueError("SWING_ATR_MISSING")
+                stop = money(px - 2 * atr)
+                if stop <= 0 or (px - stop) / px > dec(".10"):
+                    self.cancel(order, now, "SWING_ACTUAL_FILL_ATR_STOP_GT_10_PCT")
+                    return None
+            else:
+                stop = (money(px * dec("0.80")) if positional_momentum
+                        else dec(order["stop_inr"]))
+            target = (None if positional_momentum or swing_donchian
+                      else dec(order["target_inr"]))
             if not stop < px or (target is not None and px >= target):
                 self.cancel(order, now, "ENTRY_BRACKET_INVALIDATED")
                 return None
@@ -387,6 +401,22 @@ class LocalPaperBroker:
                 dec(position["cost_basis_inr"]) / (previous + qty)))
             position["entry_fees_inr"] = float(money(dec(position["entry_fees_inr"]) + fee))
             position["quantity"] += qty
+            if swing_donchian:
+                # Freeze the signal ATR and derive the initial stop from the
+                # ACTUAL modeled fill, never from yesterday's signal close.
+                # No target or legacy continuous 8% trailing sell.
+                position.setdefault("initial_fill_inr", float(px))
+                position.setdefault("initial_atr14", float(atr))
+                position.setdefault("initial_risk_inr", float(money(2 * atr)))
+                position.setdefault("initial_stop_inr", float(stop))
+                position.setdefault("catastrophe_stop_inr",
+                                    float(money(px - 5 * atr)))
+                position.setdefault("highest_completed_close_inr", None)
+                position.setdefault("holding_sessions", 0)
+                position["target_inr"] = None
+                position["t1_inr"] = None
+                position["exit_mode"] = "DAILY_ATR10_TIME_WITH_LIVE_CATASTROPHE"
+                position["nominal_stop_is_not_max_gap_loss"] = True
             if positional_momentum:
                 # Keep cost-basis initial stop at the ACTUAL first paper fill.
                 # Future additions to a held position retain its frozen first
