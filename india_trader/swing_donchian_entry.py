@@ -5,11 +5,11 @@ All limits apply to already-held positions AND not-yet-filled BUY intents.
 """
 from __future__ import annotations
 
-from datetime import time
+from datetime import time, datetime
 from decimal import Decimal, ROUND_FLOOR
 
 from .auto_paper_broker import dec, money
-from .paper_costs import fill_charges
+from .stage5_paper_fee_bridge import anticipated_fees
 from .strategy_contracts import CANDIDATES
 from .swing_donchian import MAX_HOLDINGS
 
@@ -148,7 +148,10 @@ def sizing(state, broker, plan, quote):
     fees = state["overnight_cost_schedule"]
     while qty:
         gross = money(expected * qty)
-        charge = dec(fill_charges(fees, "BUY", gross)["total_inr"])
+        charge = dec(anticipated_fees(
+            state, "swing", CANDIDATES["swing"], "BUY", plan["ticker"],
+            qty, expected, datetime.fromisoformat(quote["time"]),
+            fees)["total_inr"])
         per_unit = money(expected + (charge + Decimal("2")) / qty +
                          Decimal(".01"))
         reservation = money(per_unit * qty)
