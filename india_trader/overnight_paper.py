@@ -969,7 +969,10 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         reconcile(working)
         _save(path,working)
         new_exits = len(momentum_queue["queued"])
-        status=("BLOCKED_MOMENTUM_EXIT_CONFLICT" if momentum_queue["blocked"]
+        status=("BLOCKED_MOMENTUM_SURVEILLANCE_EVIDENCE" if (
+                    momentum_plan is not None and
+                    momentum_plan.get("surveillance_missing_tickers"))
+                else "BLOCKED_MOMENTUM_EXIT_CONFLICT" if momentum_queue["blocked"]
                 else "STOP_EXITS_STAGED" if (stop_count or new_exits) and
                      not target_count else
                 "TARGET_EXITS_STAGED" if target_count and not (stop_count or new_exits)
