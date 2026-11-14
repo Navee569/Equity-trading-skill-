@@ -237,8 +237,12 @@ class Evidence:
             if _numbers(row["price_inr"]) <= 0:
                 _fail("UNVERIFIED_FILL_PRICE")
             result.append(row)
+        # Equal timestamps across independent paper ledgers have no
+        # authoritative global order. A SELL-first tie would let a new
+        # BUY spend same-timestamp proceeds that may not yet exist.
+        # BUY-before-SELL is the conservative, fail-closed ordering.
         return sorted(result, key=lambda r: (
-            _stamp(r["timestamp"]), 0 if r["side"] == "SELL" else 1,
+            _stamp(r["timestamp"]), 0 if r["side"] == "BUY" else 1,
             r["horizon"], r["ticker"], r["fill_id"]))
 
 
