@@ -593,6 +593,7 @@ def _baseline_intraday(data,session,members):
                 "signal_at":hit["_t"].replace(tzinfo=IST).isoformat(),
                 "setup":"ORIGINAL_FIRST_15M_ORB",
                 "signal_source":"PINNED_MARKET_SCANNER_ORB_HIT",
+                "independent_gate_status":"PRICE_BREAKOUT_ONLY_NOT_FINAL_ENTRY",
                 "entry_reference":hit["price"],
                 "or_high":hit["or_high"],
                 "or_low":hit["or_low"],
@@ -670,6 +671,9 @@ def _gemini_intraday(data,session,previous,members):
             "valid_until":signal["expires_at"],
             "setup":"VOLUME_QUALIFIED_5M_ORB",
             "signal_source":"STAGE4_EXACT_FIRST_SIGNAL",
+            "independent_gate_status":"FIRST_SIGNAL_ONLY_NOT_FINAL_QUOTE_OR_MACRO",
+            "previous_close":chosen["prev_close"],
+            "session_open_price":signal["session_open_price"],
             "entry_reference":signal["signal_close"],
             "stop_inr":signal["stop_inr"],
             "atr14_5m":signal["atr14_5m"],
@@ -794,50 +798,96 @@ def _verify_one_archived_quote(data,row):
     return q
 
 
-def audit_replayed_buy_signals(data,generated,evidence):
-    """Every observed BUY must have a separately recomputed eligible signal.
+def audit_replayed_buy_signals(data, generated, evidence):
+    """Audit historical BUY research signals without overclaiming execution.
 
-    A day/stock match alone is insufficient; actual decisions cannot precede
-    the independent signal date, and intraday ORB needs its exact trigger.
+    A matched candlestick pre-qualification does not prove the rest of the
+    original live strategy's 1m, committee, risk and final bid/ask gates.
+    Missing required proof stays UNVERIFIED and cannot certify alpha.
     """
     if not isinstance(evidence,Evidence):
         fail("ACTUAL_REPLAY_EVIDENCE_REQUIRED")
     matched=[]
+    incomplete=[]
     for label in VERSIONS:
         for row in evidence.validated_fills(label):
-            _verify_one_archived_quote(data,row)
+            archive_quote=_verify_one_archived_quote(data,row)
             if row["side"]=="SELL":
                 continue
             horizon=row["horizon"]
             date_of_signal=row["signal_session"]
             candidates=[
-                s for s in generated["signals"][label][horizon]
-                if s["ticker"]==row["ticker"] and
-                s.get("side")=="BUY" and
-                s["signal_session"]==date_of_signal]
+                signal for signal in generated["signals"][label][horizon]
+                if signal["ticker"]==row["ticker"] and
+                signal.get("side")=="BUY" and
+                signal["signal_session"]==date_of_signal]
             if len(candidates)!=1:
                 fail("ARCHIVED_BUY_NOT_GENERATED_BY_PRESERVED_STRATEGY")
             candidate=candidates[0]
+            at=clock(row["timestamp"])
             if (horizon=="intraday" and (
-                    clock(row["timestamp"]) < clock(candidate["signal_at"]) or
+                    at < clock(candidate["signal_at"]) or
                     ("valid_until" in candidate and
-                     clock(row["timestamp"]) > clock(candidate["valid_until"]))):
+                     at > clock(candidate["valid_until"]))):
                 fail("HISTORICAL_ORB_FILL_PRECEDES_QUALIFIED_BREAKOUT")
             if horizon in ("swing","positional"):
                 decision=clock(row["decision_at"])
                 signal_day=day(candidate["signal_session"])
-                if decision.date() < signal_day:
-                    fail("OVERNIGHT_ENTRY_PRECEDES_COMPLETED_RESEARCH_DAY")
-            matched.append({
+                if decision.date()<=signal_day:
+                    fail("OVERNIGHT_BUY_NOT_AFTER_COMPLETED_RESEARCH_DAY")
+            external_quote_hash=row["quote_source_sha256"]
+            metadata={
                 "profile":label,"horizon":horizon,
                 "ticker":row["ticker"],"fill_id":row["fill_id"],
                 "signal_session":candidate["signal_session"],
                 "signal_source":candidate["signal_source"],
-                "external_quote_sha256":row["quote_source_sha256"],
+                "external_quote_sha256":external_quote_hash,
                 "source_signature_verified":True,
+            }
+            if horizon=="intraday":
+                # Archive packet proves the level-1 book, not the complete
+                # timing of the original market engine, baseline AI vote,
+                # additional 1m candle, all macro blackout statuses or
+                # actual cash-reservation permission.
+                if label=="gemini":
+                    from .orb_gemini import entry_quote
+                    try:
+                        entry_quote({
+                            "time":archive_quote["time"],
+                            "ticker":row["ticker"],
+                            "provider":archive_quote["provider"],
+                            "bid":archive_quote["bid"],
+                            "ask":archive_quote["ask"],
+                            "price":row["price_inr"],
+                        },now=at,expected=row["ticker"],
+                        previous_close=candidate["previous_close"],
+                        opening_price=candidate["session_open_price"],
+                        verified_normal=True)
+                    except ValueError as exc:
+                        raise HistoricalSignalError(
+                            "ARCHIVED_GEMINI_ORB_BUY_FAILED_ORIGINAL_QUOTE_GATE") from exc
+                incomplete.append({
+                    **metadata,
+                    "reason":(
+                        "BASELINE_INTRADAY_1MIN_AI_AND_FINAL_ENTRY_GATES_UNAUDITED"
+                        if label=="baseline" else
+                        "GEMINI_INTRADAY_MACRO_1MIN_AND_FINAL_RISK_GATES_UNAUDITED"),
+                    "price_only_or_initial_quote_validation_is_not_entry_proof":True,
+                })
+                continue
+            # Next-session overnight quote and as-of research are both
+            # verified, but the complete fill-time portfolio cap/terminal
+            # stop chain still requires the actual ledger evidence.
+            matched.append({
+                **metadata,
+                "status":"SOURCE_RESEARCH_MATCHED_WITH_ARCHIVED_LEVEL1",
+                "full_order_execution_independently_verified":False,
             })
-    return matched
-
+    return {
+        "matched_source_signals":matched,
+        "not_fully_independent_entry_proof":incomplete,
+        "full_order_execution_independently_verified":False,
+    }
 
 def validate_replay_against_signed_sources(data, evidence):
     """F10: a self-labelled PIT or adjusted price cannot pass as source-audited.
@@ -945,8 +995,9 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None):
         "comparison_readiness":(
             "NO_EXECUTION_TAPE_PROVIDED_SIGNALS_ONLY_NO_RETURNS"
             if evidence is None else
-            "DESCRIPTIVE_PAPER_FILLS_UNVERIFIED_SELLS_NOT_EDGE_EVIDENCE"
-            if exit_audit["unverified"] else
+            "DESCRIPTIVE_PAPER_FILLS_INCOMPLETE_ENTRY_OR_EXIT_CAUSALITY"
+            if (exit_audit["unverified"] or
+                matched["not_fully_independent_entry_proof"]) else
             "SOURCE_MATCHED_PAPER_ACTIONS_NOT_INDEPENDENT_ALPHA_PROOF"),
         "no_hypothetical_or_fabricated_fills":True,
     }
