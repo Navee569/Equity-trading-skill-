@@ -1,0 +1,225 @@
+"""Stage 2 automated audited Nifty 500 eligibility artifact builder.
+
+Combines official same-day constituent/industry classification; the NSE
+REG1 regulatory report; 126 dated NSE price-band/bhavcopy sessions; and
+authenticated read-only Upstox corporate-action events. Every constituent
+is written, including excluded/unavailable members. No guessed safe flags,
+live orders, ledger edits, historical price adjustment or Yahoo fallback.
+
+Initial circuit archive backfill can be long. Per-day SHA256 snapshots are
+durable so a restart resumes missing days. Operator should run this separately
+from time-sensitive order execution (and regularly after final NSE EOD).
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import date, datetime, timedelta, time
+import hashlib
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from .core import IST
+from .nifty500_universe import current_nifty500_master, verified_industries
+from .market_data_manager import MarketDataManager
+from .positional_eligibility import load as load_eligibility
+from .positional_momentum import _bars
+from . import positional_nse_surveillance as surveillance
+from . import positional_nse_circuits as circuits
+from . import positional_upstox_actions as actions
+
+DEST = Path("trader/state/overnight/eligibility")
+MAX_BYTES = 2_000_000
+
+
+class AutoEligibilityError(ValueError):
+    pass
+
+
+def _clock(now):
+    at = datetime.now(IST) if now is None else now
+    if not isinstance(at, datetime) or at.tzinfo is None:
+        raise AutoEligibilityError("AUTO_ELIGIBILITY_AWARE_CLOCK_REQUIRED")
+    return at.astimezone(IST)
+
+
+def _write_once(path, document):
+    if path.is_symlink() or path.exists():
+        raise AutoEligibilityError("ELIGIBILITY_AUDIT_EXISTS_IMMUTABLE")
+    blob = (json.dumps(document, allow_nan=False, sort_keys=True,
+                       separators=(",", ":")) + "\n").encode()
+    if len(blob) > MAX_BYTES:
+        raise AutoEligibilityError("ELIGIBILITY_AUTOMATION_DOCUMENT_OVERSIZED")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    linked = False
+    try:
+        with temp.open("xb") as handle:
+            handle.write(blob)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.exists() or path.is_symlink():
+            raise AutoEligibilityError("ELIGIBILITY_AUDIT_CONCURRENT_WRITE")
+        os.link(temp, path)
+        linked = True
+    except Exception:
+        if linked:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def build(root, as_of, *, manager=None, now=None, opener=None,
+          token=None, action_workers=4):
+    """Fetch source-complete evidence and publish a single immutable audit.
+
+    The strategy can screen only the affected constituent when missing input:
+    its flags are explicit FALSE. Missing whole-file NSE reports fail closed.
+    """
+    at = _clock(now)
+    if not isinstance(as_of, date) or isinstance(as_of, datetime):
+        raise AutoEligibilityError("INVALID_AS_OF")
+    if at < datetime.combine(as_of, time(17, 0), IST):
+        raise AutoEligibilityError("NSE_EOD_NOT_FINAL")
+    base = Path(root)
+    target = base / DEST / (as_of.isoformat() + ".json")
+    members = current_nifty500_master(base, now=at)
+    if target.is_symlink():
+        raise AutoEligibilityError("ELIGIBILITY_AUDIT_SYMLINK")
+    if target.is_file():
+        saved = load_eligibility(base, as_of, members, now=at)
+        if len(saved) != len(members):
+            raise AutoEligibilityError("EXISTING_ELIGIBILITY_AUDIT_PARTIAL")
+        return {"status": "ALREADY_AUDITED", "as_of": as_of.isoformat(),
+                "members": len(saved), "paper_only": True,
+                "orders_possible": False}
+    industries = verified_industries(base, now=at)
+    feed = manager if manager is not None else MarketDataManager(now=at)
+    index = feed.fetch_daily_history("^NIFTY500", as_of)
+    if not isinstance(index, dict) or index.get("provider") != "UPSTOX":
+        raise AutoEligibilityError("NIFTY500_INDEX_BENCHMARK_NOT_VERIFIED")
+    series = _bars(index["bars"], as_of, minimum=260, require_volume=False)
+    dates = [row["date"] for row in series[-126:]]
+    if len(set(dates)) != 126 or dates[-1] != as_of:
+        raise AutoEligibilityError("NIFTY500_OFFICIAL_DAILY_SESSIONS_MISSING")
+    oldest = series[-260]["date"]
+    reg = surveillance.collect(as_of, members, now=at, opener=opener)
+    circuit = circuits.rolling(base, dates, members, now=at, opener=opener)
+    corporate = actions.all_members(
+        base, members, oldest, as_of, token=token,
+        opener=opener, workers=action_workers)
+    stocks = {}
+    excluded = {"surveillance": 0, "corporate_action": 0,
+                "circuit_unverified": 0, "corporate_feed_missing": 0}
+    for ticker in sorted(members):
+        regs = reg["stocks"][ticker]
+        ci = circuit["stocks"][ticker]
+        corp = corporate["stocks"].get(ticker)
+        verified_corp = bool(
+            corp and corp.get("adjusted_prices_verified") is True)
+        if corp is None:
+            excluded["corporate_feed_missing"] += 1
+        elif not verified_corp:
+            excluded["corporate_action"] += 1
+        if not ci["circuit_history_verified"]:
+            excluded["circuit_unverified"] += 1
+        if regs["asm_stage"] or regs["gsm_stage"] or regs["t2t"]:
+            excluded["surveillance"] += 1
+        sector = industries[ticker]
+        # The current official index CSV calls this Industry; it is the
+        # risk bucket used by this portfolio, not a fabricated S&P sector.
+        stocks[ticker] = {
+            "as_of": as_of.isoformat(),
+            "sector": sector,
+            "sector_taxonomy": "OFFICIAL_NIFTY500_INDUSTRY",
+            "adjusted_prices_verified": verified_corp,
+            "surveillance_verified": True,
+            "circuit_history_verified": ci["circuit_history_verified"],
+            "asm_stage": regs["asm_stage"],
+            "gsm_stage": regs["gsm_stage"],
+            "t2t": regs["t2t"],
+            "circuit_hits_126": ci["circuit_hits_126"],
+            "circuit_hits_5": ci["circuit_hits_5"],
+            "nse_gsm_code": regs["nse_gsm_code"],
+            "nse_long_asm_code": regs["nse_long_asm_code"],
+            "nse_short_asm_code": regs["nse_short_asm_code"],
+            "nse_series": regs["nse_series"],
+            "nse_status": regs["nse_status"],
+            "corporate_action_evidence_sha256":
+                corp.get("response_sha256") if corp else None,
+            "corporate_action_evidence_missing": corp is None,
+            "unadjusted_price_history_has_actions":
+                bool(corp and corp.get("events_requiring_rebuild")),
+            "future_price_actions":
+                corp.get("future_price_actions", []) if corp else [],
+            "source_instrument_isin": members[ticker],
+        }
+    digest = hashlib.sha256("\n".join(sorted(members)).encode()).hexdigest()
+    audit = {
+        "schema": 1,
+        "as_of": as_of.isoformat(), "benchmark": "NIFTY500",
+        "source_kind": "DATED_EXCHANGE_AND_ADJUSTMENT_AUDIT",
+        "audit_method": "AUTOMATED_NSE_REG1_BHAVCOPY_BANDS_UPSTOX_ACTIONS",
+        "captured_at": at.isoformat(), "universe_sha256": digest,
+        "orders_possible": False, "paper_only": True,
+        "source": {
+            "sector": "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+            "surveillance": reg["source_url"],
+            "circuit": "NSE_BHAVCOPY_BANDS_126_SESSIONS_SHA256:" + circuit["sha256"],
+            "adjustments": "https://upstox.com/developer/api-documentation/get-corporate-actions/",
+        },
+        "source_checksums": {"reg1_sha256": reg["sha256"],
+                             "circuit_126_sha256": circuit["sha256"]},
+        "source_day_count": len(dates), "stock_count": len(members),
+        "unavailable_corporate_action_tickers": sorted(corporate["missing"]),
+        "exclusions": excluded, "stocks": stocks,
+    }
+    _write_once(target, audit)
+    loaded = load_eligibility(base, as_of, members, now=at)
+    if len(loaded) != len(members):
+        # No false claim of readiness; this artifact must be investigated
+        # and explicitly repaired, never silently overwritten.
+        raise AutoEligibilityError("AUTOMATED_ELIGIBILITY_FAILED_RELOAD")
+    return {"status": "AUTO_AUDIT_WRITTEN", "as_of": as_of.isoformat(),
+            "members": len(members), "excluded": excluded,
+            "corporate_action_fetch_failures": len(corporate["missing"]),
+            "reg1_sha256": reg["sha256"], "circuit_sha256": circuit["sha256"],
+            "path": str(target), "orders_possible": False, "paper_only": True}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Generate daily evidence from official NSE & Upstox, paper only")
+    parser.add_argument("command", choices=("once", "status"))
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--as-of", default=None,
+                        help="Required YYYY-MM-DD only for historical replay")
+    parser.add_argument("--action-workers", type=int, default=4)
+    args = parser.parse_args(argv)
+    now = datetime.now(IST)
+    try:
+        from . import swing_scan
+        day = date.fromisoformat(args.as_of) if args.as_of else swing_scan._cutoff(now)
+        root = Path(args.root)
+        if args.command == "status":
+            members = current_nifty500_master(root, now=now)
+            record = load_eligibility(root, day, members, now=now)
+            result = {"status": "AUDITED", "as_of": day.isoformat(),
+                      "members": len(record),
+                      "ready": len(record) == len(members),
+                      "paper_only": True, "orders_possible": False}
+        else:
+            result = build(root, day, now=now, action_workers=args.action_workers)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result.get("status") not in ("BLOCKED",) else 2
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(json.dumps({"status": "BLOCKED", "reason": str(exc),
+                          "paper_only": True, "orders_possible": False},
+                         sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
