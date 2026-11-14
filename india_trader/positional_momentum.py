@@ -25,7 +25,7 @@ def _number(value):
     return float(value)
 
 
-def _bars(rows, day, minimum=260):
+def _bars(rows, day, minimum=260, require_volume=True):
     if not isinstance(rows, (list, tuple)) or len(rows) < minimum:
         raise MomentumError("INSUFFICIENT_DAILY_HISTORY")
     out, before = [], None
@@ -36,7 +36,7 @@ def _bars(rows, day, minimum=260):
         prices = [_number(raw[k]) for k in ("open", "high", "low", "close")]
         vol = _number(raw["volume"])
         if (at > day or before is not None and at <= before or
-                min(prices) <= 0 or vol <= 0 or
+                min(prices) <= 0 or vol < 0 or (require_volume and vol <= 0) or
                 not prices[2] <= min(prices[0], prices[3]) <=
                 max(prices[0], prices[3]) <= prices[1]):
             raise MomentumError("NONCANONICAL_COMPLETED_CANDLE")
@@ -67,7 +67,7 @@ def stock_metrics(rows, day):
 
 
 def index_regime(bars, day):
-    close = [bar["close"] for bar in _bars(bars, day, 200)]
+    close = [bar["close"] for bar in _bars(bars, day, 200, require_volume=False)]
     sma200 = sum(close[-200:]) / 200
     return {"state": "RISK-ON" if close[-1] > sma200 else "RISK-OFF",
             "close": close[-1], "sma200": sma200, "date": day.isoformat()}
