@@ -222,7 +222,9 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         if final_clock >= _stamp(order["expires_at"]):
             raise ORBGeminiError("ORB_ORDER_EXPIRED_BEFORE_SUBMISSION")
         approved = _approved_quote(lifecycle, final_clock, clean, snap["quote"])
-        broker.submit(order, final_clock)
+        # LocalPaperBroker.submit makes a new canonical ledger record.
+        # Every subsequent simulated fill MUST mutate that stored instance.
+        order = broker.submit(order, final_clock)
         state["seen_signals"].append(clean["candidate_id"])
         state["last_marks"][ticker] = {
             "price_inr": snap["quote"]["price"],
