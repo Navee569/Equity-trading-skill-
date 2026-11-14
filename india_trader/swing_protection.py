@@ -321,6 +321,68 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     metric["outcome"] = "QUOTE_UNUSABLE"
                     _complete_latency(metric, position_started)
                     continue
+            from .strategy_contracts import CANDIDATES
+            if (strategy == "positional" and
+                    position.get("strategy_version") == CANDIDATES["positional"]):
+                # POS_MOMENTUM is an EOD-close strategy. Live quotes update
+                # P&L only, never manufacture intraday structural exits.
+                high = max(dec(position["high_water_inr"]), dec(doc["price"]))
+                position["high_water_inr"] = float(money(high))
+                state["last_marks"][ticker] = {
+                    "price_inr": doc["price"], "at": doc["time"],
+                    "provider": doc["provider"],
+                    "mark_kind": "LIVE_INTRADAY_BROKER"}
+                pending = broker.pending(ticker, "SELL")
+                owned = [order for order in pending if
+                         order.get("id", "").startswith("POSITIONALM|") and
+                         order.get("reason") in (
+                            "EOD_STRUCTURAL_STOP", "EOD_REGIME_TRIM",
+                            "EOD_SURVEILLANCE_EXIT", "EOD_MEMBERSHIP_EXIT")]
+                if not owned:
+                    metric["outcome"] = "EOD_ONLY_MONITORING"
+                    _save(path, state)
+                    _complete_latency(metric, position_started)
+                    continue
+                from .positional_momentum_entry import window_ok
+                if not window_ok(checked, checked_window, "SELL"):
+                    metric["outcome"] = "WAIT_VERIFIED_10_11_EXIT_WINDOW"
+                    result["pending_exits"].append({
+                        "ticker": ticker, "remaining": owned[0]["quantity"] -
+                            owned[0]["filled_quantity"],
+                        "status": metric["outcome"]})
+                    _save(path, state)
+                    _complete_latency(metric, position_started)
+                    continue
+                order = owned[0]
+                try:
+                    volume, bar_start = _bar(
+                        manager, ticker, _clock(real_clock()), stamp,
+                        real_time=real_time)
+                    fill_at = _clock(real_clock())
+                    fill = broker.fill(order, fill_at, doc, volume, bar_start)
+                    if fill is not None:
+                        result["last_exit_fill_at"] = fill_at.isoformat()
+                        result["fills"].append({**fill,
+                            "trigger_at": order["submitted_at"],
+                            "quote_at": doc["time"], "fill_at": fill_at.isoformat(),
+                            "quote_to_fill_seconds": round(
+                                (fill_at - stamp).total_seconds(), 3)})
+                        metric["outcome"] = "SIMULATED_EOD_EXIT_FILL"
+                        _save(path, state)
+                except (FeedUnavailable, OvernightError, ValueError, TypeError,
+                        KeyError, IndexError, OSError):
+                    order["pending_reason"] = "EXECUTABLE_EVIDENCE_UNAVAILABLE"
+                    result["alerts"].append({"ticker": ticker,
+                                              "status": "EOD_EXIT_EVIDENCE_UNAVAILABLE"})
+                    metric["outcome"] = "EOD_EXIT_PENDING"
+                    _save(path, state)
+                if order["status"] in ("PENDING", "PARTIAL"):
+                    result["pending_exits"].append({
+                        "ticker": ticker,
+                        "remaining": order["quantity"] - order["filled_quantity"],
+                        "status": order.get("pending_reason", "LIQUIDITY_PENDING")})
+                _complete_latency(metric, position_started)
+                continue
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
