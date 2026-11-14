@@ -132,6 +132,38 @@ def daily_candidate(ticker, doc, as_of, audit, event):
     }
 
 
+def validate_nightly(market, selection):
+    """Replay the same numeric Nifty500/VIX/stock/volume gates at final entry.
+
+    An upstream scan's boolean "READY" can never replace the exact
+    previous-session prices, participation and benchmark figures.
+    """
+    if (not isinstance(market, dict) or
+            not isinstance(selection, dict) or
+            market.get("provider") != "UPSTOX" or
+            selection.get("strategy_version") != PROFILE or
+            selection.get("nse_event_clear") is not True or
+            not isinstance(selection.get("sector"), str) or
+            len(selection["sector"].strip()) < 2):
+        raise ORBGeminiError("ORB_EOD_PROVENANCE_NOT_VERIFIED")
+    try:
+        index = dec(market["nifty500_close"])
+        index_ma = dec(market["nifty500_sma50"])
+        vix = dec(market["vix"])
+        close = dec(selection["prev_close"])
+        ma = dec(selection["stock_sma50"])
+        turnover = dec(selection["median_turnover_inr"])
+        vol = dec(selection["average_volume_20"])
+        rvol = dec(selection["prior_day_relative_volume"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ORBGeminiError("ORB_EOD_METRIC_MISSING") from exc
+    if (index <= index_ma or not Decimal(12) <= vix <= Decimal(24)
+            or close < MIN_PRICE or close <= ma or
+            turnover < TURNOVER or vol < VOLUME or rvol <= 0):
+        raise ORBGeminiError("ORB_DAILY_STOCK_NIFTY500_VIX_VOLUME_GATE_FAILED")
+    return {"source_status": "DAILY_GATES_RECHECKED", "paper_only": True}
+
+
 def _minutes(bars, now):
     """Exact completed five-minute NSE cash bars, including previous sessions."""
     if not isinstance(bars, (list, tuple)) or not bars:
