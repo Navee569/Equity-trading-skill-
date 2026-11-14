@@ -20,7 +20,7 @@ import urllib.request
 from uuid import uuid4
 
 from .core import IST
-from .credentials import get_credential
+from .provider_credentials import get_credential
 
 API_ROOT = "https://api.upstox.com/v2/fundamentals/"
 CACHE = Path("trader/state/overnight/actions-evidence")
