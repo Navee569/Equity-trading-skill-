@@ -234,6 +234,23 @@ def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
             10000, AT.isoformat())
     assert bought is not None
     assert bought["charges"]["brokerage_inr"] == 20
+    # F04 source: the actual broker journals executable pre-fill
+    # reservation evidence together with the BUY's cash posting.
+    from hashlib import sha256
+    import json
+    buy_fill = next(event for event in ledger["events"]
+                    if event.get("kind") == "SIMULATED_FILL"
+                    and event.get("order_id") == buy["id"])
+    snap = buy_fill["stage5_reservation_snapshot"]
+    assert snap["order_id"] == buy["id"]
+    assert snap["as_of"] == AT.isoformat()
+    assert snap["source"] == "PAPER_LEDGER_ATOMIC_PRE_FILL"
+    assert snap["other_orders_reserved_inr"] == 0
+    assert snap["cash_before_inr"] == 100000.0
+    assert snap["own_remaining_after_fill_inr"] == 0
+    assert buy_fill["stage5_reservation_snapshot_sha256"] == sha256(
+        json.dumps(snap, sort_keys=True, separators=(",", ":"),
+                   allow_nan=False).encode("utf8")).hexdigest()
     original_entry_fee = bought["fee_inr"]
     assert ledger["positions"][0]["quantity"] == 10
 
