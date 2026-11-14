@@ -250,6 +250,43 @@ def _metrics(points, trades, fees, turnover, initial):
     }
 
 
+
+def _chronological_partitions(points, sessions):
+    """Immutable time-split reporting; never tune on locked data."""
+    windows = (
+        ("TRAIN_2005_2015", "2005-01-01", "2015-12-31"),
+        ("OOS_2016_2020", "2016-01-01", "2020-12-31"),
+        ("LOCKED_2021_2026", "2021-01-01", "2026-11-14"),
+        ("INTRADAY_TRAIN_2022_2023", "2022-01-01", "2023-12-31"),
+        ("INTRADAY_VALIDATION_2024", "2024-01-01", "2024-12-31"),
+        ("INTRADAY_LOCKED_2025_2026", "2025-01-01", "2026-11-14"),
+    )
+    result = {}
+    for name, low, high in windows:
+        subset = [p for p in points if low <= p["date"] <= high]
+        if not subset:
+            result[name] = {"status":"MISSING_HISTORICAL_SESSIONS",
+                            "sessions":0, "result_is_not_edge_evidence":True}
+            continue
+        first, last = subset[0], subset[-1]
+        peak = first["equity_inr"]
+        max_dd = 0.
+        for point in subset:
+            peak = max(peak, point["equity_inr"])
+            max_dd = max(max_dd, (peak-point["equity_inr"])/peak if peak else 0)
+        first_tri = D(sessions[_day(first["date"])]["nifty500_tri"])
+        last_tri = D(sessions[_day(last["date"])]["nifty500_tri"])
+        result[name] = {
+            "status":"OBSERVED_WINDOW_NOT_INDEPENDENTLY_AUDITED",
+            "sessions":len(subset), "start":first["date"], "end":last["date"],
+            "return_pct":round((last["equity_inr"]/first["equity_inr"]-1)*100,4),
+            "max_drawdown_pct":round(max_dd*100,4),
+            "nifty500_tri_return_pct":float(rup((last_tri/first_tri-1)*100)),
+            "complete_requested_history": (
+                first["date"] <= low and last["date"] >= high),
+        }
+    return result
+
 def replay(evidence, label, slippage_bps=0):
     """Reconstruct cash/positions chronologically from documented paper fills.
 
@@ -367,6 +404,8 @@ def replay(evidence, label, slippage_bps=0):
             "metrics": {k:v for k,v in metrics.items() if k!="daily_returns"},
             "nifty500_tri_return_pct": float(rup((last_tri/first_tri-1)*100)),
             "points": points, "closed": closed,
+            "chronological_partitions": _chronological_partitions(
+                points, evidence.sessions),
             "fee_book_digest": _digest(fee_book),
             "source_fill_count": len(fills)}
 
