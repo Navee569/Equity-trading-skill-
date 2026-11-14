@@ -1,15 +1,19 @@
 """Stage 3: exact corporate share adjustments reconcile with immutable fills."""
 from copy import deepcopy
+from contextlib import nullcontext
 from datetime import datetime
 from fractions import Fraction
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from india_trader.core import IST
 from india_trader.paper_accounting import reconcile
 from india_trader.strategy_contracts import CANDIDATES, stamp
 from india_trader.swing_corporate_adjust import (
     CorporateNormalizationError, apply, multiplier, adjusted_daily_history,
-    corroborated_upstox_ratio)
+    corroborated_upstox_ratio, once)
 
 AT = datetime(2026, 11, 16, 8, 30, tzinfo=IST)
 PROFILE = CANDIDATES["swing"]
@@ -232,3 +236,119 @@ class CorporateMultiplierTests(TestCase):
                   official=proof(), provider_sha256="b" * 64,
                   factor=Fraction(5, 1))
         self.assertEqual(state, before)
+
+
+class PreopenWorkerAtomicityTests(TestCase):
+    @staticmethod
+    def member():
+        return {"ABC.NS": "INE002A01018"}
+
+    @staticmethod
+    def nse_action(names):
+        return {
+            "as_of": "2026-11-16", "sha256": "a" * 64,
+            "stocks": {name: [{
+                "ex_date": "2026-11-16",
+                "classification": "CAPITAL_PRICE_CHANGE",
+                "purpose": "Equity shares split from Rs 10 to Rs 2",
+            }] for name in names},
+        }
+
+    @staticmethod
+    def upstox_ratio(ratio):
+        return {"status": "success", "data": [{
+            "name": "Stock Split", "expiry_date": "2026-11-16",
+            "event_details": [], "ratio": ratio,
+        }]}
+
+    def run_worker(self, ledger, nse, upstream, members):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.json"
+            path.write_text("{}", encoding="utf-8")
+            saved = []
+            with patch("india_trader.swing_corporate_adjust._path",
+                       return_value=path), patch(
+                       "india_trader.swing_corporate_adjust._state_lock",
+                       return_value=nullcontext()), patch(
+                       "india_trader.swing_corporate_adjust._load",
+                       return_value=ledger), patch(
+                       "india_trader.swing_corporate_adjust._save",
+                       side_effect=lambda _, doc: saved.append(deepcopy(doc))), patch(
+                       "india_trader.swing_corporate_adjust.resolve_credentials",
+                       return_value={}), patch(
+                       "india_trader.swing_official_prevclose.collect",
+                       return_value={
+                           "as_of": "2026-11-13",
+                           "sha256": "c" * 64,
+                           "closes": {name: 1000 for name in members},
+                       }) as prev:
+                result = once(
+                    folder, now=AT, official_members=members,
+                    nse_fetch=lambda first, last, names: nse,
+                    upstox_fetch=lambda isin, token: upstream[isin])
+                return result, saved[-1], prev.call_count
+
+    def test_no_ex_event_does_not_require_prevclose_download(self):
+        holdings = paper()
+        members = self.member()
+        record = {
+            "as_of": "2026-11-16", "sha256": "a" * 64,
+            "stocks": {"ABC.NS": []},
+        }
+        result, final, count = self.run_worker(
+            holdings, record, {"INE002A01018": {
+                "status": "success", "data": []}}, members)
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(final["positions"][0]["quantity"], 10)
+        self.assertEqual(count, 0)
+
+    def test_verified_split_is_atomic_whole_account_commit(self):
+        original = paper()
+        result, final, count = self.run_worker(
+            original, self.nse_action(["ABC.NS"]),
+            {"INE002A01018": self.upstox_ratio("1:5")},
+            self.member())
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(final["positions"][0]["quantity"], 50)
+        self.assertEqual(final["swing_corporate_preopen"]["status"], "VERIFIED")
+        self.assertEqual(count, 1)
+        self.assertEqual(reconcile(final)["status"], "BALANCED")
+        self.assertEqual(original["positions"][0]["quantity"], 10)
+
+    def test_disagreeing_provider_never_commits_half_portfolio(self):
+        original = paper()
+        other = deepcopy(original["positions"][0])
+        other["ticker"] = "XYZ.NS"
+        other["instrument_id"] = "NSE:XYZ-EQ"
+        other["signal_id"] = "SWINGE|test-batch|XYZ.NS"
+        stamp(other, "swing")
+        original["positions"].append(other)
+        new_order = deepcopy(original["orders"][0])
+        new_order["id"] = other["signal_id"]
+        new_order["ticker"] = other["ticker"]
+        new_order["signal_id"] = other["signal_id"]
+        stamp(new_order, "swing")
+        original["orders"].append(new_order)
+        new_event = deepcopy(original["events"][0])
+        new_event["order_id"] = other["signal_id"]
+        new_event["ticker"] = other["ticker"]
+        stamp(new_event, "swing")
+        original["events"].append(new_event)
+        original["cash_inr"] = 80000
+        self.assertEqual(reconcile(original)["status"], "BALANCED")
+        members = {**self.member(), "XYZ.NS": "INE008A01013"}
+        result, final, count = self.run_worker(
+            original, self.nse_action(["ABC.NS", "XYZ.NS"]),
+            {
+                "INE002A01018": self.upstox_ratio("1:5"),
+                "INE008A01013": self.upstox_ratio("1:4"),
+            }, members)
+        self.assertEqual(result["status"], "BLOCKED_REVIEW_REQUIRED")
+        self.assertEqual(
+            [(p["ticker"], p["quantity"]) for p in final["positions"]],
+            [("ABC.NS", 10), ("XYZ.NS", 10)])
+        self.assertEqual(len(final["events"]), 2)
+        self.assertEqual(final["cash_inr"], 80000)
+        self.assertEqual(final["swing_corporate_preopen"]["status"],
+                         "BLOCKED_REVIEW_REQUIRED")
+        self.assertEqual(reconcile(final)["status"], "BALANCED")
