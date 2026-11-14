@@ -86,13 +86,22 @@ def sizing(state, broker, plan, quote, current=None):
     equity = dec(state["cash_inr"]) + held_value
     positions = len(holdings)
     slots = slots_for(equity)
-    if current is None and positions >= slots:
-        raise MorningEntryError("MAX_MOMENTUM_SLOTS")
+    # Pending BUYs already reserve a future portfolio slot. Without this
+    # gate a series of separate orders could each pass the 5/10/15-slot
+    # check before their fills and collectively exceed the portfolio limit.
+    pending_buys = broker.pending(side="BUY")
+    pending_new_tickers = {
+        o["ticker"] for o in pending_buys
+        if o.get("status") in ("PENDING", "PARTIAL")
+        and o.get("ticker") not in held_marks
+        and o.get("ticker") != plan["ticker"]
+    }
+    if current is None and positions + len(pending_new_tickers) >= slots:
+        raise MorningEntryError("MAX_MOMENTUM_SLOTS_INCLUDING_PENDING")
     if current is None and sector_count >= 2:
         raise MorningEntryError("MAX_TWO_SECTOR_POSITIONS")
     own_value = (held_marks[current["ticker"]] if current
                  else Decimal(0))
-    pending_buys = broker.pending(side="BUY")
     pending_value = sum((dec(o["max_fill_price_inr"]) *
                          (o["quantity"] - o["filled_quantity"])
                          for o in pending_buys), Decimal(0))
