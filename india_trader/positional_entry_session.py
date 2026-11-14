@@ -147,6 +147,20 @@ def _pending_entry_valid(plan, quote, state):
     return None
 
 
+def _fresh_flags_match(plan, audited):
+    """The research-time sector is not permission to buy after reclassification."""
+    return bool(
+        isinstance(audited, dict) and
+        audited.get("adjusted_prices_verified") is True and
+        audited.get("surveillance_verified") is True and
+        audited.get("circuit_history_verified") is True and
+        isinstance(audited.get("sector"), str) and
+        audited.get("sector") == plan.get("sector") and
+        audited.get("asm_stage") == 0 and
+        audited.get("gsm_stage") == 0 and
+        audited.get("t2t") is False)
+
+
 def process(root, state, broker, manager, now, real_clock, quote_loader,
             bar_loader, *, real_time=False):
     """Apply staged weekly Clenow deltas on the next *eligible* NSE session.
@@ -239,15 +253,7 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             continue
         if side == "BUY" and momentum:
             audited = (fresh_flags or {}).get(ticker)
-            if (not isinstance(audited, dict) or
-                    audited.get("adjusted_prices_verified") is not True or
-                    audited.get("surveillance_verified") is not True or
-                    audited.get("circuit_history_verified") is not True or
-                    not isinstance(audited.get("sector"), str) or
-                    audited.get("sector") != plan.get("sector") or
-                    audited.get("asm_stage") != 0 or
-                    audited.get("gsm_stage") != 0 or
-                    audited.get("t2t") is not False):
+            if not _fresh_flags_match(plan, audited):
                 if order is not None and order["status"] in ("PENDING", "PARTIAL"):
                     broker.cancel(order, real_clock().astimezone(IST),
                                   "FRESH_EOD_ELIGIBILITY_UNAVAILABLE")
