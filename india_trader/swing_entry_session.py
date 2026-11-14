@@ -372,7 +372,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                 "max_fill_price_inr": float(expected),
                 "stop_inr": float(dec(item["stop"])),
                 "target_inr": None if donchian else float(dec(item["target"])),
-                **({"sector": item["sector"], "initial_atr14": item["atr14"],
+                **({"sector": item["sector"],
+                    "source_date": batch["source_date"],
+                    "initial_atr14": item["atr14"],
                     "initial_risk_per_share_inr": sizing["initial_risk_per_share"],
                     "catastrophe_risk_estimate_inr":
                         sizing["catastrophe_risk_estimate"],
