@@ -147,7 +147,7 @@ def _integer_proposals(raw_actions, sig, state):
 
 def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
                       now=None, as_of=None, capital=500_000, paper_snapshot=None,
-                      archive=None) -> dict:
+                      archive=None, root=None) -> dict:
     """Invoke the unchanged Clenow regression, ranking and weekly action code.
 
     Caller supplies any existing portfolio snapshot explicitly. The primary
@@ -156,6 +156,35 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
     """
     now_ist = swing_scan._clock(now)
     cutoff = swing_scan._cutoff(now_ist, as_of)
+    from .strategy_contracts import CANDIDATES, stamp
+    if (isinstance(paper_snapshot, dict) and
+            paper_snapshot.get("active_strategy_version") ==
+            CANDIDATES["positional"]):
+        from .positional_momentum_scan import screen as screen_monthly
+        if symbols is None:
+            raise PositionalDataError("CURRENT_NIFTY500_UNIVERSE_REQUIRED")
+        tickers = _symbols(symbols)
+        try:
+            return screen_monthly(
+                tickers, root=root or getattr(manager, "root", "."),
+                now=now_ist, as_of=cutoff, paper_snapshot=paper_snapshot,
+                manager=manager, history_fetcher=history_fetcher)
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            blocked = {"status": "BLOCKED", "mode": "PAPER_RESEARCH_ONLY",
+                       "strategy": "POS_MOMENTUM",
+                       "upstream_revision": "LOCAL_GEMINI_20261114_STAGE2",
+                       "orders_possible": False, "entry_ready": False,
+                       "backtest_ready": False, "paper_only": True,
+                       "as_of": cutoff.isoformat(),
+                       "generated_at": now_ist.isoformat(),
+                       "benchmark": "NIFTY500", "regime": None,
+                       "ranked": [], "proposals": [], "source_quality": {},
+                       "reason": str(exc) if str(exc).replace("_", "").isupper()
+                                 else "VERIFIED_MONTHLY_INPUTS_UNAVAILABLE",
+                       "error_category": type(exc).__name__}
+            stamp(blocked, "positional",
+                  source={"strategy_version": CANDIDATES["positional"]})
+            return blocked
     tickers = _symbols(symbols)
     amount = _finite(capital, "capital")
     if not 1_000 <= amount <= 100_000_000:
