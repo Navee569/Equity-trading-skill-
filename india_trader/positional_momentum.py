@@ -178,6 +178,7 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
     exposure_cap = equity * fraction
     slot_value = min(equity * Decimal(".20"), equity / count)
     sector_used = {}
+    sector_counts = {}
     invested = Decimal(0)
     for p in positions:
         if p["ticker"] in legacy:
@@ -186,8 +187,10 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
                 raise MomentumError("LEGACY_SECTOR_MAPPING_REQUIRED")
             value = marks[p["ticker"]] * p["quantity"]
             sector_used[sector] = sector_used.get(sector, Decimal(0)) + value
+            sector_counts[sector] = sector_counts.get(sector, 0) + 1
             invested += value
     target, selected = {}, []
+    selection_counts = dict(sector_counts)
     allowed_slots = count if index["state"] == "RISK-ON" else min(2, int(.4 * count))
     for ticker in sorted(active, key=lambda n: (
             known[n]["rank"] if n in known else 10**9, n)):
@@ -196,19 +199,23 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
                 ticker in forced_exits or
                 index["state"] == "RISK-OFF" and
                 not (row["r6"] > 0 and row["close"] > row["sma150"]) or
-                len(selected) >= allowed_slots):
+                len(selected) >= allowed_slots or
+                selection_counts.get(row["sector"], 0) >= 2):
             continue
         selected.append(ticker)
+        selection_counts[row["sector"]] = selection_counts.get(row["sector"], 0) + 1
     if index["state"] == "RISK-ON":
         for row in ranked:
             if len(selected) >= allowed_slots:
                 break
             if (row["ticker"] in active or row["ticker"] in legacy or
-                    row["ticker"] in forced_exits or not row["can_enter"]):
+                    row["ticker"] in forced_exits or not row["can_enter"] or
+                    selection_counts.get(row["sector"], 0) >= 2):
                 continue
             selected.append(row["ticker"])
+            selection_counts[row["sector"]] = (
+                selection_counts.get(row["sector"], 0) + 1)
     # Deterministic selection; enforce <=2 names AND 40% value per sector.
-    sector_counts = {}
     for ticker in selected:
         row = known[ticker]
         sec = row["sector"]
