@@ -1,0 +1,82 @@
+"""Stage 3 read-only adapter: verified Donchian swing daily research."""
+from __future__ import annotations
+
+from datetime import datetime, time
+from decimal import Decimal
+from .core import IST
+from .market_data_manager import MarketDataManager
+from .positional_eligibility import load as load_eligibility
+from .positional_momentum import _bars
+from .strategy_contracts import CANDIDATES
+from .swing_donchian import DonchianError, screen as pure_screen
+
+
+def screen(symbols, *, root, now, as_of, paper_snapshot,
+           manager=None, history_fetcher=None, max_signals=30):
+    at = now.astimezone(IST)
+    if at < datetime.combine(as_of, time(18, 0), IST):
+        raise DonchianError("SWING_DONCHIAN_REQUIRES_COMPLETED_EOD")
+    if (not isinstance(paper_snapshot, dict) or
+            paper_snapshot.get("active_strategy_version") !=
+            CANDIDATES["swing"] or
+            not isinstance(paper_snapshot.get("position_records"), list)):
+        raise DonchianError("VERSIONED_SWING_LEDGER_REQUIRED")
+    if not isinstance(symbols, (list, tuple)) or len(set(symbols)) != len(symbols):
+        raise DonchianError("INVALID_NIFTY500_SOURCE_MEMBERS")
+    feed = manager if manager is not None else MarketDataManager(now=at, root=root)
+    fetch = history_fetcher or feed.fetch_daily_history
+    eligibility = load_eligibility(root, as_of, symbols, now=at)
+    benchmark = fetch("^NIFTY500", as_of)
+    vix = fetch("^INDIAVIX", as_of)
+    if (benchmark.get("provider") != "UPSTOX" or
+            vix.get("provider") != "UPSTOX"):
+        raise DonchianError("VERIFIED_NIFTY500_AND_VIX_REQUIRED")
+    histories, missing, providers = {}, {}, {}
+    for ticker in symbols:
+        try:
+            doc = fetch(ticker, as_of)
+            if not isinstance(doc, dict) or doc.get("provider") not in (
+                    "UPSTOX", "FYERS", "NSE"):
+                raise DonchianError("VERIFIED_BROKER_OR_EXCHANGE_HISTORY_REQUIRED")
+            _bars(doc["bars"], as_of, minimum=260)
+            histories[ticker] = doc["bars"]
+            providers[ticker] = doc["provider"]
+        except (ValueError, TypeError, OSError, KeyError, IndexError) as exc:
+            missing[ticker] = type(exc).__name__
+    positions = paper_snapshot["position_records"]
+    held = set()
+    cash = Decimal(str(paper_snapshot["cash"]))
+    if not cash.is_finite() or cash < 0:
+        raise DonchianError("SWING_CASH_UNVERIFIED")
+    for pos in positions:
+        ticker = pos["ticker"]
+        held.add(ticker)
+        if ticker in histories:
+            bars = histories[ticker]
+        else:
+            doc = fetch(ticker, as_of)
+            if not isinstance(doc, dict) or doc.get("provider") not in (
+                    "UPSTOX", "FYERS", "NSE"):
+                raise DonchianError("HELD_PAPER_MARK_NOT_BROKER_VERIFIED")
+            bars = doc["bars"]
+        mark = _bars(bars, as_of, minimum=1)[-1]["close"]
+        cash += Decimal(str(mark)) * pos["quantity"]
+    flag_gaps = set(symbols) - set(eligibility)
+    result = pure_screen(
+        as_of, list(symbols), histories, benchmark["bars"], vix["bars"],
+        eligibility, held, cash, at, max_signals=max_signals,
+        drawdown_paused=bool(paper_snapshot.get("swing_drawdown_paused")))
+    if flag_gaps:
+        result["status"] = "INCOMPLETE_UNIVERSE_RESEARCH_ONLY"
+        result["signals"] = []
+        result["universe_coverage"] = {
+            "total": len(symbols), "valid": len(symbols) - len(set(missing) | flag_gaps),
+            "excluded": len(set(missing) | flag_gaps), "complete": False,
+            "paper_staging_eligible": False,
+        }
+    result["missing_daily_history"] = missing
+    result["missing_eligibility"] = sorted(flag_gaps)
+    for ticker, provider in providers.items():
+        if ticker in result["source_quality"]:
+            result["source_quality"][ticker]["provider"] = provider
+    return result
