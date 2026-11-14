@@ -59,6 +59,26 @@ def admit(report, state, clock, *, root):
     source_quality = report.get("source_quality")
     if not isinstance(source_quality, dict):
         raise DonchianStageError("MISSING_DONCHIAN_PROVENANCE")
+    event_proof = report.get("scheduled_event_proof")
+    if (not isinstance(event_proof, dict) or
+            event_proof.get("as_of") != source_day.isoformat() or
+            event_proof.get("paper_only") is not True or
+            not isinstance(event_proof.get("sources"), dict) or
+            set(event_proof["sources"]) != {
+                "board", "calendar", "nse_actions"}):
+        raise DonchianStageError("NSE_FUTURE_EVENTS_SOURCE_PROOF_REQUIRED")
+    from .swing_entry_session import first_session
+    if event_proof.get("entry_day") != first_session(
+            source_day, now=clock, root=root).isoformat():
+        raise DonchianStageError("NSE_EVENT_ENTRY_SESSION_MISMATCH")
+    for source in event_proof["sources"].values():
+        if (not isinstance(source, dict) or not isinstance(
+                source.get("sha256"), str) or
+                len(source["sha256"]) != 64):
+            raise DonchianStageError("NSE_EVENT_SOURCE_SHA_MISSING")
+    captured = _stamp(event_proof.get("captured_at"))
+    if captured < datetime.combine(source_day, time(18, 0), IST) or captured > clock:
+        raise DonchianStageError("NSE_EVENT_PROOF_NOT_FINAL")
     seen, actions = set(), []
     for item in rows:
         if not isinstance(item, dict):
@@ -79,7 +99,12 @@ def admit(report, state, clock, *, root):
                 meta.get("provider") not in ("UPSTOX", "FYERS", "NSE") or
                 meta.get("corporate_actions_verified") is not True or
                 meta.get("surveillance_verified") is not True or
-                meta.get("circuit_history_verified") is not True):
+                meta.get("circuit_history_verified") is not True or
+                meta.get("nse_future_event_clear") is not True or
+                meta.get("nse_board_calendar_sha256") !=
+                event_proof["sources"]["board"]["sha256"] or
+                meta.get("nse_event_calendar_sha256") !=
+                event_proof["sources"]["calendar"]["sha256"]):
             raise DonchianStageError("DONCHIAN_SOURCE_NOT_VERIFIED")
         reference = Decimal(str(item["reference_close"]))
         atr = Decimal(str(item["atr14"]))
