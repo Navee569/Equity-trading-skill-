@@ -92,6 +92,31 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         if broker.position(ticker) or broker.pending(ticker, "BUY"):
             raise ORBGeminiError("ORB_ALREADY_HELD_OR_PENDING")
         watch, selected = _selected(lifecycle, now, clean, raw)
+        from .swing_nse_events import (
+            collect as collect_events, check as check_events)
+        members = current_nifty500_master(root, now=now)
+        cached = state.get("orb_gemini_events")
+        try:
+            if (not isinstance(cached, dict) or
+                    cached.get("as_of") != watch["research_date"] or
+                    set(cached.get("stocks", {})) != set(members)):
+                raise ValueError("ORB_EVENT_MEMBERSHIP_OR_SOURCE_MISMATCH")
+            check_events(cached, ticker, now.date(),
+                         max_age_seconds=300, now=now)
+            fresh_events = cached
+        except ValueError:
+            # The 09:35 live announcement state is never assumed identical
+            # to yesterday's EOD board/earnings/corporate-action records.
+            fresh_events = collect_events(
+                root, now.date()-timedelta(days=1), sorted(members),
+                entry_day=now.date(), now=now)
+            if fresh_events.get("as_of") != watch["research_date"]:
+                raise ORBGeminiError("ORB_EVENT_EOD_SOURCE_DATE_MISMATCH")
+        clear, _ = check_events(fresh_events, ticker, now.date(),
+                                max_age_seconds=300, now=now)
+        if not clear:
+            raise ORBGeminiError("ORB_NEWLY_REPORTED_EARNINGS_OR_EX_DATE")
+        state["orb_gemini_events"] = fresh_events
         from .orb_macro_blackout import entry_clear
         macro = entry_clear(now.date(), root=root, now=now)
         # The risk-permission is held in the candidate paper ledger for
@@ -156,6 +181,8 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             "initial_atr14_5m": expected["atr14_5m"],
             "source_completed_five_at": expected["at"],
             "source_date": watch["research_date"],
+            "event_proof_as_of": fresh_events["as_of"],
+            "event_proof_captured_at": fresh_events["captured_at"],
             "prior_close_inr": selected["prev_close"],
             "session_open_price_inr": expected["session_open_price"],
             "verified_index_previous_close_inr": watch["market"]["nifty500_close"],
