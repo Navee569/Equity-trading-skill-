@@ -128,6 +128,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
     batch = _pending_batch(state)
     if batch is None:
         return []
+    from .positional_momentum import PROFILE
+    momentum = batch.get("strategy_version") == PROFILE
     closed = expire_if_due(root, state, broker, now)
     if closed:
         return [closed]
@@ -145,6 +147,16 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                  "batch_id": batch["id"]}]
 
     outcomes = []
+    # New positions only execute within the specified 10:00-11:00 regular
+    # continuous session. Existing protective SELL intents are monitored
+    # independently and are never disabled by this BUY window.
+    if momentum:
+        from .positional_momentum_entry import window_ok
+        if not window_ok(now, bounds, "BUY"):
+            return [{"status": "WAIT_MOMENTUM_10_11_WINDOW" if
+                     now.time() < time(10, 0) else
+                     "MOMENTUM_ENTRY_WINDOW_CLOSED",
+                     "batch_id": batch["id"]}]
     # The original staged order is SELL-before-BUY; never recalculate
     # the weekly momentum ranking or resize proposal during this session.
     for plan in batch["actions"]:
@@ -234,7 +246,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             outcomes.append({"ticker": ticker, "status": "DATA_UNAVAILABLE"})
             continue
         if side == "BUY":
-            reason = _pending_entry_valid(plan, quote, state)
+            reason = (None if momentum else _pending_entry_valid(plan, quote, state))
+            if momentum and not _entry_spread_ok(quote):
+                reason = "POSITIONAL_ENTRY_SPREAD_TOO_WIDE"
             if reason:
                 if order is not None and reason == "POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE":
                     broker.cancel(order, current, reason)
@@ -242,15 +256,28 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                 outcomes.append({"ticker": ticker, "status": reason})
                 continue
             if order is None:
-                size, sizing, reason = _new_buy_budget(
-                    state, broker, plan, quote, position)
+                if momentum:
+                    from .positional_momentum_entry import sizing as new_budget
+                    try:
+                        size, sizing, reason = new_budget(
+                            state, broker, plan, quote, position)
+                    except ValueError as exc:
+                        size, sizing, reason = 0, None, str(exc)
+                else:
+                    size, sizing, reason = _new_buy_budget(
+                        state, broker, plan, quote, position)
                 if reason != "READY":
                     outcomes.append({"ticker": ticker, "status": reason})
                     continue
                 reserve_unit, reserve, risk, expected = sizing
-                if plan.get("target") is None or plan.get("stop") is None:
+                if not momentum and (
+                        plan.get("target") is None or plan.get("stop") is None):
                     outcomes.append({"ticker": ticker,
                                      "status": "POSITIONAL_BRACKET_MISSING"})
+                    continue
+                if momentum and plan.get("target") is not None:
+                    outcomes.append({"ticker": ticker,
+                                     "status": "MOMENTUM_TARGET_MUST_BE_NULL"})
                     continue
                 order = broker.submit({
                     "id": identifier, "ticker": ticker, "side": "BUY",
@@ -262,17 +289,20 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                         "cost_policy_version", "exit_policy_version") if key in plan},
                     "quantity": size, "reserved_inr": float(reserve),
                     "reserve_per_share_inr": float(reserve_unit),
-                    "max_fill_price_inr": float(expected + Decimal("0.01")),
+                    "max_fill_price_inr": float(
+                        expected if momentum else expected + Decimal("0.01")),
+                    "sector": plan.get("sector") if momentum else None,
                     "stop_inr": float(dec(plan["stop"])),
-                    "target_inr": float(dec(plan["target"])),
+                    "target_inr": (None if momentum else float(dec(plan["target"]))),
                     "risk_cap_inr": float(risk),
                     "risk_fingerprint": batch["id"],
-                    "reason": "POSITIONAL_WEEKLY_" + plan["source_action"],
+                    "reason": ("POSITIONAL_MONTHLY_" if momentum else
+                               "POSITIONAL_WEEKLY_") + plan["source_action"],
                     "execution_model": MODEL,
                     "expires_at": datetime.combine(
                         eligible, bounds[1] if bounds else time(15, 30),
                         IST).isoformat(),
-                    "target_is_research_only": True}, current)
+                    "target_is_research_only": not momentum}, current)
                 _save(root, state)
         elif order is None:
             order = broker.submit({
@@ -282,7 +312,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                 "source_strategy": "positional",
                 "quantity": qty, "reserved_inr": 0.0,
                 "risk_fingerprint": batch["id"],
-                "reason": "POSITIONAL_WEEKLY_" + plan["source_action"],
+                "reason": ("POSITIONAL_MONTHLY_" if momentum else
+                           "POSITIONAL_WEEKLY_") + plan["source_action"],
                 "execution_model": MODEL}, current)
             _save(root, state)
         try:
