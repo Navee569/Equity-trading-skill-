@@ -223,6 +223,10 @@ class LocalPaperBroker:
         position = self.position(order["ticker"]) if order["side"] == "SELL" else None
         horizon = horizon_for_ledger(self.state)
         stamp(order, horizon, source=position)
+        # F01: pin new effective execution fees only for NEW Gemini orders.
+        # Pre-upgrade pending and legacy orders retain the old paper tariff.
+        from .stage5_paper_fee_bridge import mark_new_order
+        mark_new_order(self.state, order, now)
         if isinstance(order.get("exit_plan"), dict):
             stamp(order["exit_plan"], horizon, source=order)
         self.state["orders"].append(order)
@@ -464,25 +468,32 @@ class LocalPaperBroker:
                     order["pending_reason"] = reason
                     return None
                 qty = min(qty, allowed)
+        from .stage5_paper_fee_bridge import executed_order_fees
+        # Preserve original per-order brokerage for unmarked legacy orders;
+        # new Gemini orders use the exact Stage5 replay cost calculator.
+        prior_brokerage = sum(
+            dec(event.get("charges", {}).get("brokerage_inr", 0))
+            for event in self.state["events"]
+            if event.get("kind") == "SIMULATED_FILL"
+            and event.get("order_id") == order["id"])
+        prior_notional = sum(
+            dec(event["notional_inr"]) for event in self.state["events"]
+            if event.get("kind") == "SIMULATED_FILL"
+            and event.get("order_id") == order["id"])
+
+        def _fees_for(approved_qty):
+            calculated = executed_order_fees(
+                self.state, order, approved_qty, px, now,
+                self.settings.get("cost_schedule"),
+                prior_brokerage=prior_brokerage,
+                prior_notional=prior_notional,
+                first_fill=order["filled_quantity"] == 0,
+                fallback_bps=self.settings.get("modeled_cost_bps_per_side"),
+                fallback_fixed=self.settings.get("fixed_fee_inr_per_fill"))
+            return calculated, dec(calculated["total_inr"])
+
         gross = money(px * qty)
-        if self.settings.get("cost_schedule"):
-            from .paper_costs import fill_charges
-            prior_brokerage = sum(dec(row.get("charges", {}).get("brokerage_inr", 0))
-                                  for row in self.state["events"]
-                                  if row["kind"] == "SIMULATED_FILL" and
-                                  row["order_id"] == order["id"])
-            prior_notional = sum(dec(row["notional_inr"])
-                                 for row in self.state["events"]
-                                 if row["kind"] == "SIMULATED_FILL" and
-                                 row["order_id"] == order["id"])
-            charges = fill_charges(self.settings["cost_schedule"], order["side"], gross,
-                                   prior_brokerage, order["filled_quantity"] == 0,
-                                   prior_notional)
-            fee = dec(charges["total_inr"])
-        else:
-            fee = money(gross * dec(self.settings["modeled_cost_bps_per_side"]) / 10000 +
-                        dec(self.settings["fixed_fee_inr_per_fill"]))
-            charges = {"other_inr": float(fee), "total_inr": float(fee)}
+        charges, fee = _fees_for(qty)
         if order["side"] == "BUY" and self.state.get(
                 "account_kind") == "OVERNIGHT_PAPER":
             from .strategy_contracts import CANDIDATES
@@ -502,19 +513,7 @@ class LocalPaperBroker:
                     if permitted < qty:
                         qty = permitted
                         gross = money(px * qty)
-                        if self.settings.get("cost_schedule"):
-                            charges = fill_charges(
-                                self.settings["cost_schedule"], "BUY", gross,
-                                prior_brokerage, order["filled_quantity"] == 0,
-                                prior_notional)
-                            fee = dec(charges["total_inr"])
-                        else:
-                            fee = money(
-                                gross * dec(self.settings[
-                                    "modeled_cost_bps_per_side"]) / 10000 +
-                                dec(self.settings["fixed_fee_inr_per_fill"]))
-                            charges = {"other_inr": float(fee),
-                                       "total_inr": float(fee)}
+                        charges, fee = _fees_for(qty)
                         second, reason = fill_room(
                             self.state, self, order, now, quote, px, qty,
                             session_root=self.settings.get("session_root", "."),
@@ -543,18 +542,7 @@ class LocalPaperBroker:
                     if allowed < qty:
                         qty = allowed
                         gross = money(px * qty)
-                        if self.settings.get("cost_schedule"):
-                            charges = fill_charges(
-                                self.settings["cost_schedule"], "BUY", gross,
-                                prior_brokerage, order["filled_quantity"] == 0,
-                                prior_notional)
-                            fee = dec(charges["total_inr"])
-                        else:
-                            fee = money(gross * dec(self.settings[
-                                "modeled_cost_bps_per_side"]) / 10000 +
-                                dec(self.settings["fixed_fee_inr_per_fill"]))
-                            charges = {"other_inr": float(fee),
-                                       "total_inr": float(fee)}
+                        charges, fee = _fees_for(qty)
                         second, reason = swing_room(
                             self.state, self, order, now, quote, px, qty,
                             session_root=self.settings.get("session_root", "."),
@@ -578,18 +566,7 @@ class LocalPaperBroker:
                 if admitted < qty:
                     qty = admitted
                     gross = money(px * qty)
-                    if self.settings.get("cost_schedule"):
-                        charges = fill_charges(
-                            self.settings["cost_schedule"], "BUY", gross,
-                            prior_brokerage, order["filled_quantity"] == 0,
-                            prior_notional)
-                        fee = dec(charges["total_inr"])
-                    else:
-                        fee = money(
-                            gross * dec(self.settings["modeled_cost_bps_per_side"]) /
-                            10000 + dec(self.settings["fixed_fee_inr_per_fill"]))
-                        charges = {"other_inr": float(fee),
-                                   "total_inr": float(fee)}
+                    charges, fee = _fees_for(qty)
                     second, reason = orb_room(
                         self.state, order, now, px, fee,
                         cost_schedule=self.settings.get("cost_schedule"))
@@ -829,6 +806,9 @@ class LocalPaperBroker:
                     max_loss_inr=float(risk_increment) if order["side"] == "BUY" else 0.0,
                     quote_provider=quote["provider"], quote_at=quote["time"],
                     **book_record,
+                    **({"stage5_execution_fee_policy": order[
+                        "stage5_execution_fee_policy"]} if order.get(
+                            "stage5_execution_fee_policy") else {}),
                     **({"liquidity_model": "TOP_OF_BOOK_CAPPED"} if strict_intraday else {}),
                     remaining=order["quantity"] - order["filled_quantity"])
         return {"order_id": order["id"], "ticker": order["ticker"], "side": order["side"],
