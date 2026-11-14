@@ -45,13 +45,18 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     fetch = history_fetcher if history_fetcher is not None else feeder.fetch_daily_history
     flags = load_eligibility(root, as_of, symbols, now=clock)
     index_doc = fetch("^NIFTY500", as_of)
-    index_bars = index_doc["bars"] if isinstance(index_doc, dict) else index_doc
+    if not isinstance(index_doc, dict) or index_doc.get("provider") != "UPSTOX":
+        raise MomentumError("NIFTY500_BENCHMARK_SOURCE_UNVERIFIED")
+    index_bars = index_doc["bars"]
     histories = {}
     missing = {}
     for ticker in symbols:
         try:
             doc = fetch(ticker, as_of)
-            histories[ticker] = doc["bars"] if isinstance(doc, dict) else doc
+            if (not isinstance(doc, dict) or
+                    doc.get("provider") not in ("UPSTOX", "FYERS", "NSE")):
+                raise MomentumError("NONBROKER_DAILY_HISTORY_UNVERIFIED")
+            histories[ticker] = doc["bars"]
         except (KeyError, TypeError, ValueError, OSError, IndexError) as exc:
             missing[ticker] = type(exc).__name__
     # No guessed/mixed source days. An incomplete symbol cannot be allowed as
@@ -68,7 +73,10 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         name = position["ticker"]
         if name not in histories:
             doc = fetch(name, as_of)
-            histories[name] = doc["bars"] if isinstance(doc, dict) else doc
+            if (not isinstance(doc, dict) or
+                    doc.get("provider") not in ("UPSTOX", "FYERS", "NSE")):
+                raise MomentumError("HELD_MARK_PROVIDER_UNVERIFIED")
+            histories[name] = doc["bars"]
         close = histories[name][-1]
         if close["date"] != as_of.isoformat():
             raise MomentumError("HELD_POSITION_MARK_NOT_AS_OF")
