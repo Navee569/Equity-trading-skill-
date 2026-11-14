@@ -20,32 +20,51 @@ from .gemini_point3_signal_research import (
 )
 
 
+class PositionCycleCursor:
+    """One chronological scan for every horizon, not O(sessions x fills)."""
+
+    def __init__(self, evidence, label, horizon):
+        self.events=[r for r in evidence.validated_fills(label)
+                     if r["horizon"]==horizon]
+        self.offset=0
+        self.last=None
+        self.cycles={}
+
+    def before(self, until):
+        if self.last is not None and until<self.last:
+            fail("EXIT_CYCLE_DECISION_MOVED_BACKWARD")
+        while self.offset<len(self.events):
+            row=self.events[self.offset]
+            if clock(row["timestamp"])>=until:
+                break
+            self.offset+=1
+            ticker=row["ticker"]
+            record=self.cycles.get(ticker)
+            if row["side"]=="BUY":
+                if record is None:
+                    record={
+                        "ticker":ticker,
+                        "opened_at":row["timestamp"],
+                        "initial_fill_inr":row["price_inr"],
+                        "source_buy_signal_session":row["signal_session"],
+                        "quantity":0,"buy_fills":0,
+                    }
+                    self.cycles[ticker]=record
+                record["quantity"]+=row["quantity"]
+                record["buy_fills"]+=1
+            else:
+                if record is None or record["quantity"]<row["quantity"]:
+                    fail("SELL_BEFORE_AUDITABLE_HISTORICAL_BUY")
+                record["quantity"]-=row["quantity"]
+                if record["quantity"]==0:
+                    del self.cycles[ticker]
+        self.last=until
+        return {ticker:dict(value) for ticker,value in self.cycles.items()}
+
+
 def _position_cycles(evidence, label, horizon, until):
-    """Open stock cycles from only earlier genuine-paper historical fills."""
-    cycles={}
-    for row in evidence.validated_fills(label):
-        if row["horizon"]!=horizon or clock(row["timestamp"])>=until:
-            continue
-        ticker=row["ticker"]
-        record=cycles.get(ticker)
-        if row["side"]=="BUY":
-            if record is None:
-                record={
-                    "ticker":ticker,
-                    "opened_at":row["timestamp"],
-                    "initial_fill_inr":row["price_inr"],
-                    "source_buy_signal_session":row["signal_session"],
-                    "quantity":0,"buy_fills":0}
-                cycles[ticker]=record
-            record["quantity"]+=row["quantity"]
-            record["buy_fills"]+=1
-        else:
-            if record is None or record["quantity"]<row["quantity"]:
-                fail("SELL_BEFORE_AUDITABLE_HISTORICAL_BUY")
-            record["quantity"]-=row["quantity"]
-            if record["quantity"]==0:
-                del cycles[ticker]
-    return cycles
+    """One-shot helper for tests; running audits use persistent cursors."""
+    return PositionCycleCursor(evidence,label,horizon).before(until)
 
 
 def _entry_source(signals, label, horizon, position):
@@ -94,6 +113,10 @@ def recalculate_exit_signals(data, generated, evidence):
     verified={label:{h:[] for h in (
         "swing","positional","intraday")} for label in ("baseline","gemini")}
     trail={}
+    cursors={
+        (label,horizon):PositionCycleCursor(evidence,label,horizon)
+        for label in ("baseline","gemini")
+        for horizon in ("swing","positional")}
     for d in data.sessions:
         if data.kind[d]!="NORMAL":
             continue
@@ -101,7 +124,7 @@ def recalculate_exit_signals(data, generated, evidence):
         members=set(data.members_at(cutoff))
         for label in ("baseline","gemini"):
             for horizon in ("swing","positional"):
-                cycles=_position_cycles(evidence,label,horizon,cutoff)
+                cycles=cursors[(label,horizon)].before(cutoff)
                 for ticker,position in sorted(cycles.items()):
                     source=_entry_source(generated,label,horizon,position)
                     opened=clock(position["opened_at"])
@@ -204,7 +227,8 @@ def recalculate_exit_signals(data, generated, evidence):
     return verified
 
 
-def _intraday_exit_rationale(data, generated, evidence, label, row):
+def _intraday_exit_rationale(data, generated, evidence, label, row,
+                             cursor):
     """Independent quote-time ORB catastrophe/target or regular flat proof.
 
     This does NOT claim a broker fill. Actual SELL execution still requires
@@ -213,7 +237,7 @@ def _intraday_exit_rationale(data, generated, evidence, label, row):
     when=clock(row["timestamp"])
     if data.kind.get(when.date())!="NORMAL":
         return None
-    open_cycles=_position_cycles(evidence,label,"intraday",when)
+    open_cycles=cursor.before(when)
     holding=open_cycles.get(row["ticker"])
     if not holding or holding["quantity"]<row["quantity"]:
         return None
@@ -263,6 +287,9 @@ def audit_sell_causality(data, generated, evidence):
     exits=recalculate_exit_signals(data,generated,evidence)
     matched=[]
     unexplained=[]
+    intraday_cursors={
+        label:PositionCycleCursor(evidence,label,"intraday")
+        for label in ("baseline","gemini")}
     for label in ("baseline","gemini"):
         for row in evidence.validated_fills(label):
             if row["side"]!="SELL":
@@ -270,7 +297,8 @@ def audit_sell_causality(data, generated, evidence):
             when=clock(row["timestamp"])
             if row["horizon"]=="intraday":
                 observed=_intraday_exit_rationale(
-                    data,generated,evidence,label,row)
+                    data,generated,evidence,label,row,
+                    intraday_cursors[label])
                 if observed is not None:
                     exits[label]["intraday"].append(observed)
             candidates=[
