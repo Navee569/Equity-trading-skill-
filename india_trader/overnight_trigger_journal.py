@@ -155,8 +155,7 @@ def _event_for(position, strategy, quote, received, running_high):
     from .strategy_contracts import CANDIDATES
     if (strategy == "positional" and
             position.get("strategy_version") == CANDIDATES["positional"]):
-        # Never generate tick-derived normal exits for a daily-close strategy.
-        return None
+        return None  # no ordinary live positional exit
     if not isinstance(position, dict) or position.get('ticker') != quote['ticker']:
         return None
     if _instant(position['opened_at']) > _instant(quote['time']):
@@ -164,12 +163,17 @@ def _event_for(position, strategy, quote, received, running_high):
     prior_high = float(position['high_water_inr'])
     if not math.isfinite(running_high) or running_high < prior_high:
         raise JournalError('invalid recovered trailing high')
-    stop = max(float(position['stop_inr']),
-               float(position.get('trailing_stop_inr', position['stop_inr'])),
-               round(running_high * (1 - TRAILING_PCT / 100), 2))
+    donchian = (strategy == 'swing' and
+                position.get('strategy_version') == CANDIDATES['swing'])
+    stop = (float(position['catastrophe_stop_inr']) if donchian else
+            max(float(position['stop_inr']),
+                float(position.get('trailing_stop_inr', position['stop_inr'])),
+                round(running_high * (1 - TRAILING_PCT / 100), 2)))
     bid = float(quote['bid'])
     if bid <= stop:
-        reason = 'STOP_OR_TRAIL'
+        reason = 'SWING_CATASTROPHE' if donchian else 'STOP_OR_TRAIL'
+    elif donchian:
+        return None  # no intraday normal stop, target or T1
     elif strategy == 'swing' and position.get('target_inr') is not None and (
             bid >= float(position['target_inr'])):
         reason = 'TARGET'
@@ -190,7 +194,7 @@ def _event_for(position, strategy, quote, received, running_high):
         'reason': reason, 'provider': quote['provider'],
         'source_quote_at': quote['time'], 'received_at': received.isoformat(),
         'observed_bid': bid, 'observed_high_water': running_high,
-        'trigger_level': (stop if reason == 'STOP_OR_TRAIL' else
+        'trigger_level': (stop if reason in ('STOP_OR_TRAIL', 'SWING_CATASTROPHE') else
                           float(position['target_inr']) if reason == 'TARGET' else
                           float(position['t1_inr'])),
         'orders_possible': False,
@@ -373,7 +377,8 @@ def pending_crossings(state_dir, strategy, position, now):
                         row['orders_possible'] is not False or
                         row['evidence_kind'] != 'TRIGGER_ONLY_NOT_EXECUTABLE' or
                         row['provider'] not in ('UPSTOX', 'FYERS') or
-                        row['reason'] not in ('STOP_OR_TRAIL', 'TARGET', 'TARGET_T1') or
+                        row['reason'] not in ('STOP_OR_TRAIL', 'TARGET', 'TARGET_T1',
+                                              'SWING_CATASTROPHE') or
                         source < _instant(position['opened_at']) or
                         not timedelta(0) <= received - source <= MAX_QUOTE_AGE or
                         not timedelta(0) <= now - received <= MAX_REPLAY_AGE):
