@@ -71,8 +71,12 @@ def _scan(root,strategy,config,now,manager=None,history_fetcher=None,*,as_of=Non
     from .nifty500_universe import current_nifty500_master
     members = current_nifty500_master(root, now=now)
     from .strategy_contracts import CANDIDATES
-    if (strategy == "positional" and
-            held.get("active_strategy_version") == CANDIDATES["positional"]):
+    if ((strategy == "positional" and
+            held.get("active_strategy_version") == CANDIDATES["positional"]) or
+        (strategy == "swing" and
+            held.get("active_strategy_version") == CANDIDATES["swing"])):
+        # Both new profiles research every verified Nifty 500 member, never
+        # a user-configured two-ticker legacy sublist.
         eligible = sorted(members)
     else:
         eligible = [ticker for ticker in config["symbols"] if ticker in members]
