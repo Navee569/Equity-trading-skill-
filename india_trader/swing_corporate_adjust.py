@@ -14,6 +14,7 @@ silently "fix" shares using an approximate ratio.
 from __future__ import annotations
 
 import argparse
+import copy
 from datetime import datetime, time
 from decimal import Decimal
 from fractions import Fraction
@@ -175,7 +176,10 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
         return {"status": "SWING_ACCOUNT_NOT_INITIALIZED", "paper_only": True}
     with _state_lock(path):
         state = _load(path, "swing")
-        holdings = [p for p in state["positions"]
+        # Work on a private copy: a later symbol's source failure must
+        # discard ALL earlier symbol adjustments from this attempted pass.
+        working = copy.deepcopy(state)
+        holdings = [p for p in working["positions"]
                     if p.get("strategy_version") == CANDIDATES["swing"]]
         if not holdings:
             return {"status": "NO_DONCHIAN_HOLDINGS", "paper_only": True}
@@ -191,7 +195,8 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                     source.get("sha256"), str) or len(source["sha256"]) != 64 or (
                     set(source.get("stocks", {})) != set(tickers)):
                 raise CorporateNormalizationError("CORPORATE_OFFICIAL_SOURCE_UNVERIFIED")
-            token = get_credential("UPSTOX_ANALYTICS_TOKEN")
+            token = get_credential(
+                "UPSTOX_ANALYTICS_TOKEN", root=root, now=clock)
             if not token and upstox_fetch is None:
                 raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
             outcome = []
@@ -223,17 +228,17 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                 approved = {**official_action, "sha256": source["sha256"],
                             "kind": kind}
                 outcome.append(apply(
-                    state, next(p for p in holdings if p["ticker"] == ticker),
+                    working, next(p for p in holdings if p["ticker"] == ticker),
                     when=clock, official=approved,
                     provider_sha256=parsed["response_sha256"], factor=factor))
-            state["swing_corporate_preopen"] = {
+            working["swing_corporate_preopen"] = {
                 "date": clock.date().isoformat(),
                 "checked_at": clock.isoformat(),
                 "nse_sha256": source["sha256"],
                 "outcomes": outcome, "status": "VERIFIED",
                 "paper_only": True,
             }
-            _save(path, state)
+            _save(path, working)
             return {"status": "VERIFIED", "outcomes": outcome,
                     "paper_only": True}
         except (ValueError, TypeError, KeyError, OSError) as exc:
