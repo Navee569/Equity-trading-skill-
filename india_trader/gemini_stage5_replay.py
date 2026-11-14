@@ -269,6 +269,15 @@ def _checked_fill_reservations(row):
     if (amounts["own_remaining_after_fill_inr"] >
             amounts["own_reserved_before_fill_inr"]):
         _fail("RESERVATION_INCREASES_AFTER_EXECUTED_BUY")
+    # The source's original simulated fill cannot have spent more cash
+    # than was actually in its locked paper ledger, even before accounting
+    # for the real fee. This is independent from our stress-scenario cash.
+    min_original_outflow = rup(D(row["price_inr"])*row["quantity"])
+    if (amounts["cash_before_inr"] <
+            min_original_outflow +
+            amounts["other_orders_reserved_inr"] +
+            amounts["own_remaining_after_fill_inr"]):
+        _fail("ORIGINAL_BUY_FILL_RESERVATION_CASH_PROOF_INCONSISTENT")
     return amounts
 
 
