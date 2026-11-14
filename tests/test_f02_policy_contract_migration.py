@@ -341,3 +341,32 @@ def test_migration_output_path_symlink_parent_refused(tmp_path):
     alias.symlink_to(real,target_is_directory=True)
     with pytest.raises(PolicyMigrationError,match="SYMLINK"):
         migrate_file(alias,"swing",apply=True,now=AT)
+
+
+def test_new_protective_sell_from_old_staged_plan_on_v2_position():
+    state=make_state("swing")
+    migrate_policy_metadata(state,now=AT)
+    position={"ticker":"TEST.NS","quantity":10,"signal_id":"live-new",
+              "strategy_version":CANDIDATES["swing"],
+              "contract_schema_version":2,
+              "cost_policy_version":POLICY}
+    stamp(position,"swing")
+    state["positions"].append(position)
+    original=deepcopy(position)
+    staged={
+        "id":"SWINGM|old-plan-new-sell","ticker":"TEST.NS",
+        "side":"SELL","quantity":5,"reserved_inr":0,
+        "signal_id":"live-new","source_strategy":"swing",
+        "reason":"EOD_SWING_ATR_TRAIL_EXIT",
+        "strategy_version":CANDIDATES["swing"],
+    }
+    stamp(staged,"swing")  # older, first-stage candidate plan contract
+    assert staged["cost_policy_version"]=="delivery-cost-gemini-v1"
+    effective=LocalPaperBroker(state,{}).submit(staged,AT)
+    assert effective["source_planned_cost_policy_version"]==(
+        "delivery-cost-gemini-v1")
+    assert effective["cost_policy_version"]==POLICY
+    assert effective["contract_schema_version"]==2
+    assert effective["stage5_execution_fee_policy"]==POLICY
+    assert state["events"][-1]["cost_policy_version"]==POLICY
+    assert position==original
