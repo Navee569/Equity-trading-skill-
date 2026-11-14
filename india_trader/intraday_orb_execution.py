@@ -192,7 +192,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         # brokerage caps and paise rounding apply to order notional.
         estimated_fee = dec(anticipated_fees(
             state, "intraday", PROFILE, "BUY", ticker,
-            qty_hint, worst, current, lifecycle.cfg["cost_schedule"]
+            qty_hint, fee_ceiling_price, current, lifecycle.cfg["cost_schedule"]
         )["total_inr"])
         order = {
             "id": "BUY|" + clean["candidate_id"],
@@ -215,7 +215,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             "execution_model": "INTRADAY_ORB_GEMINI_PAPER",
             "source_index_sha256": watch["index_sha256"],
             "source_signal_close": expected["signal_close"],
-            "max_fill_price_inr": float(money(worst*Decimal("1.0025"))),
+            "max_fill_price_inr": float(fee_ceiling_price),
             "risk_cap_inr": float(
                 money(MAX_TRADE_RISK*(dec(state["cash_inr"])+sum(
                     dec(state["last_marks"][p["ticker"]]["price_inr"]) *
@@ -233,7 +233,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         qty = min(qty_hint, allowed)
         estimated_fee = dec(anticipated_fees(
             state, "intraday", PROFILE, "BUY", ticker,
-            qty, worst, current, lifecycle.cfg["cost_schedule"]
+            qty, fee_ceiling_price, current, lifecycle.cfg["cost_schedule"]
         )["total_inr"])
         exact_room, exact_reason = risk_room(
             state, order, current, worst, estimated_fee,
