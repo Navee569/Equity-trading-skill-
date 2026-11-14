@@ -191,3 +191,71 @@ def test_mixed_legacy_and_stage5_fills_same_order_fail_closed():
     with pytest.raises(CostEvidenceError, match="FEE_MODEL_CHANGED_WITHIN"):
         post(doc, order, 1, 100)
     assert len(doc["events"]) == 1
+
+
+def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
+    """True submit -> fill -> portfolio P&L, mocking only strategy eligibility."""
+    from unittest.mock import patch
+    from india_trader.paper_lifecycle import _blank
+    from india_trader.paper_accounting import reconcile
+
+    ledger = _blank({"initial_capital_inr": 100000})
+    ledger.update({
+        "account_kind": "OVERNIGHT_PAPER",
+        "overnight_strategy": "positional",
+        "portfolio_id": "overnight-positional",
+        "active_strategy_version": CANDIDATES["positional"],
+    })
+    settings = {
+        "flat_by_ist": "OVERNIGHT_HOLD",
+        "max_volume_participation_pct": 10,
+        "slippage_bps_per_side": 0,
+        "cost_schedule": DELIVERY_SCHEDULE,
+    }
+    broker = LocalPaperBroker(ledger, settings)
+    buy = {
+        **submitted("positional", "BUY", oid="stage5-buy"),
+        "instrument_id": "NSE:TEST-EQ", "sector": "TEST_SECTOR",
+        "signal_id": "stage5-signal", "reason": "MOMENTUM_BUY",
+        "reserve_per_share_inr": 150.0,
+        "max_fill_price_inr": 105.0, "risk_cap_inr": 5000.0,
+        "stop_inr": 80.0, "target_inr": None,
+        "source_date": "2026-11-13",
+    }
+    # A separate Stage-2 test suite proves the independent fill-time caps.
+    # Here, only that eligibility check is mocked, never broker or fee logic.
+    buy = broker.submit(buy, AT)
+    assert buy[EVENT_FIELD] == POLICY
+    with patch("india_trader.positional_momentum_entry.fill_room",
+               return_value=(10, "READY")):
+        bought = broker.fill(
+            buy, AT, {"ticker": "TEST.NS", "provider": "UPSTOX",
+                      "time": AT.isoformat(), "price": 100.0},
+            10000, AT.isoformat())
+    assert bought is not None
+    assert bought["charges"]["brokerage_inr"] == 20
+    original_entry_fee = bought["fee_inr"]
+    assert ledger["positions"][0]["quantity"] == 10
+
+    sell_clock = AT + timedelta(minutes=3)
+    sell = broker.submit({
+        "id": "stage5-sell", "ticker": "TEST.NS", "side": "SELL",
+        "quantity": 10, "reserved_inr": 0.0,
+        "signal_id": "stage5-signal", "source_strategy": "positional",
+        "reason": "EOD_STRUCTURAL_STOP",
+        "instrument_id": "NSE:TEST-EQ", "risk_fingerprint": "exit1",
+    }, sell_clock)
+    assert sell[EVENT_FIELD] == POLICY
+    sold = broker.fill(
+        sell, sell_clock,
+        {"ticker": "TEST.NS", "provider": "UPSTOX",
+         "time": sell_clock.isoformat(), "price": 110.0},
+        10000, sell_clock.isoformat())
+    assert sold is not None
+    assert sold["charges"]["dp_inr"] == 20
+    assert sold["charges"]["brokerage_inr"] == 20
+    assert not ledger["positions"]
+    assert ledger["trades"][0]["net_pnl_inr"] == round(
+        100 - original_entry_fee - sold["fee_inr"], 2)
+    assert ledger["events"][-1][EVENT_FIELD] == POLICY
+    assert reconcile(ledger)["cash_inr"] == ledger["cash_inr"]
