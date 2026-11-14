@@ -15,7 +15,8 @@ from india_trader.positional_momentum import PROFILE, rank
 from india_trader.positional_momentum_entry import (
     MorningEntryError, terminal_exit, window_ok)
 from india_trader.positional_momentum_eod import decisions, structural_reason
-from india_trader.positional_momentum_scan import recoverable_month_end
+from india_trader.positional_momentum_scan import (
+    recoverable_month_end, recoverable_completed_month_end, screen)
 DAY = date(2026, 11, 13)
 
 
@@ -67,6 +68,48 @@ class MonthlyHolidayReplayTests(TestCase):
         self.assertIsNone(
             recoverable_month_end(
                 datetime(2026, 11, 4, 16, 59, tzinfo=IST)))
+
+    @patch("india_trader.positional_momentum_scan.trading_day")
+    def test_universe_worker_completed_day_recovers_next_morning(self, calendar):
+        calendar.side_effect = self.weekday
+        self.assertEqual(recoverable_completed_month_end(
+            date(2026, 10, 30),
+            now=datetime(2026, 10, 31, 1, 0, tzinfo=IST)),
+            date(2026, 10, 30))
+        self.assertEqual(recoverable_completed_month_end(
+            date(2026, 11, 2),
+            now=datetime(2026, 11, 3, 1, 0, tzinfo=IST)),
+            date(2026, 10, 30))
+        self.assertIsNone(recoverable_completed_month_end(
+            date(2026, 11, 5),
+            now=datetime(2026, 11, 6, 1, 0, tzinfo=IST)))
+
+    @patch("india_trader.positional_momentum_scan.is_month_end", return_value=True)
+    @patch("india_trader.positional_momentum_scan.load_eligibility")
+    @patch("india_trader.positional_momentum_scan.momentum_report")
+    def test_research_after_midnight_is_a_completed_source_day(
+            self, report, audit, month_end):
+        ticker = "TEST1.NS"
+        source = date(2026, 10, 30)
+        audit.return_value = {ticker: {
+            "as_of": source.isoformat(), "adjusted_prices_verified": True}}
+        report.return_value = {
+            "as_of": source.isoformat(), "status": "SCANNED",
+            "proposals": [], "orders_possible": False,
+        }
+        def historical(name, day):
+            return {"provider": "UPSTOX",
+                    "bars": [{"date": day.isoformat(), "close": 250.0}]}
+        result = screen(
+            [ticker], root=".",
+            now=datetime(2026, 10, 31, 1, 0, tzinfo=IST),
+            as_of=source, manager=object(), history_fetcher=historical,
+            paper_snapshot={
+                "active_strategy_version": PROFILE,
+                "position_records": [], "cash": 100000.0,
+            })
+        self.assertEqual(result["status"], "SCANNED")
+        report.assert_called_once()
 
     @patch("india_trader.positional_momentum_scan.trading_day")
     def test_catchup_skips_exchange_holidays(self, calendar):
@@ -216,6 +259,21 @@ class RiskIntentReplayTests(TestCase):
             quantity=20, evidence_date="2026-11-16")
         self.assertNotEqual(first["id"], second["id"])
         self.assertEqual(len(ledger["orders"]), 2)
+
+    def test_terminal_sell_supersedes_pending_partial_risk_trim(self):
+        ledger = {"orders": []}
+        broker = self.FakeBroker(ledger)
+        pos = self.position()
+        initial = datetime(2026, 11, 13, 18, 30, tzinfo=IST)
+        prior = terminal_exit(ledger, pos, initial, broker, "EOD_REGIME_TRIM",
+                              quantity=30, evidence_date="2026-11-13")
+        full = terminal_exit(
+            ledger, pos, initial + timedelta(days=3), broker,
+            "EOD_STRUCTURAL_STOP", quantity=100,
+            evidence_date="2026-11-16")
+        self.assertEqual(prior["status"], "CANCELLED")
+        self.assertEqual(full["quantity"], 100)
+        self.assertEqual(full["reason"], "EOD_STRUCTURAL_STOP")
 
     def test_new_eod_replaces_smaller_unfilled_risk_reduction(self):
         ledger = {"orders": []}
