@@ -92,14 +92,29 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
         unavailable = []
         from .strategy_contracts import CANDIDATES
         momentum_plan = None
+        independent = {"exits": [], "missing_daily_tickers": [],
+                       "missing_eligibility_tickers": [],
+                       "membership_unavailable": False}
         if strategy == "positional" and any(
                 p.get("strategy_version") == CANDIDATES["positional"]
                 for p in state["positions"]):
-            from .positional_momentum_eod import verified_daily_decisions
+            from .positional_momentum_eod import (
+                verified_daily_decisions,
+                independently_verified_structural_exits)
+            independent = independently_verified_structural_exits(
+                root, state, feed, cutoff, clock)
+            unavailable.extend(independent["missing_daily_tickers"])
+            unavailable.extend(independent["missing_eligibility_tickers"])
+            if independent["membership_unavailable"]:
+                unavailable.extend(p["ticker"] for p in state["positions"]
+                                   if p.get("strategy_version") ==
+                                      CANDIDATES["positional"])
             try:
                 momentum_plan = verified_daily_decisions(
                     root, state, feed, cutoff, clock)
             except (ValueError, TypeError, OSError, KeyError):
+                # No benchmark proof: risk-off trim is unknown, but already
+                # verified held-stock structural exits MUST still be queued.
                 unavailable.extend(p["ticker"] for p in state["positions"]
                                    if p.get("strategy_version") ==
                                       CANDIDATES["positional"])
@@ -143,22 +158,27 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                 unavailable.append(ticker)
         if momentum_plan is not None:
             unavailable.extend(momentum_plan.get("surveillance_missing_tickers", []))
-            for action in momentum_plan["exits"]:
-                position = next((p for p in state["positions"]
-                                 if p["ticker"] == action["ticker"]), None)
-                if position is not None:
-                    confirmed.append({
-                        "ticker": position["ticker"],
-                        "signal_id": position["signal_id"],
-                        "opened_at": position["opened_at"],
-                        "reason": action["source_action"],
-                        "quantity": action["quantity"],
-                        "stop_inr": position.get("stop_inr"),
-                        "reference_close_inr": None,
-                        "provider": "COMPLETED_UPSTOX_EOD",
-                        "source_date": cutoff.isoformat(),
-                        "evidence_kind": "COMPLETED_EOD_ONLY",
-                    })
+        # Structural evidence takes precedence over any regime trim for
+        # the same ticker; do not submit conflicting SELL intents.
+        selected = {a["ticker"]: a for a in (
+            momentum_plan["exits"] if momentum_plan else [])}
+        selected.update({a["ticker"]: a for a in independent["exits"]})
+        for action in selected.values():
+            position = next((p for p in state["positions"]
+                             if p["ticker"] == action["ticker"]), None)
+            if position is not None:
+                confirmed.append({
+                    "ticker": position["ticker"],
+                    "signal_id": position["signal_id"],
+                    "opened_at": position["opened_at"],
+                    "reason": action["source_action"],
+                    "quantity": action["quantity"],
+                    "stop_inr": position.get("stop_inr"),
+                    "reference_close_inr": None,
+                    "provider": action.get("provider", "COMPLETED_UPSTOX_EOD"),
+                    "source_date": cutoff.isoformat(),
+                    "evidence_kind": "COMPLETED_EOD_ONLY",
+                })
         broker = LocalPaperBroker(state, {
             **_broker_settings(state), "intraday_book_required": True,
             "max_quote_age_seconds": 30,
