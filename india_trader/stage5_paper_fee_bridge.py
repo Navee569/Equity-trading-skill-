@@ -35,14 +35,17 @@ def mark_new_order(state, order, when):
     schedule on every later partial fill. A later SELL is a distinct order and
     can use the current policy without rewriting the position's BUY fees.
     """
-    _paper(state)
     horizon = horizon_for_ledger(state)
-    timestamp = when.isoformat() if isinstance(when, datetime) else when
-    at = _time(timestamp)
     if EVENT_FIELD in order:
         raise CostEvidenceError("EXTERNALLY_SUPPLIED_EFFECTIVE_FEE_MARKER")
-    if (order.get("strategy_version") == CANDIDATES[horizon] and
-            at.date() >= EFFECTIVE):
+    # Leave the legacy submit contract byte-for-byte identical: this F01
+    # safety check is intentionally scoped to new Gemini orders only.
+    if order.get("strategy_version") != CANDIDATES[horizon]:
+        return order
+    _paper(state)
+    timestamp = when.isoformat() if isinstance(when, datetime) else when
+    at = _time(timestamp)
+    if at.date() >= EFFECTIVE:
         order[EVENT_FIELD] = POLICY
     return order
 
