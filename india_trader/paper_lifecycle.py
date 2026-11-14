@@ -1206,10 +1206,13 @@ class PaperLifecycle:
             unrealized = Decimal(0)
             for position in state["positions"]:
                 last_mark = dec(marks[position["ticker"]]["price_inr"])
+                pending_fee_order = broker.pending(position["ticker"], "SELL")
                 exit_charge = dec(anticipated_fees(
                     state, "intraday", position["strategy_version"], "SELL",
                     position["ticker"], position["quantity"], last_mark,
-                    valuation_at, self.cfg["cost_schedule"])["total_inr"])
+                    valuation_at, self.cfg["cost_schedule"],
+                    existing_order=(pending_fee_order[0]
+                                    if pending_fee_order else None))["total_inr"])
                 unrealized += (
                     money(last_mark * position["quantity"] -
                           dec(position.get(
