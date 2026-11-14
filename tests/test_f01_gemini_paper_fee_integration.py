@@ -306,3 +306,22 @@ def test_missing_old_dp_components_never_block_new_protective_sell():
         DELIVERY_SCHEDULE)
     assert fee["dp_inr"] == 20
     assert doc["events"] == [old]
+
+
+def test_older_quote_preview_conservatively_includes_dp_not_future_fill():
+    doc = state("positional")
+    # Quote sampled just before an independently completed paper SELL was
+    # posted. A preview must not treat the later event as earlier DP proof.
+    doc["events"].append({
+        "kind": "SIMULATED_FILL", "order_id": "completed",
+        "ticker": "TEST.NS",
+        "at": (AT + timedelta(seconds=2)).isoformat(),
+        "quantity": 1, "fill_price_inr": 100,
+        "notional_inr": 100,
+        "charges": {"dp_inr": 20, "total_inr": 20},
+    })
+    quoted = anticipated_fees(
+        doc, "positional", CANDIDATES["positional"], "SELL",
+        "TEST.NS", 5, 100, AT, DELIVERY_SCHEDULE)
+    assert quoted["dp_inr"] == 20
+    assert len(doc["events"]) == 1
