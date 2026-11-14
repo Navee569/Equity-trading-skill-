@@ -450,14 +450,15 @@ class ContinuousMarketEngine:
                 verified = load(root, now, current_nifty500_master(root, now=now))
                 selected = next(row for row in verified["watchlist"]
                                 if row["ticker"] == ticker)
-                entry_quote(
-                    quote, now=now, expected=ticker,
-                    previous_close=selected["prev_close"],
-                    verified_normal=isinstance(proof, dict) and
-                    proof.get("kind") == "NORMAL")
                 gemini = first_signal(
                     five["bars"], now, session_normal=bool(
                         isinstance(proof, dict) and proof.get("kind") == "NORMAL"))
+                entry_quote(
+                    quote, now=now, expected=ticker,
+                    previous_close=selected["prev_close"],
+                    opening_price=gemini["session_open_price"],
+                    verified_normal=isinstance(proof, dict) and
+                    proof.get("kind") == "NORMAL")
                 result5 = {
                     "status": "TRIGGERED", "level": gemini["or_high"],
                     "range_low": gemini["or_low"], "last_close":
@@ -535,6 +536,7 @@ class ContinuousMarketEngine:
                     "market_regime": verified["market"],
                     "nifty500_top25_verified": True,
                     "prior_close": selected["prev_close"],
+                    "session_open_price": gemini["session_open_price"],
                     "sector": selected["sector"],
                 })
             from .strategy_contracts import stamp
