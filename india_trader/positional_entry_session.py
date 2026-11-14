@@ -6,7 +6,7 @@ It never computes Clenow rankings or changes weekly rebalance rules.
 """
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from .auto_paper_broker import dec, money
@@ -24,10 +24,44 @@ MODEL = "NEXT_SESSION_INTRADAY_PAPER"
 PREFIX = "POSITIONALE|"
 
 
+def _momentum_retry_days(source_day, now, root):
+    """Retry for at most three verified market sessions of the new month."""
+    from .market_scanner import trading_day
+    first = first_session(source_day, now=now, root=root)
+    days = [first]
+    cursor = first + timedelta(days=1)
+    while len(days) < 3 and cursor.month == first.month:
+        if trading_day(cursor, now=now, root=root)[0]:
+            days.append(cursor)
+        cursor += timedelta(days=1)
+        if (cursor - first).days > 15:
+            raise OvernightError("MONTHLY_RETRY_CALENDAR_UNVERIFIED")
+    return tuple(days)
+
+
 def expire_if_due(root, state, broker, now):
-    """Only the positional batch is closed; completed fills remain persisted."""
+    """Carry new monthly batch through restart until final retry closes."""
     if state.get("portfolio_id") != "overnight-positional":
         raise OvernightError("POSITIONAL_PORTFOLIO_ID_MISMATCH")
+    batch = _pending_batch(state)
+    from .positional_momentum import PROFILE
+    if batch and batch.get("strategy_version") == PROFILE:
+        from .swing_entry_session import _finish
+        account_root = _application_root(root)
+        dates = _momentum_retry_days(
+            _date(batch["source_date"]), now, account_root)
+        last = dates[-1]
+        bounds = nse_session(last, now=now, root=account_root)
+        close = bounds[1] if bounds else time(15, 30)
+        if now.date() > last or (now.date() == last and now.time() >= close):
+            _finish(state, broker, batch, now, order_prefix=PREFIX,
+                    strategy="positional")
+            batch["retry_exhausted"] = True
+            _save(root, state)
+            return {"status": batch["status"],
+                    "reason": "MONTHLY_REBALANCE_RETRY_WINDOW_EXHAUSTED",
+                    "batch_id": batch["id"], "execution_model": MODEL}
+        return None
     return _shared_expire(root, state, broker, now, strategy="positional",
                           order_prefix=PREFIX)
 
@@ -136,17 +170,39 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
     account_root = _application_root(root)
     eligible = first_session(_date(batch["source_date"]),
                              now=now, root=account_root)
-    bounds = nse_session(eligible, now=now, root=account_root)
+    valid_days = (_momentum_retry_days(
+        _date(batch["source_date"]), now, account_root) if momentum
+        else (eligible,))
+    bounds = nse_session(now.date(), now=now, root=account_root)
     if now.date() < eligible:
         return [{"status": "WAIT_NEXT_ELIGIBLE_SESSION", "batch_id": batch["id"]}]
-    if now.date() != eligible:
-        return [{"status": "NOT_ELIGIBLE_NEXT_SESSION", "batch_id": batch["id"]}]
+    if now.date() not in valid_days:
+        return [{"status": ("NOT_ELIGIBLE_MONTHLY_RETRY_SESSION" if momentum
+                            else "NOT_ELIGIBLE_NEXT_SESSION"),
+                 "batch_id": batch["id"]}]
     if _stamp(batch["source_generated_at"]) >= datetime.combine(
             eligible, time(9, 15), IST):
         return [{"status": "POSITIONAL_SOURCE_CREATED_TOO_LATE",
                  "batch_id": batch["id"]}]
 
     outcomes = []
+    fresh_flags = None
+    if momentum and now.date() != eligible:
+        try:
+            from . import swing_scan
+            from .positional_momentum import index_regime
+            from .positional_eligibility import load as load_eligibility
+            from .nifty500_universe import current_nifty500_master
+            prior_day = swing_scan._cutoff(now)
+            index_doc = manager.fetch_daily_history("^NIFTY500", prior_day)
+            if (index_doc.get("provider") != "UPSTOX" or
+                    index_regime(index_doc["bars"], prior_day)["state"] != "RISK-ON"):
+                raise OvernightError("MONTHLY_RETRY_INDEX_REGIME_BLOCKS_BUYS")
+            members = current_nifty500_master(account_root, now=now)
+            fresh_flags = load_eligibility(
+                account_root, prior_day, members, now=now)
+        except (ValueError, OSError, TypeError, KeyError, AttributeError):
+            fresh_flags = {}
     # New positions only execute within the specified 10:00-11:00 regular
     # continuous session. Existing protective SELL intents are monitored
     # independently and are never disabled by this BUY window.
@@ -166,6 +222,18 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
         if order is not None and order["status"] in ("CANCELLED", "REJECTED", "FILLED"):
             outcomes.append({"ticker": ticker, "status": order["status"]})
             continue
+        if side == "BUY" and momentum and fresh_flags is not None:
+            audited = fresh_flags.get(ticker)
+            if (not isinstance(audited, dict) or
+                    audited.get("adjusted_prices_verified") is not True or
+                    audited.get("surveillance_verified") is not True or
+                    audited.get("circuit_history_verified") is not True or
+                    audited.get("asm_stage") != 0 or
+                    audited.get("gsm_stage") != 0 or
+                    audited.get("t2t") is not False):
+                outcomes.append({"ticker": ticker,
+                                 "status": "MONTHLY_RETRY_FRESH_ELIGIBILITY_REQUIRED"})
+                continue
         if side == "BUY":
             from .nifty500_universe import current_nifty500_master
             try:
@@ -198,7 +266,7 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             outcomes.append({"ticker": ticker, "status": "TERMINAL_EXIT_BLOCKS_REENTRY"})
             continue
         current = real_clock().astimezone(IST)
-        if (current.date() != eligible or not bounds or
+        if (current.date() not in valid_days or not bounds or
                 not bounds[0] <= current.time() < bounds[1]):
             outcomes.append({"ticker": ticker, "status": "ENTRY_SESSION_CLOSED"})
             continue
@@ -300,7 +368,8 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
                                "POSITIONAL_WEEKLY_") + plan["source_action"],
                     "execution_model": MODEL,
                     "expires_at": datetime.combine(
-                        eligible, bounds[1] if bounds else time(15, 30),
+                        valid_days[-1] if momentum else eligible,
+                        bounds[1] if bounds else time(15, 30),
                         IST).isoformat(),
                     "target_is_research_only": not momentum}, current)
                 _save(root, state)
