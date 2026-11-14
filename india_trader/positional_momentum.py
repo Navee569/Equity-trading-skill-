@@ -191,7 +191,10 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
             invested += value
     target, selected = {}, []
     selection_counts = dict(sector_counts)
-    allowed_slots = count if index["state"] == "RISK-ON" else min(2, int(.4 * count))
+    # Legacy positions still occupy account slots until they exit under
+    # their own immutable policy. They cannot be displaced by this strategy.
+    risk_slots = count if index["state"] == "RISK-ON" else min(2, int(.4 * count))
+    allowed_slots = max(0, risk_slots - len(legacy))
     for ticker in sorted(active, key=lambda n: (
             known[n]["rank"] if n in known else 10**9, n)):
         row = known.get(ticker)
