@@ -209,6 +209,18 @@ class Point3Dataset:
         self._daily_cache[key]=result
         return deepcopy(result)
 
+    def source_provider(self, ticker, cutoff):
+        rows=self.daily.get(ticker)
+        if rows is None:
+            fail("NO_DATED_SOURCE_PROVIDER_FOR_STRATEGY")
+        boundary=bisect_right(self._dates[ticker],cutoff)
+        if boundary==0:
+            fail("NO_DATED_SOURCE_PROVIDER_FOR_STRATEGY")
+        provider=rows[boundary-1].get("provider")
+        if provider not in ("UPSTOX","FYERS","NSE"):
+            fail("UNVERIFIED_OR_UNSUPPORTED_DAILY_FEED_PROVIDER")
+        return provider
+
     def current_members_and_bars(self, d, decision):
         members = self.members_at(decision)
         histories = {ticker: self.bars(ticker,d,decision) for ticker in members}
@@ -318,7 +330,7 @@ class _HistoricalReadOnlyFeed:
         if end_day > self.as_of:
             fail("BASELINE_ADAPTER_FUTURE_DAILY_REQUEST")
         return {
-            "provider":"NSE",
+            "provider":self.dataset.source_provider(ticker,end_day),
             "source":"F10_EXTERNAL_REVIEWER_SIGNED_HISTORICAL_SOURCE",
             "bars":self.dataset.bars(ticker,end_day,self.decision),
             "entry_ready":False,"orders_possible":False,
@@ -592,6 +604,9 @@ def _gemini_intraday(data,session,previous,members):
     from .orb_gemini import (
         benchmark,daily_candidate,first_signal,ORBGeminiError)
     previous_decision=_at(previous)
+    for asset in ("^NIFTY500","^INDIAVIX"):
+        if data.source_provider(asset,previous)!="UPSTOX":
+            fail("STAGE4_PREMARKET_SOURCE_MUST_NOT_BE_FAKE_UPSTOX")
     market=benchmark(previous,
                      {"provider":"UPSTOX","bars":
                       data.bars("^NIFTY500",previous,previous_decision)},
@@ -603,6 +618,8 @@ def _gemini_intraday(data,session,previous,members):
         if type(proof.get("future_event_clear")) is not bool:
             fail("MISSING_DATED_NSE_CORPORATE_EVENT_CLEARANCE_STATUS")
         event={"clear":proof["future_event_clear"]}
+        if data.source_provider(ticker,previous)!="UPSTOX":
+            fail("STAGE4_DAILY_STOCK_SOURCE_NOT_ARCHIVED_UPSTOX")
         try:
             selected=daily_candidate(
                 ticker, {"provider":"UPSTOX","bars":
