@@ -371,14 +371,18 @@ def _chronological_partitions(points, sessions, trading_calendar=None):
                         and not unexpected)
         result[name] = {
             "status": (
-                "CALENDAR_COVERED_BUT_SOURCE_UNAUDITED" if complete else
+                "STRUCTURALLY_COVERED_SOURCE_UNAUDITED" if complete else
                 "MISSING_EXPECTED_NSE_SESSIONS" if calendar_spans else
                 "EXPECTED_CALENDAR_WINDOW_UNVERIFIED"),
             "sessions":len(subset), "start":first["date"], "end":last["date"],
             "return_pct":round((last["equity_inr"]/first["equity_inr"]-1)*100,4),
             "max_drawdown_pct":round(max_dd*100,4),
             "nifty500_tri_return_pct":float(rup((last_tri/first_tri-1)*100)),
-            "complete_requested_history": complete,
+            # A supplied SHA256 and complete date list provide structural
+            # evidence, not independent authenticity. Never mark the
+            # requested history as fully VERIFIED without external audit.
+            "complete_requested_history": False,
+            "structurally_covered_against_supplied_calendar": complete,
             "expected_session_count":len(expected) if calendar_spans else None,
             "missing_session_count":len(missing) if calendar_spans else None,
             "missing_sessions_sample":missing[:20],
