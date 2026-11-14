@@ -229,6 +229,7 @@ def _signal(raw, now, age_limit):
     if gemini:
         from .orb_gemini import PROFILE
         if (raw.get("nifty500_top25_verified") is not True or
+                raw.get("macro_entry_clear") is not True or
                 raw.get("market_regime", {}).get("provider") != "UPSTOX" or
                 type(raw.get("volume_multiple")) not in (int, float) or
                 raw["volume_multiple"] < 1.5 or
