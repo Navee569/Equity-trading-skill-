@@ -1,7 +1,10 @@
-"""Stage 5 independent, versioned Upstox NSE cash fee model.
+"""Stage 5 versioned Upstox NSE cash fee model.
 
-Research/paper comparison only. Existing ledgers are never repriced or mutated.
-Published 2026 tariffs are estimates until account contract-note reconciliation.
+The same pure fee arithmetic is used by chronological replay and, beginning
+with F01, newly submitted, explicitly marked Gemini PAPER orders. The code
+never reprices historical fills, legacy pending orders, or existing positions.
+The published 2026 tariff is only an estimate until matched to a dated
+account-specific contract note; broker order routing is never permitted.
 """
 from __future__ import annotations
 
