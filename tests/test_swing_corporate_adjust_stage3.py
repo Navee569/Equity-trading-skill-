@@ -8,7 +8,7 @@ from india_trader.core import IST
 from india_trader.paper_accounting import reconcile
 from india_trader.strategy_contracts import CANDIDATES, stamp
 from india_trader.swing_corporate_adjust import (
-    CorporateNormalizationError, apply, multiplier)
+    CorporateNormalizationError, apply, multiplier, adjusted_daily_history)
 
 AT = datetime(2026, 11, 16, 8, 30, tzinfo=IST)
 PROFILE = CANDIDATES["swing"]
@@ -130,6 +130,40 @@ class CorporateMultiplierTests(TestCase):
         with self.assertRaises(CorporateNormalizationError):
             apply(state, state["positions"][0], when=AT, official=proof(),
                   provider_sha256="b" * 64, factor=Fraction(5, 1))
+
+    def test_historical_unadjusted_bars_rebase_only_before_ex_date(self):
+        state = paper()
+        apply(state, state["positions"][0], when=AT, official=proof(),
+              provider_sha256="b" * 64, factor=Fraction(5, 1))
+        candle = [
+            {"date": "2026-11-13", "open": 990, "high": 1010,
+             "low": 980, "close": 1000, "volume": 10000},
+            {"date": "2026-11-16", "open": 195, "high": 203,
+             "low": 190, "close": 200, "volume": 50000},
+        ]
+        saved = deepcopy(candle)
+        adjusted = adjusted_daily_history(candle, state["positions"][0])
+        self.assertEqual(adjusted[0]["close"], 200)
+        self.assertEqual(adjusted[0]["volume"], 50000)
+        self.assertEqual(adjusted[1], candle[1])
+        self.assertEqual(candle, saved)
+
+    def test_missing_or_duplicated_factor_proof_never_adjusts_prices(self):
+        state = paper()
+        bad = deepcopy(state["positions"][0])
+        bad["corporate_adjustments"] = [{
+            "ex_date": "2026-11-16", "numerator": 5,
+            "denominator": 1, "official_nse_sha256": "bad",
+        }]
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "PROOF|HISTORY_UNVERIFIED"):
+            adjusted_daily_history([], bad)
+        bad["corporate_adjustments"][0]["official_nse_sha256"] = "a" * 64
+        bad["corporate_adjustments"].append(
+            dict(bad["corporate_adjustments"][0]))
+        with self.assertRaisesRegex(
+                CorporateNormalizationError, "HISTORY_UNVERIFIED"):
+            adjusted_daily_history([], bad)
 
     def test_after_nine_ist_will_not_rewrite_ledger(self):
         state = paper()
