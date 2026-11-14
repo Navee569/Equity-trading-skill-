@@ -11,6 +11,13 @@ import hashlib
 import json
 from typing import Mapping
 
+from .gemini_costs_stage5 import POLICY as STAGE5_COST_POLICY
+
+# v1 historical records remain readable, even when their strategy is Gemini.
+# v2 applies only to NEW F02-stamped candidate order/fill provenance.
+NEW_CONTRACT_SCHEMA = 2
+FEE_MARKER = "stage5_execution_fee_policy"
+
 SCHEMA_VERSION = 1
 FIELDS = ("strategy_id", "strategy_version", "risk_policy_version",
           "cost_policy_version", "exit_policy_version")
@@ -82,25 +89,52 @@ class ContractError(ValueError):
     """Unrecognized, conflicting, or cross-horizon policy metadata."""
 
 
-def contract(horizon: str, profile: str | None = None) -> dict:
+def contract(horizon: str, profile: str | None = None, *,
+             execution_fee_policy: str | None = None) -> dict:
+    """Return pinned historical v1 or explicitly requested candidate v2.
+
+    A strategy version does NOT imply a unique fee tariff across time.
+    Existing Gemini historical rows used the earlier local paper assumption.
+    """
     if horizon not in LEGACY:
         raise ContractError("UNKNOWN_STRATEGY_HORIZON")
     version = LEGACY[horizon] if profile is None else profile
     if version not in PROFILES or PROFILE_HORIZON[version] != horizon:
         raise ContractError("UNKNOWN_OR_CROSS_HORIZON_STRATEGY_VERSION")
-    return deepcopy(PROFILES[version])
+    selected = deepcopy(PROFILES[version])
+    if execution_fee_policy is not None:
+        if execution_fee_policy != STAGE5_COST_POLICY or version != CANDIDATES[horizon]:
+            raise ContractError("UNSUPPORTED_CANDIDATE_COST_POLICY")
+        selected["cost_policy_version"] = STAGE5_COST_POLICY
+    return selected
 
 
 def _selected(row: Mapping, horizon: str) -> dict:
+    """Validate v1 historical records and v2 *new* candidate records."""
     if not isinstance(row, Mapping):
         raise ContractError("INVALID_VERSIONED_RECORD")
     version = row.get("strategy_version")
     if version is None:
-        # A partially stamped record is ambiguous, never guess a profile.
         if any(field in row for field in FIELDS if field != "strategy_version"):
             raise ContractError("INCOMPLETE_STRATEGY_VERSION")
         return contract(horizon)
-    candidate = contract(horizon, version)
+    base = contract(horizon, version)
+    schema = row.get("contract_schema_version", SCHEMA_VERSION)
+    if type(schema) is not int or schema not in (SCHEMA_VERSION, NEW_CONTRACT_SCHEMA):
+        raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
+    marker = row.get(FEE_MARKER)
+    if marker is not None and (marker != STAGE5_COST_POLICY or
+                                version != CANDIDATES[horizon]):
+        raise ContractError("INVALID_EFFECTIVE_EXECUTION_COST_MARKER")
+    if schema == NEW_CONTRACT_SCHEMA:
+        candidate = contract(horizon, version,
+                             execution_fee_policy=STAGE5_COST_POLICY)
+        if row.get("cost_policy_version") != STAGE5_COST_POLICY:
+            raise ContractError("V2_REQUIRES_EXPLICIT_NEW_COST_IDENTITY")
+    else:
+        # Grandfather Stage-5 F01 records whose immutable marker was added
+        # after the v1 contract stamp. Never silently rewrite those records.
+        candidate = base
     for key, expected in candidate.items():
         if key in row and row[key] != expected:
             raise ContractError("CONFLICTING_STRATEGY_POLICY_VERSION")
@@ -108,22 +142,53 @@ def _selected(row: Mapping, horizon: str) -> dict:
 
 
 def stamp(row: dict, horizon: str, *, source: Mapping | None = None) -> dict:
-    """Attach immutable provenance; a SELL must inherit its holding's version.
+    """Attach immutable policy provenance without rewriting source holdings.
 
-    Missing metadata on historical records is always labelled legacy, never
-    inherited from today's active strategy. Conflicting metadata fails closed.
+    A new SELL can inherit the existing holding's entry/risk/exit strategy
+    while receiving its OWN effective execution-fee policy at submission.
+    The historical holding/trade acquisition policy remains unchanged.
     """
     if not isinstance(row, dict):
         raise ContractError("INVALID_VERSIONED_RECORD")
     selected = _selected(source if source is not None else row, horizon)
+    schema = (NEW_CONTRACT_SCHEMA if
+              selected["cost_policy_version"] == STAGE5_COST_POLICY else
+              SCHEMA_VERSION)
     for key, value in selected.items():
         if key in row and row[key] != value:
             raise ContractError("CONFLICTING_STRATEGY_POLICY_VERSION")
         row.setdefault(key, value)
-    row.setdefault("contract_schema_version", SCHEMA_VERSION)
-    if row["contract_schema_version"] != SCHEMA_VERSION:
+    row.setdefault("contract_schema_version", schema)
+    if row["contract_schema_version"] != schema:
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
     return row
+
+
+def promote_new_order_cost_identity(order: dict, horizon: str) -> dict:
+    """Only convert a JUST-CREATED order after its version is first stamped.
+
+    This function MUST NOT be called on pre-existing pending orders, saved
+    positions or historical trades. The old holding cost policy is recorded
+    separately on a newly submitted SELL; the holding itself is untouched.
+    """
+    if not isinstance(order, dict):
+        raise ContractError("INVALID_PAPER_ORDER_PROVENANCE")
+    if order.get(FEE_MARKER) != STAGE5_COST_POLICY:
+        return order
+    if order.get("strategy_version") != CANDIDATES.get(horizon):
+        raise ContractError("NEW_COST_POLICY_REQUIRES_GEMINI_ORDER")
+    if order.get("contract_schema_version") == NEW_CONTRACT_SCHEMA:
+        _selected(order, horizon)
+        return order
+    if order.get("contract_schema_version") != SCHEMA_VERSION:
+        raise ContractError("UNSUPPORTED_ORDER_CONTRACT_SCHEMA")
+    old = _selected(order, horizon)
+    if order.get("side") == "SELL":
+        order["holding_entry_cost_policy_version"] = old["cost_policy_version"]
+    order["cost_policy_version"] = STAGE5_COST_POLICY
+    order["contract_schema_version"] = NEW_CONTRACT_SCHEMA
+    _selected(order, horizon)
+    return order
 
 
 def horizon_for_ledger(state: Mapping) -> str:
@@ -161,9 +226,21 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     # If an operator prematurely changes active entry metadata, keep the
     # legacy ledger readable so existing protective SELLs can still run.
     # LocalPaperBroker.submit blocks new candidate BUYs in Stage 1.
-    policy_versions = state.setdefault("active_policy_versions", contract(horizon, active))
-    if policy_versions != contract(horizon, active):
+    versioned_account = state.get("paper_policy_schema_version", 1)
+    if type(versioned_account) is not int or versioned_account not in (1, 2):
+        raise ContractError("UNSUPPORTED_PAPER_POLICY_SCHEMA")
+    expected_active = contract(
+        horizon, active,
+        execution_fee_policy=(STAGE5_COST_POLICY
+                              if versioned_account == 2 and
+                              active == CANDIDATES[horizon] else None))
+    policy_versions = state.setdefault("active_policy_versions", expected_active)
+    if policy_versions != expected_active:
         raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
+    if versioned_account == 2:
+        from .policy_migration_f02 import validate_registry
+        validate_registry(state, horizon)
+
     if state.get("mode") != "PAPER_ONLY" or state.get("orders_possible") is not False:
         raise ContractError("UNSAFE_NONPAPER_LEDGER")
     if horizon != "intraday":
@@ -215,11 +292,18 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
 def summary(state: Mapping) -> dict:
     """Provenance exposed to reports/UI without changing execution policies."""
     horizon = horizon_for_ledger(state)
-    active = contract(horizon, state.get("active_strategy_version", LEGACY[horizon]))
+    versioned_account = state.get("paper_policy_schema_version", 1)
+    active_version = state.get("active_strategy_version", LEGACY[horizon])
+    active = contract(
+        horizon, active_version,
+        execution_fee_policy=(STAGE5_COST_POLICY if
+            versioned_account == 2 and active_version == CANDIDATES[horizon]
+            else None))
     versions = sorted({row.get("strategy_version", LEGACY[horizon])
                        for key in ("positions", "orders", "trades")
                        for row in state.get(key, ()) if isinstance(row, dict)})
     return {"contract_schema_version": SCHEMA_VERSION,
+            "paper_policy_schema_version": versioned_account,
             "active_contract": active,
             "historical_versions": versions,
             "strategy_switch_performed": active["strategy_version"] != LEGACY[horizon]}
