@@ -192,12 +192,35 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Generate daily evidence from official NSE & Upstox, paper only")
-    parser.add_argument("command", choices=("once", "status"))
+    parser.add_argument("command", choices=("once", "run", "status"))
+    parser.add_argument("--interval", type=int, default=900)
     parser.add_argument("--root", default=".")
     parser.add_argument("--as-of", default=None,
                         help="Required YYYY-MM-DD only for historical replay")
     parser.add_argument("--action-workers", type=int, default=4)
     args = parser.parse_args(argv)
+    if not 300 <= args.interval <= 86400:
+        parser.error("interval must be between 300 and 86400 seconds")
+    if args.command == "run":
+        import time as sleep
+        while True:
+            try:
+                clock = datetime.now(IST)
+                if clock.time() < time(17, 0):
+                    outcome = {"status": "WAIT_FOR_FINAL_NSE_EOD",
+                               "paper_only": True, "orders_possible": False}
+                else:
+                    from . import swing_scan
+                    target = (date.fromisoformat(args.as_of) if args.as_of else
+                              swing_scan._cutoff(clock))
+                    outcome = build(
+                        args.root, target, now=clock,
+                        action_workers=args.action_workers)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                outcome = {"status": "BLOCKED", "reason": str(exc),
+                           "paper_only": True, "orders_possible": False}
+            print(json.dumps(outcome, sort_keys=True), flush=True)
+            sleep.sleep(args.interval)
     now = datetime.now(IST)
     try:
         from . import swing_scan
