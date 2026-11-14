@@ -26,7 +26,7 @@ import time as clock_time
 from .auto_paper_broker import LocalPaperBroker, dec, money
 from .core import IST
 from .nifty500_universe import current_nifty500_master
-from .overnight_paper import _path, _load, _broker_settings
+from .overnight_paper import _path, _load
 from .paper_lifecycle import _save, _state_lock
 from .positional_nse_actions import collect as nse_actions
 from .positional_upstox_actions import (
@@ -115,7 +115,9 @@ def apply(state, position, *, when, official, provider_sha256, factor):
     resulting = original_qty * factor.numerator // factor.denominator
     if resulting < 1 or resulting > 10_000_000:
         raise CorporateNormalizationError("CORPORATE_SHARE_COUNT_OUT_OF_BOUNDS")
-    broker = LocalPaperBroker(state, _broker_settings(state))
+    # Corporate normalization uses only the paper event journal and
+    # pending-order inspection; it never needs a quote, fee or live broker.
+    broker = LocalPaperBroker(state, {})
     if broker.pending(name, "BUY") or broker.pending(name, "SELL"):
         raise CorporateNormalizationError("OUTSTANDING_ORDER_REQUIRES_REVIEW")
     source_order = next((row for row in state["orders"]
