@@ -76,7 +76,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         raise MomentumError("POS_MOMENTUM_NOT_ACTIVE")
     if not symbols or not isinstance(symbols, (tuple, list)):
         raise MomentumError("NIFTY500_CONSTITUENTS_REQUIRED")
-    feeder = manager if manager is not None else MarketDataManager(now=clock)
+    feeder = manager if manager is not None else MarketDataManager(now=clock, root=root)
     fetch = history_fetcher if history_fetcher is not None else feeder.fetch_daily_history
     flags = load_eligibility(root, as_of, symbols, now=clock)
     index_doc = fetch("^NIFTY500", as_of)
