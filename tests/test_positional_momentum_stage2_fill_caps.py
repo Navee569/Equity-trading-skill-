@@ -82,6 +82,19 @@ class AtomicFillAdmission(unittest.TestCase):
         ledger = state(pending=[item])
         self.assertEqual(self.room(ledger, ledger["orders"][0]), (20, "READY"))
 
+    def test_fees_reduce_cap_denominators_before_fill(self):
+        item = order(shares=1)
+        ledger = state(cash=10000, pending=[item])
+        brokerage = LocalPaperBroker(ledger, {})
+        self.assertEqual(
+            fill_room(ledger, brokerage, ledger["orders"][0], AT, quote(),
+                      price=2000.0, requested=1), (1, "READY"))
+        adjusted, reason = fill_room(
+            ledger, brokerage, ledger["orders"][0], AT, quote(),
+            price=2000.0, requested=1, fee_budget=100)
+        self.assertEqual(adjusted, 0)
+        self.assertEqual(reason, "FILL_TIME_CONCENTRATION_CAP")
+
     def test_two_existing_sector_names_block_third_new_name(self):
         item = order()
         ledger = state(held=[
