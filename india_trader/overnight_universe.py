@@ -24,6 +24,7 @@ from .paper_lifecycle import _state_lock
 from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan
 from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
+from .strategy_contracts import CANDIDATES
 
 STATE = Path('trader/state/overnight/universe')
 # A completed history collection is not a completed swing screen.
