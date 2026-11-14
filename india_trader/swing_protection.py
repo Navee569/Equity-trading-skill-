@@ -50,10 +50,15 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
     events = pending_crossings(root / "trader/state", strategy, position, checked)
     t1_left = max(0, position.get("t1_plan_quantity", 0) -
                   position.get("t1_filled_quantity", 0))
-    priorities = ("STOP_OR_TRAIL", "TARGET", "TARGET_T1")
-    eligible = [e for e in events if e.get("reason") == "STOP_OR_TRAIL" or
-                strategy == "swing" and (e.get("reason") == "TARGET" or
-                e.get("reason") == "TARGET_T1" and t1_left > 0)]
+    from .strategy_contracts import CANDIDATES
+    donchian = (strategy == "swing" and
+                position.get("strategy_version") == CANDIDATES["swing"])
+    priorities = ("SWING_CATASTROPHE", "STOP_OR_TRAIL", "TARGET", "TARGET_T1")
+    eligible = [e for e in events if (
+        e.get("reason") == "SWING_CATASTROPHE" if donchian else
+        e.get("reason") == "STOP_OR_TRAIL" or
+        strategy == "swing" and (e.get("reason") == "TARGET" or
+        e.get("reason") == "TARGET_T1" and t1_left > 0))]
     if not eligible:
         return False
     crossed = min(eligible, key=lambda e: priorities.index(e["reason"]))
@@ -83,7 +88,7 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
         "execution_model": "MARKET_HOURS_PAPER_DEPTH",
         "crossing_id": crossed["id"],
         "crossing_quote_at": crossed["source_quote_at"]}, checked)
-    if reason in ("STOP_OR_TRAIL", "TARGET"):
+    if reason in ("STOP_OR_TRAIL", "TARGET", "SWING_CATASTROPHE"):
         broker.invalidate_overnight_entry(
             ticker, position["signal_id"], checked, order)
     result.setdefault("trigger_events", []).append({
