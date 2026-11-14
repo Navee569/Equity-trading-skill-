@@ -141,7 +141,7 @@ def sizing(state, broker, plan, quote, current=None):
 
 
 def fill_room(state, broker, order, now, quote, price, requested, *,
-              session_root="."):
+              session_root=".", fee_budget=0):
     """Re-admit EACH candidate BUY partial fill against current marked risk.
 
     Order submission is not a durable permission to consume a sector/slot
@@ -194,6 +194,9 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
         raise MorningEntryError("MOMENTUM_MARKS_UNAVAILABLE")
     by_ticker = {}
     cash = dec(state["cash_inr"])
+    projected_fee = dec(fee_budget)
+    if projected_fee < 0 or projected_fee > cash:
+        raise MorningEntryError("INVALID_PROJECTED_MOMENTUM_CHARGES")
     total_held = Decimal(0)
     sector_held = Decimal(0)
     own_held = Decimal(0)
@@ -242,7 +245,9 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
                 raise MorningEntryError("CROSS_VERSION_MOMENTUM_FILL")
             own_held = value
 
-    equity = cash + total_held
+    # The booked fee will reduce cash and therefore the denominator of
+    # every hard percentage limit. Evaluate that post-fill equity now.
+    equity = cash + total_held - projected_fee
     slots = slots_for(equity)
     others = [p for p in broker.pending(side="BUY")
               if p.get("id") != order["id"]]
