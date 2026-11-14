@@ -63,9 +63,10 @@ The complete-source builder
 \`python -m india_trader.positional_eligibility_auto once --root .\`
 collects and fingerprints:
 
-1. Same-day official Nifty 500 constituents and their \`Industry\` bucket
-   from \`ind_nifty500list.csv\`. This is the risk-group taxonomy used for
-   the sector limits; never mix third-party sector classifications.
+1. Same-day official Nifty 500 constituents and Industry provenance from the
+   published index CSV, plus authenticated Upstox company-profile `sector`
+   values for the actual sector concentration limit. Industry is NOT an
+   interchangeable sector label: missing sector profiles block new BUYs.
 2. The exact-date NSE \`REG1_IND{DDMMYY}.csv\` regulatory indicator.
    **NSE GSM 100 means not applicable, but GSM 0 means identified**.
    Unknown stage, unsupported security status or missing constituent blocks
@@ -76,15 +77,14 @@ collects and fingerprints:
    resume a partially completed lookback. Missing dated files or stock
    coverage never become zero hits. **F&O stocks with no fixed band remain
    circuit-history-unverified**, because NSE's dynamic price limits can flex.
-4. Authenticated read-only Upstox corporate actions for every current
-   constituent ISIN, over the complete 260-session scoring history.
-   Stock splits, bonuses, consolidations, mergers, rights and ambiguous
-   capital actions inside that period block new entries. An identity-only
-   history with no reported adjustment-requiring actions is labelled such.
-   **No historical price series is silently back-adjusted.** The provider
-   API documentation does not independently establish exhaustive historical
-   coverage; validate against official corporate-action records before
-   considering those flags production-authoritative.
+4. Authenticated read-only Upstox corporate actions for all current
+   constituent ISINs, reconciled with the official NSE date-scoped
+   `corporates-corporateActions` equity endpoint for 260 historical
+   sessions and the following three days. Splits, bonuses, mergers,
+   consolidations, rights and unknown capital events block the symbol
+   if EITHER source reports them. Missing official NSE event evidence
+   blocks the entire audit. No historical series is silently
+   back-adjusted. Live completeness/continuity remains for Codex QA.
 5. Upstox **Nifty 500** completed index daily history, no Nifty 50
    substitution. The index's actual last 126 trading dates anchor the
    NSE archive lookback.
@@ -96,7 +96,8 @@ The writer produces one **immutable**, dated full-index artifact:
 Each record has independent \`adjusted_prices_verified\`,
 \`surveillance_verified\`, \`circuit_history_verified\` flags, original
 NSE raw indicator codes, sector classification, the 126/5-session hits,
-corporate-action provenance and source SHA256. Excluded and missing-input
+dual-source corporate-action provenance, verified sector source and source
+SHA256. Excluded and missing-input
 stocks remain represented with *negative/unknown* evidence rather than being
 quietly dropped. The existing \`positional_eligibility.load\` contract
 continues to be authoritative for the month-end scanner and next-session
@@ -116,8 +117,9 @@ Read-only diagnostics:
 
 **Operational limitations:** No actual exchange report downloads or Upstox
 credentials have been exercised in this GitHub-only implementation session.
-NSE endpoint availability/CSV revisions, corporate-action historical
-coverage, dynamic-band histories, full-data restart timing and ledger
+NSE endpoint availability/CSV revisions, NSE corporate-action API access,
+Upstox profile-sector availability, historical event coverage,
+dynamic-band histories, full-data restart timing and ledger
 compatibility require Codex QA plus an authorized VM staging run. Until
 every required per-stock evidence flag is verified, that stock must be
 excluded; no fabricated BUY is permitted. The pipeline may produce zero
