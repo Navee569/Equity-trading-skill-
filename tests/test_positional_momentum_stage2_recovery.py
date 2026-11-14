@@ -81,13 +81,15 @@ class MonthlyHolidayReplayTests(TestCase):
             datetime(2026, 11, 6, 18, 30, tzinfo=IST)))
 
     def test_regular_session_buy_and_sell_window(self):
-        normal = (time(9, 15), time(15, 30))
+        normal = (time(9, 15), time(15, 15))  # NSE CAS-safe witness cutoff
+        published = (time(9, 15), time(15, 30))
         early = datetime(2026, 11, 2, 9, 50, tzinfo=IST)
         in_window = early.replace(hour=10, minute=30)
         late = early.replace(hour=11, minute=5)
         for side in ("BUY", "SELL"):
             self.assertFalse(window_ok(early, normal, side))
             self.assertTrue(window_ok(in_window, normal, side))
+            self.assertTrue(window_ok(in_window, published, side))
             self.assertFalse(window_ok(late, normal, side))
         special = (time(14, 20), time(15, 30))
         self.assertFalse(window_ok(in_window, special, "BUY"))
