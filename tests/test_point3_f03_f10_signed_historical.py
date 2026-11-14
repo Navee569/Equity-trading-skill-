@@ -17,7 +17,8 @@ from india_trader.gemini_point3_provenance import (
     AuditedArchive, SourceAuditError, canonical, clock, digest)
 from india_trader.gemini_point3_signal_research import (
     Point3Dataset, HistoricalSignalError, _release, _baseline_intraday,
-    _stock_inventory, independently_generate)
+    _stock_inventory, independently_generate,
+    IncrementalPastFillState, _explicit_sleeves)
 
 DAY1 = "2026-11-12"
 DAY2 = "2026-11-13"
@@ -180,7 +181,9 @@ def test_f03_missing_asof_completed_stock_history_is_not_fabricated(tmp_path):
         "2026-11-12T09:15:00+05:30"))==tuple(NAMES)
     with pytest.raises(HistoricalSignalError,
                        match="MISSING_HISTORICAL_STOCK_OR_INDEX_SERIES"):
-        independently_generate(data)
+        independently_generate(
+            data,sleeves={"intraday":30000,"swing":35000,
+                          "positional":35000})
 
 
 def test_f03_future_split_adjustment_cannot_leak_into_prior_signals():
@@ -234,7 +237,7 @@ def test_f03_prior_fill_costs_impact_subsequent_sizing_cash():
                 "horizon":"swing",
             }]
     held,cash,basis=_stock_inventory(
-        PaperTape(),"gemini","swing",
+        IncrementalPastFillState(PaperTape()),"gemini","swing",
         datetime.fromisoformat(f"{DAY2}T18:30:00+05:30"))
     assert held=={NAMES[0]:10}
     assert cash < 9000  # broker fees are subtracted as well
@@ -294,3 +297,40 @@ def test_f10_mutated_original_issuer_receipt_is_rejected(tmp_path):
     raw.write_bytes(raw.read_bytes()+b"CRYPTOGRAPHIC_ORIGIN_MISMATCH")
     with pytest.raises(SourceAuditError,match="RAW_EXCHANGE_RECEIPT_SHA"):
         AuditedArchive(root,manifest,trust)
+
+
+def test_f03_refuses_default_or_double_counted_capital():
+    with pytest.raises(HistoricalSignalError,match="EXPLICIT_SAME_CAPITAL"):
+        _explicit_sleeves(None)
+    with pytest.raises(HistoricalSignalError,match="MUST_BE_VALID_AND_SUM"):
+        _explicit_sleeves({
+            "mode":"PAPER_ONLY","capital_inr":100000,
+            "sleeves":{"intraday":50000,"swing":50000,
+                       "positional":50000}})
+    assert _explicit_sleeves({
+        "mode":"PAPER_ONLY","capital_inr":100000,
+        "sleeves":{"intraday":30000,"swing":35000,
+                   "positional":35000}})["swing"]==35000
+
+
+def test_f03_portfolio_cursor_uses_only_past_fills_and_forbids_time_reversal():
+    class PaperTape:
+        sleeves={"intraday":10000,"swing":10000,"positional":10000}
+        @staticmethod
+        def validated_fills(label):
+            return [{
+                "fill_id":"initial_buy",
+                "order_id":"order1","ticker":NAMES[0],
+                "product":"D","side":"BUY",
+                "timestamp":f"{DAY1}T09:21:10+05:30",
+                "quantity":10,"price_inr":100,"horizon":"swing",
+            }]
+    state=IncrementalPastFillState(PaperTape())
+    before=datetime.fromisoformat(f"{DAY1}T09:21:09+05:30")
+    after=datetime.fromisoformat(f"{DAY1}T09:21:11+05:30")
+    assert state.state_until("gemini","swing",before)[0]=={}
+    held,cash,_=state.state_until("gemini","swing",after)
+    assert held=={NAMES[0]:10}
+    assert cash<9000
+    with pytest.raises(HistoricalSignalError,match="MOVED_BACKWARD"):
+        state.state_until("gemini","swing",before)
