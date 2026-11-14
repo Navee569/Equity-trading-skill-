@@ -1,0 +1,290 @@
+"""Stage 3: audited pre-open paper split/bonus normalization.
+
+Automatic application is allowed ONLY for an exact, integer share multiplier
+corroborated by the official NSE ex-date filing and authenticated Upstox ISIN
+corporate actions. No rounding away fractional entitlements or guessing event
+ratios. Historical BUY/SELL events, fees, capital, and closed trades remain
+immutable. The synthetic quantity event is reconciled chronologically by
+paper_accounting and has no cash movement.
+
+This isolated worker never submits orders. Unsupported dividend, demerger,
+merger, consolidation or unclear actions require operator review; never
+silently "fix" shares using an approximate ratio.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, time
+from decimal import Decimal
+from fractions import Fraction
+import hashlib
+import json
+import re
+import time as clock_time
+
+from .auto_paper_broker import LocalPaperBroker, dec, money
+from .core import IST
+from .nifty500_universe import current_nifty500_master
+from .overnight_paper import _path, _load, _broker_settings
+from .paper_lifecycle import _save, _state_lock
+from .positional_nse_actions import collect as nse_actions
+from .positional_upstox_actions import (
+    _download as upstox_action_download, classify as upstox_classify)
+from .provider_credentials import get_credential
+from .strategy_contracts import CANDIDATES
+
+
+class CorporateNormalizationError(ValueError):
+    pass
+
+
+def multiplier(purpose):
+    """Strict NSE text -> *exact* count multiplier.
+
+    Supported: a clearly stated split face-value FROM x TO y; a bonus
+    new:old ratio, e.g. bonus 1:1 doubles shares. Unsupported/ambiguous
+    language is NOT parsed via a lucky digit match.
+    """
+    if not isinstance(purpose, str) or not 4 <= len(purpose) <= 300:
+        raise CorporateNormalizationError("CAPITAL_ACTION_PURPOSE_INVALID")
+    low = purpose.lower()
+    if "bonus" in low:
+        matches = re.findall(r"(?<!\d)(\d{1,4})\s*:\s*(\d{1,4})(?!\d)", low)
+        if len(matches) != 1:
+            raise CorporateNormalizationError("BONUS_RATIO_AMBIGUOUS")
+        bonus, owned = (int(part) for part in matches[0])
+        if not 1 <= bonus <= 100 or not 1 <= owned <= 100:
+            raise CorporateNormalizationError("BONUS_RATIO_OUT_OF_BOUNDS")
+        return Fraction(bonus + owned, owned), "BONUS"
+    if any(word in low for word in ("split", "sub-div", "subdiv", "sub division")):
+        # Explicit face-value reduction is a reliable count multiplier.
+        # "Split 1:5" alone is too ambiguous to authorize an adjustment.
+        match = re.search(
+            r"(?:face value|f\.v\.|equity shares?).{0,140}?"
+            r"from\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)"
+            r"(?:\s*/\s*-)?\s*(?:to|into)\s*"
+            r"(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)",
+            low)
+        if not match:
+            raise CorporateNormalizationError("SPLIT_FACE_VALUES_UNVERIFIED")
+        before, after = Decimal(match.group(1)), Decimal(match.group(2))
+        if after <= 0 or before <= after or before > 1000:
+            raise CorporateNormalizationError("INVALID_SPLIT_FACE_VALUE_REDUCTION")
+        return Fraction(before / after), "SPLIT"
+    raise CorporateNormalizationError("UNSUPPORTED_CAPITAL_ACTION_KIND")
+
+
+PRICE_KEYS = (
+    "average_cost_inr", "stop_inr", "trailing_stop_inr", "high_water_inr",
+    "initial_fill_inr", "initial_atr14", "initial_risk_inr",
+    "initial_stop_inr", "catastrophe_stop_inr",
+    "highest_completed_close_inr",
+)
+
+
+def apply(state, position, *, when, official, provider_sha256, factor):
+    """Mutate only the new-profile holding and append one matched ledger event.
+
+    Caller must own the ledger lock and only save after reconcile succeeds.
+    Unsupported events/partial entitlements block before any mutation.
+    """
+    from .paper_accounting import reconcile
+    if (position.get("strategy_version") != CANDIDATES["swing"] or
+            state.get("account_kind") != "OVERNIGHT_PAPER" or
+            state.get("overnight_strategy") != "swing" or
+            state.get("mode") != "PAPER_ONLY" or
+            state.get("orders_possible") is not False or
+            not isinstance(official, dict) or
+            not isinstance(official.get("sha256"), str) or
+            len(official["sha256"]) != 64 or
+            not isinstance(provider_sha256, str) or
+            len(provider_sha256) != 64 or
+            not isinstance(factor, Fraction) or
+            factor <= 1 or factor.numerator > 1000 or
+            factor.denominator > 1000):
+        raise CorporateNormalizationError("CAPITAL_ADJUSTMENT_NOT_AUTHORIZED")
+    if when.tzinfo is None or when.utcoffset() is None or (
+            when.astimezone(IST).time() >= time(9, 0)):
+        raise CorporateNormalizationError("CAPITAL_ADJUSTMENT_AFTER_PREOPEN_CUTOFF")
+    name = position["ticker"]
+    original_qty = position["quantity"]
+    if type(original_qty) is not int or original_qty < 1 or (
+            original_qty * factor.numerator % factor.denominator):
+        raise CorporateNormalizationError("FRACTIONAL_ENTITLEMENT_REQUIRES_REVIEW")
+    resulting = original_qty * factor.numerator // factor.denominator
+    if resulting < 1 or resulting > 10_000_000:
+        raise CorporateNormalizationError("CORPORATE_SHARE_COUNT_OUT_OF_BOUNDS")
+    broker = LocalPaperBroker(state, _broker_settings(state))
+    if broker.pending(name, "BUY") or broker.pending(name, "SELL"):
+        raise CorporateNormalizationError("OUTSTANDING_ORDER_REQUIRES_REVIEW")
+    source_order = next((row for row in state["orders"]
+                         if row["id"] == position["signal_id"] and
+                         row.get("ticker") == name and row.get("side") == "BUY"
+                         and row.get("strategy_version") == CANDIDATES["swing"]),
+                        None)
+    if source_order is None:
+        raise CorporateNormalizationError("CAPITAL_EVENT_SOURCE_FILL_UNKNOWN")
+    eid = hashlib.sha256(json.dumps([
+        name, position["signal_id"], official["ex_date"],
+        official["purpose"], factor.numerator, factor.denominator
+    ], sort_keys=True).encode()).hexdigest()
+    if any(event.get("corporate_action_id") == eid for event in state["events"]):
+        return {"status": "ALREADY_APPLIED", "ticker": name,
+                "corporate_action_id": eid}
+    if official["ex_date"] != when.astimezone(IST).date().isoformat():
+        raise CorporateNormalizationError("CORPORATE_ACTION_EX_DATE_MISMATCH")
+    # All price levels scale inversely with shares. Historical original
+    # transactions and total cost basis stay identical. The event restores
+    # the exact reconstructed current quantity during later reconciliation.
+    for key in PRICE_KEYS:
+        value = position.get(key)
+        if value is None:
+            continue
+        scaled = money(dec(value) * factor.denominator / factor.numerator)
+        if scaled <= 0:
+            raise CorporateNormalizationError("CORPORATE_PRICE_REBASE_INVALID")
+        position[key] = float(scaled)
+    position["quantity"] = resulting
+    broker._event(
+        when, source_order, "CORPORATE_SHARE_MULTIPLIER",
+        multiplier_numerator=factor.numerator,
+        multiplier_denominator=factor.denominator,
+        shares_before=original_qty, shares_after=resulting,
+        ex_date=official["ex_date"],
+        official_nse_sha256=official["sha256"],
+        upstox_sha256=provider_sha256,
+        corporate_action_id=eid,
+        purpose_class=official.get("kind", "VERIFIED_CAPITAL_ACTION"),
+    )
+    reconcile(state)
+    return {
+        "status": "APPLIED", "ticker": name,
+        "shares_before": original_qty, "shares_after": resulting,
+        "corporate_action_id": eid, "paper_only": True,
+    }
+
+
+def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
+         official_members=None):
+    """Reconcile actual ex-date action with broker proof, before NSE opens."""
+    clock = datetime.now(IST) if now is None else now.astimezone(IST)
+    if not time(7, 45) <= clock.time() < time(9, 0):
+        return {"status": "OUTSIDE_PREOPEN_WINDOW", "paper_only": True}
+    path = _path(root, "swing")
+    if not path.exists():
+        return {"status": "SWING_ACCOUNT_NOT_INITIALIZED", "paper_only": True}
+    with _state_lock(path):
+        state = _load(path, "swing")
+        holdings = [p for p in state["positions"]
+                    if p.get("strategy_version") == CANDIDATES["swing"]]
+        if not holdings:
+            return {"status": "NO_DONCHIAN_HOLDINGS", "paper_only": True}
+        tickers = [p["ticker"] for p in holdings]
+        try:
+            members = (official_members if official_members is not None else
+                       current_nifty500_master(root, now=clock))
+            isin_map = {ticker: members[ticker] for ticker in tickers}
+            source = (nse_fetch or nse_actions)(
+                clock.date(), clock.date(), tickers)
+            if not isinstance(source, dict) or source.get("as_of") != (
+                    clock.date().isoformat()) or not isinstance(
+                    source.get("sha256"), str) or len(source["sha256"]) != 64 or (
+                    set(source.get("stocks", {})) != set(tickers)):
+                raise CorporateNormalizationError("CORPORATE_OFFICIAL_SOURCE_UNVERIFIED")
+            token = get_credential("UPSTOX_ANALYTICS_TOKEN")
+            if not token and upstox_fetch is None:
+                raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
+            outcome = []
+            # Every held name is independently verified with Upstox.
+            for ticker in tickers:
+                provider = (upstox_fetch or upstox_action_download)(
+                    isin_map[ticker], token)
+                parsed = upstox_classify(
+                    provider, isin_map[ticker], clock.date(), clock.date())
+                provider_events = parsed["events_requiring_rebuild"]
+                official_events = [
+                    row for row in source["stocks"][ticker]
+                    if row["ex_date"] == clock.date().isoformat() and
+                    row["classification"] != "NON_CAPITAL_EVENT"]
+                if not official_events and not provider_events:
+                    outcome.append({"ticker": ticker,
+                                    "status": "NO_CORPORATE_ACTION"})
+                    continue
+                if len(official_events) != 1 or len(provider_events) != 1:
+                    raise CorporateNormalizationError(
+                        "CORPORATE_SOURCES_DISAGREE_OR_MULTIPLE_ACTIONS")
+                official_action = official_events[0]
+                factor, kind = multiplier(official_action["purpose"])
+                title = provider_events[0]["name"].lower()
+                if not (kind.lower() in title or (
+                        kind == "SPLIT" and "sub-div" in title)):
+                    raise CorporateNormalizationError(
+                        "NSE_UPSTOX_CORPORATE_ACTION_KIND_MISMATCH")
+                approved = {**official_action, "sha256": source["sha256"],
+                            "kind": kind}
+                outcome.append(apply(
+                    state, next(p for p in holdings if p["ticker"] == ticker),
+                    when=clock, official=approved,
+                    provider_sha256=parsed["response_sha256"], factor=factor))
+            state["swing_corporate_preopen"] = {
+                "date": clock.date().isoformat(),
+                "checked_at": clock.isoformat(),
+                "nse_sha256": source["sha256"],
+                "outcomes": outcome, "status": "VERIFIED",
+                "paper_only": True,
+            }
+            _save(path, state)
+            return {"status": "VERIFIED", "outcomes": outcome,
+                    "paper_only": True}
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            # Fail visibly and persist a safe degraded status. A blocked
+            # corporate action is NEVER guessed or partially committed.
+            state["swing_corporate_preopen"] = {
+                "date": clock.date().isoformat(),
+                "checked_at": clock.isoformat(),
+                "status": "BLOCKED_REVIEW_REQUIRED",
+                "reason": type(exc).__name__, "paper_only": True,
+            }
+            _save(path, state)
+            return {
+                "status": "BLOCKED_REVIEW_REQUIRED",
+                "reason": type(exc).__name__, "paper_only": True}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Conservative paper-only Donchian corporate normalization")
+    parser.add_argument("command", choices=("once", "run", "status"))
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--interval", type=int, default=600)
+    args = parser.parse_args(argv)
+    if not 60 <= args.interval <= 3600:
+        parser.error("interval must be between 60 and 3600 seconds")
+    if args.command == "status":
+        path = _path(args.root, "swing")
+        if not path.exists():
+            print(json.dumps({"status": "NOT_INITIALIZED"}))
+            return 2
+        try:
+            state = _load(path, "swing")
+            result = state.get("swing_corporate_preopen", {
+                "status": "NO_VERIFIED_PREOPEN_CORPORATE_AUDIT"})
+            print(json.dumps(result, sort_keys=True))
+            return 0 if result.get("status") == "VERIFIED" else 2
+        except (ValueError, OSError, TypeError):
+            print(json.dumps({"status": "UNVERIFIABLE_PREOPEN_CORPORATE_AUDIT"}))
+            return 2
+    if args.command == "once":
+        result = once(args.root)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] in (
+            "VERIFIED", "NO_DONCHIAN_HOLDINGS", "OUTSIDE_PREOPEN_WINDOW") else 2
+    while True:
+        result = once(args.root)
+        if result["status"] != "OUTSIDE_PREOPEN_WINDOW":
+            print(json.dumps(result, sort_keys=True), flush=True)
+        clock_time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
