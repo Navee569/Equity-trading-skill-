@@ -177,6 +177,9 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
     # The new swing profile is not a buy-stop that waits all day. Only
     # completed 09:20-09:25 regular-session evidence can authorize a BUY.
     if donchian:
+        # Never reuse a previous morning's market-event authorization after
+        # a restart or news feed outage. Rebuild fresh proof before any BUY.
+        state.pop("swing_event_proof", None)
         from .swing_donchian_entry import window_ok
         if not window_ok(now, bounds):
             return [{"batch_id": batch["id"], "status":
@@ -198,6 +201,14 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
             master = current_nifty500_master(account_root, now=now)
             fresh_flags = load_eligibility(
                 account_root, prior_day, master, now=now)
+            from .swing_nse_events import collect as collect_scheduled
+            # Financial-results and corporate-action notices can be filed
+            # after yesterday's EOD. The next-session execution performs
+            # a NEW official NSE fetch, independent of historical ranking.
+            fresh_events = collect_scheduled(
+                account_root, prior_day, sorted(master),
+                entry_day=now.date(), now=now)
+            state["swing_event_proof"] = fresh_events
             if state.get("swing_drawdown_paused") is True:
                 raise OvernightError("SWING_DRAWDOWN_PAUSED")
             fresh_verified = True
@@ -208,6 +219,26 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
         identifier = "SWINGE|" + batch["id"] + "|" + ticker
         if donchian:
             audit = (fresh_flags or {}).get(ticker)
+            from .swing_nse_events import check as check_scheduled
+            try:
+                event_clear, event_blackout = check_scheduled(
+                    state.get("swing_event_proof"), ticker, now.date(),
+                    max_age_seconds=300, now=now)
+            except ValueError:
+                event_clear, event_blackout = False, []
+            if not event_clear:
+                outstanding = next((
+                    p for p in broker.pending(ticker, "BUY")
+                    if p.get("id") == identifier), None)
+                if outstanding is not None:
+                    broker.cancel(
+                        outstanding, real_clock().astimezone(IST),
+                        "NSE_EARNINGS_OR_EX_ACTION_ENTRY_BLACKOUT")
+                    _save(root, state)
+                outcomes.append({"ticker": ticker,
+                                 "status": "NSE_EARNINGS_OR_EX_ACTION_BLOCKS_BUY",
+                                 "verified": bool(event_blackout)})
+                continue
             if (not fresh_verified or not isinstance(audit, dict) or
                     audit.get("surveillance_verified") is not True or
                     audit.get("circuit_history_verified") is not True or
