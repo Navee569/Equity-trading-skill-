@@ -192,6 +192,10 @@ def initialize(root, strategy, capital, *, now=None):
 
 def _report_actions(report, strategy, state, clock, *, root="."):
     from .strategy_contracts import CANDIDATES
+    if (strategy == "swing" and isinstance(report, dict) and
+            report.get("strategy_version") == CANDIDATES["swing"]):
+        from .swing_donchian_stage import admit
+        return admit(report, state, clock, root=root)
     if (strategy == "positional" and isinstance(report, dict) and
             report.get("strategy_version") == CANDIDATES["positional"]):
         from .positional_momentum_stage import admit
@@ -395,7 +399,9 @@ def stage(root, strategy, report, *, now=None):
             batch["execution_model"] = (
                 "NEXT_SESSION_INTRADAY_PAPER" if (
                     strategy == "positional" and
-                    batch["strategy_version"] == CANDIDATES["positional"])
+                    batch["strategy_version"] == CANDIDATES["positional"]) or (
+                    strategy == "swing" and
+                    batch["strategy_version"] == CANDIDATES["swing"])
                 else load_overnight_settings(root)[strategy + "_entry_model"])
             if (strategy == "positional" and
                     batch["strategy_version"] == CANDIDATES["positional"]):
@@ -1112,6 +1118,59 @@ def activate_positional_momentum(root, *, now=None):
                 "paper_only": True}
 
 
+
+def activate_swing_donchian(root, *, now=None):
+    """Opt in only NEW swing paper BUYs; legacy holdings keep frozen exits."""
+    from .strategy_contracts import CANDIDATES, contract
+    path = _path(root, "swing")
+    with _state_lock(path):
+        state = _load(path, "swing")
+        version = CANDIDATES["swing"]
+        if state["active_strategy_version"] == version:
+            return {"status": "ALREADY_ACTIVE", "strategy_version": version,
+                    "paper_only": True}
+        if any(o.get("side") == "BUY" and o.get("status") in ("PENDING", "PARTIAL")
+               for o in state["orders"]):
+            raise OvernightError("UNSETTLED_LEGACY_SWING_BUY_BLOCKS_UPGRADE")
+        if any(b.get("status") == "STAGED" for b in state["overnight_batches"]):
+            raise OvernightError("ACTIVE_LEGACY_SWING_RESEARCH_BLOCKS_UPGRADE")
+        state["active_strategy_version"] = version
+        state["active_policy_versions"] = contract("swing", version)
+        state["swing_donchian_activated_at"] = _clock(now).isoformat()
+        state["swing_drawdown_paused"] = False
+        # EOD marks establish an auditable fresh equity high-water baseline.
+        # Do not assume old acquisition cost is the current market value.
+        state["swing_equity_hwm_inr"] = None
+        state["swing_drawdown_last_as_of"] = None
+        _save(path, state)
+        return {"status": "ACTIVATED_FOR_NEW_SWING_BUYS",
+                "strategy_version": version, "paper_only": True,
+                "legacy_positions": sum(
+                    p.get("strategy_version") != version for p in state["positions"])}
+
+
+def reset_swing_donchian_drawdown(root, *, now=None, note=None):
+    """Explicit operator review/reset; never unpause automatically on flat cash."""
+    from .strategy_contracts import CANDIDATES
+    if not isinstance(note, str) or not 10 <= len(note.strip()) <= 300:
+        raise OvernightError("SWING_DRAWDOWN_RESET_REQUIRES_REVIEW_NOTE")
+    path = _path(root, "swing")
+    with _state_lock(path):
+        state = _load(path, "swing")
+        if state.get("active_strategy_version") != CANDIDATES["swing"]:
+            raise OvernightError("SWING_DONCHIAN_NOT_ACTIVE")
+        if not state.get("swing_drawdown_paused"):
+            return {"status": "NOT_PAUSED", "paper_only": True}
+        if not isinstance(state.get("swing_drawdown_last_as_of"), str):
+            raise OvernightError("SWING_EOD_AUDIT_UNAVAILABLE_FOR_RESET")
+        state["swing_drawdown_paused"] = False
+        state["swing_equity_hwm_inr"] = None
+        state["swing_drawdown_reset_at"] = _clock(now).isoformat()
+        state["swing_drawdown_reset_note"] = note.strip()
+        _save(path, state)
+        return {"status": "RESET_AFTER_OPERATOR_REVIEW", "paper_only": True}
+
+
 def snapshot(root, strategy):
     """Read-only shared-ledger view with immutable position versions."""
     path = _path(root, strategy)
@@ -1125,6 +1184,8 @@ def snapshot(root, strategy):
                           for p in state["positions"]},
             "week_count": state["weekly_reviews"],
             "active_strategy_version": state.get("active_strategy_version"),
+            "swing_drawdown_paused": bool(state.get("swing_drawdown_paused", False)),
+            "swing_equity_hwm_inr": state.get("swing_equity_hwm_inr"),
             "reserved_cash": float(sum((dec(o.get("reserved_inr", 0))
                 for o in state["orders"] if o.get("side") == "BUY" and
                 o.get("status") in ("PENDING", "PARTIAL")), Decimal(0))),
