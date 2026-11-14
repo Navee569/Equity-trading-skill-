@@ -88,11 +88,28 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
     for ticker in sorted(members):
         try:
             doc = daily(ticker, as_of)
-            row = daily_candidate(ticker, doc, as_of, verified[ticker],
-                                  scheduled["stocks"][ticker])
+            row = daily_candidate(
+                ticker, doc, as_of, verified[ticker],
+                scheduled["stocks"][ticker],
+                expected_sessions=market["last_51_sessions"])
             qualified.append(row)
         except ORBGeminiError as exc:
-            excluded[ticker] = str(exc)
+            reason = str(exc)
+            # A source outage, malformed/misaligned bar, or incomplete
+            # history is NOT a legitimate low-quality stock exclusion.
+            # Never report 500 checked/complete if one source was missing.
+            missing_prefixes = (
+                "ORB_OFFICIAL_DAILY_HISTORY_UNAVAILABLE",
+                "ORB_DAILY_PRICE_PROOF_INVALID",
+                "ORB_MALFORMED_DAILY_BAR",
+                "ORB_DAILY_OHLCV_INVALID",
+                "ORB_DAILY_HISTORY_SESSION_ALIGNMENT_FAILED",
+                "ORB_DAILY_STOCK_BENCHMARK_SESSION_MISMATCH",
+            )
+            if reason.startswith(missing_prefixes):
+                missing[ticker] = reason
+            else:
+                excluded[ticker] = reason
         except (KeyError, ValueError, TypeError, OSError, IndexError) as exc:
             missing[ticker] = type(exc).__name__
     selected = sorted(qualified, key=lambda r: (
