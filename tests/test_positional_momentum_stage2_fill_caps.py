@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from india_trader.auto_paper_broker import LocalPaperBroker
 from india_trader.core import IST
-from india_trader.positional_momentum import PROFILE, allocate
+from india_trader.positional_momentum import PROFILE
 from india_trader.positional_momentum_entry import (
     MorningEntryError, fill_room)
 from india_trader.positional_entry_session import _fresh_flags_match
