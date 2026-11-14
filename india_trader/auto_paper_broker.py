@@ -348,6 +348,19 @@ class LocalPaperBroker:
             from .market_scanner import session as nse_session
             root = self.settings.get("session_root", ".")
             now_local = now.astimezone(IST)
+            try:
+                expires_at = datetime.fromisoformat(order["expires_at"])
+                submitted_at = datetime.fromisoformat(order["submitted_at"])
+                if (expires_at.tzinfo is None or
+                        submitted_at.tzinfo is None or
+                        expires_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST) > now_local or
+                        now_local >= expires_at.astimezone(IST)):
+                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
+            except (ValueError, TypeError, KeyError) as exc:
+                self.cancel(order, now_local, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
+                return None
             proof = current_window(now_local.date(), root=root, now=now_local)
             if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
                 order["pending_reason"] = "ORB_NORMAL_NSE_PROOF_REQUIRED"
