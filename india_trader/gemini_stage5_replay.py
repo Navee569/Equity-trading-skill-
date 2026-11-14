@@ -266,6 +266,15 @@ def _checked_fill_reservations(row):
             snap.get("order_id") != row["order_id"] or
             _stamp(snap["as_of"]) != _stamp(row["timestamp"])):
         _fail("RESERVATION_PROOF_NOT_AT_FILL_DECISION_TIME")
+    original_order = row.get("reservation_original_order_id", row["order_id"])
+    if (not isinstance(original_order, str) or not original_order or
+            not (row["order_id"] == original_order or
+                 row["order_id"].endswith("|" + original_order))):
+        _fail("RESERVATION_ORIGINAL_ORDER_LINK_INVALID")
+    source_digest = row.get("reservation_source_sha256")
+    if (not isinstance(source_digest, str) or len(source_digest) != 64 or
+            _digest({**snap, "order_id": original_order}) != source_digest):
+        _fail("RESERVATION_BROKER_JOURNAL_HASH_MISMATCH")
     amounts = {}
     for name in ("cash_before_inr", "own_reserved_before_fill_inr",
                  "own_remaining_after_fill_inr",
