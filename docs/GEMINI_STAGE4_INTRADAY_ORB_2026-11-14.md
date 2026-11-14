@@ -162,6 +162,19 @@ intra-orb-gemini-v1 in BOTH files:
 while preserving all other settings, capital and strategy versions.
 Controlled worker restarts are required to read configuration.
 
+Additional late-stage safety fixes: broker-side expiry enforcement
+on every pending/partial BUY, confirmation that the order mutated is
+the exact journal-stored order, strict index vs stock EOD session
+alignment, and a distinct NO_ELIGIBLE_STOCKS nightly outcome when
+all 500 were checked but none passed. Missing or unclassified
+sectors on legacy holdings/pending BUYs cannot grant a new
+candidate strategy sector slot.
+
+All three currently reported GitHub Actions jobs failed without
+recorded job execution steps. Therefore do NOT label those runs
+as passed Python tests, or even as executed Python assertions.
+Codex validation and authenticated VM integration remain required.
+
 No historical profitability, positive edge or test pass is implied.
 Stage 5 broker-specific costs and chronological baseline comparisons
 have not started. Source acceptance is not production certification.
