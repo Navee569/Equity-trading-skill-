@@ -354,11 +354,21 @@ class LocalPaperBroker:
                 return None
             try:
                 from .orb_macro_blackout import entry_clear
+                from .swing_nse_events import check as check_events
                 macro = entry_clear(now_local.date(), root=root, now=now_local)
                 if (macro.get("status") != "CLEAR_FOR_ENTRY_RESEARCH" or
                         self.state.get("orb_gemini_macro_proof", {}).get(
                             "date") != now_local.date().isoformat()):
                     raise ValueError("ORB_MACRO_OR_SESSION_PROOF_UNVERIFIED")
+                report = self.state.get("orb_gemini_events")
+                if (not isinstance(report, dict) or
+                        report.get("as_of") != order.get("source_date")):
+                    raise ValueError("ORB_FRESH_EARNINGS_SOURCE_MISMATCH")
+                event_clear, _ = check_events(
+                    report, order["ticker"], now_local.date(),
+                    max_age_seconds=300, now=now_local)
+                if not event_clear:
+                    raise ValueError("ORB_EARNINGS_OR_EX_DATE_FILL_BLACKOUT")
                 orb_quote(
                     quote, now=now_local, expected=order["ticker"],
                     previous_close=order["prior_close_inr"],
