@@ -153,7 +153,6 @@ def fill_room(state, broker, order, now, quote, price, requested, *,
     from datetime import datetime
     from .core import IST
     from .market_scanner import session as exchange_session
-    from . import swing_scan
 
     if (state.get("account_kind") != "OVERNIGHT_PAPER" or
             state.get("overnight_strategy") != "positional" or
