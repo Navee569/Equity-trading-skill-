@@ -74,6 +74,8 @@ def sizing(state, broker, plan, quote):
             raise DonchianEntryError("INVALID_PORTFOLIO_MARK")
         notional = price * held["quantity"]
         invested += notional
+        if not isinstance(held.get("sector"), str) or len(held["sector"]) < 2:
+            raise DonchianEntryError("EXISTING_POSITION_SECTOR_UNVERIFIED")
         if held.get("sector") == plan["sector"]:
             sector_count += 1
             sector_value += notional
@@ -128,7 +130,7 @@ def sizing(state, broker, plan, quote):
     # a guaranteed maximum loss across overnight gaps.
     stress_cap = equity * Decimal(".025")
     room = min(
-        equity * Decimal(".20") - pending_exposure * 0 - Decimal(0),
+        equity * Decimal(".20"),
         equity * Decimal(".985") - invested - pending_exposure,
         equity * Decimal(".40") - sector_value - pending_sector_value,
         remaining_cash - equity * Decimal(".015"))
