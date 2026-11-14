@@ -267,3 +267,24 @@ def test_f04_no_legacy_end_of_day_reservation_field_is_required():
     for day in tape["sessions"]:
         del day["pending_buy_reservations_inr"]
     assert replay(Evidence(tape),"gemini")["source_fill_count"]==1
+
+
+def test_f04_historical_reservation_witness_mutation_breaks_source_hash():
+    tape=bundle()
+    row=fill("swing","gemini",NAMES[0],"BUY","one")
+    row["reservation_at_fill"]["other_orders_reserved_inr"]=1
+    # Deliberately leave source SHA unchanged. This is not a new broker
+    # observation and must not be trusted as a paper execution fact.
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(ReplayError,match="BROKER_JOURNAL_HASH_MISMATCH"):
+        replay(Evidence(tape),"gemini")
+
+
+@pytest.mark.parametrize("quantity",["10",0,-2,True])
+def test_f04_untrusted_share_counts_fail_before_cash_arithmetic(quantity):
+    tape=bundle()
+    row=fill("swing","gemini",NAMES[0],"BUY","one")
+    row["quantity"]=quantity
+    tape["profiles"]["gemini"]=[row]
+    with pytest.raises(ReplayError,match="INVALID_REPLAY_FILL_IDENTITY"):
+        replay(Evidence(tape),"gemini")
