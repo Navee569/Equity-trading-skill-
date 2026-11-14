@@ -129,6 +129,27 @@ def _event_fills(state, label, horizon, receipts):
         signal=_time(proof["signal_at"])
         if not signal<=decision<=timestamp:
             raise EvidenceBuildError("LOOKAHEAD_STRATEGY_DECISION")
+        reservation = None
+        source_reservation_sha256 = None
+        if order["side"] == "BUY":
+            original_reservation = event.get("stage5_reservation_snapshot")
+            source_reservation_sha256 = event.get(
+                "stage5_reservation_snapshot_sha256")
+            if (not isinstance(original_reservation, dict) or
+                    not isinstance(source_reservation_sha256, str) or
+                    _hash_doc(original_reservation) != source_reservation_sha256):
+                # Historical orders without contemporaneous cash evidence
+                # cannot borrow a later end-of-session reservation value.
+                raise EvidenceBuildError("MISSING_ATOMIC_BUY_RESERVATION_EVIDENCE")
+            if (original_reservation.get("order_id") != order_key or
+                    original_reservation.get("as_of") != event["at"] or
+                    original_reservation.get("source") !=
+                    "PAPER_LEDGER_ATOMIC_PRE_FILL"):
+                raise EvidenceBuildError("RESERVATION_PROOF_SOURCE_MISMATCH")
+            reservation = {
+                **original_reservation,
+                "order_id": label+"|"+horizon+"|"+order_key,
+            }
         result.append({
             "mode":"PAPER_ONLY", "fill_id":label+"|"+horizon+"|"+
                        order_key+"|"+str(index),
@@ -148,6 +169,9 @@ def _event_fills(state, label, horizon, receipts):
             "quote_provider":archive["quote_provider"],
             "quote_source_sha256":archive["archive_source_sha256"],
             "execution_evidence":"EXECUTABLE_LEVEL1_ARCHIVED",
+            **({"reservation_at_fill":reservation,
+                "reservation_source_sha256":source_reservation_sha256}
+               if reservation is not None else {}),
         })
     unused = [(order_id,row["event_index"]) for order_id,proof in receipts.items()
               if isinstance(proof,dict) and isinstance(proof.get("fills"),list)
@@ -168,7 +192,9 @@ def assemble(manifest):
     required={"schema","mode","capital_inr","sleeves",
               "captured_at","sessions","membership_snapshots",
               "accounts","order_evidence"}
-    if (not isinstance(manifest,dict) or set(manifest)!=required or
+    optional={"trading_calendar"}
+    if (not isinstance(manifest,dict) or
+            not required <= set(manifest) <= required | optional or
             manifest["schema"]!=1 or manifest["mode"]!="PAPER_ONLY"):
         raise EvidenceBuildError("INVALID_ACTUAL_SNAPSHOT_BUILD_MANIFEST")
     if (not isinstance(manifest["accounts"],dict) or
@@ -201,6 +227,8 @@ def assemble(manifest):
         "price_policy":"CORPORATE_ACTION_ADJUSTMENT_AUDITED",
         "membership_snapshots":manifest["membership_snapshots"],
         "profiles":profiles,
+        **({"trading_calendar":manifest["trading_calendar"]}
+           if "trading_calendar" in manifest else {}),
     }
     verified=Evidence(result)
     verified.validated_fills("baseline")
