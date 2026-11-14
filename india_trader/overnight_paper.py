@@ -831,6 +831,29 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             return risk
     with _state_lock(path):
         state=_load(path,strategy)
+        if strategy == "swing" and (
+                state.get("active_strategy_version") == CANDIDATES["swing"] or
+                any(p.get("strategy_version") == CANDIDATES["swing"]
+                    for p in state["positions"])):
+            from .swing_donchian_eod import (
+                inspect_and_queue, entry_drawdown_audit, apply_audit)
+            if not state["positions"]:
+                # For a fully-cash paper sleeve, the verified end-of-day
+                # cash balance is the actual exposure. Seed the shadow
+                # drawdown high-water before any next-session BUY.
+                if state.get("active_strategy_version") == CANDIDATES["swing"]:
+                    flat = entry_drawdown_audit(state, {}, cutoff)
+                    apply_audit(state, flat)
+                    _save(path, state)
+                return {"status": "NO_OPEN_OVERNIGHT_POSITIONS",
+                        "strategy": strategy, "orders_possible": False,
+                        "paper_only": True}
+            feed_for_swing = (manager if manager is not None
+                              else MarketDataManager(now=clock, root=root))
+            swing_broker = LocalPaperBroker(state, _broker_settings(state))
+            swing_audit = inspect_and_queue(
+                root, state, swing_broker, feed_for_swing, cutoff, clock)
+            _save(path, state)  # exits never wait for a later index outage
         if not state["positions"]:
             return {"status":"NO_OPEN_OVERNIGHT_POSITIONS","strategy":strategy,
                     "orders_possible":False,"paper_only":True}
@@ -918,6 +941,11 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
         for pos in working["positions"]:
             quote=quotes[pos["ticker"]]
             last=quote["close"]
+            if (strategy == "swing" and
+                    pos.get("strategy_version") == CANDIDATES["swing"]):
+                # EOD ATR/10-day-low/time exits were independently and
+                # durably handled before staged and pending-order priority.
+                continue
             if (strategy == "positional" and
                     pos.get("strategy_version") == candidate):
                 # No legacy 8% trailing, intraday low stop or synthetic target.
