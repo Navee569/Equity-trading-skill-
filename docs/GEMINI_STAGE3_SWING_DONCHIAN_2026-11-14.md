@@ -101,7 +101,10 @@ A separate `swing_corporate_preopen` Docker worker
 checks each existing new-profile Donchian holding between 07:45 and 09:00 IST
 using official NSE ex-date events plus authenticated Upstox ISIN actions.
 It only applies **unambiguous, whole-share, source-corroborated split/bonus
-multipliers**. Unknown ratios, fractional entitlements, dividends without
+multipliers**. The exact NSE text-derived ratio must also agree with the
+authenticated Upstox corporate-action API's structured numeric `ratio`
+field. Missing, ambiguous or mismatching Upstox ratios are NOT corrected
+by guessing. Unknown ratios, fractional entitlements, dividends without
 proven cash-entitlement accounting, mergers, consolidations, and mismatched
 sources create an explicit blocked/review state rather than fabricated paper
 cash or silently rebased prices.
