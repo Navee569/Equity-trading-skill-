@@ -78,6 +78,22 @@ Required top-level keys:
   Excluded symbols must still carry dated trustworthy data so ranking
   coverage is not made to appear complete by silently dropping them.
 
+The implementation also includes a strict audited-file importer:
+`python -m india_trader.positional_eligibility_import --root . --as-of YYYY-MM-DD --csv /secure/audit.csv --source-sector OFFICIAL-SECTOR-REFERENCE --source-surveillance NSE-SURVEILLANCE-REPORT --source-circuit NSE-PRICE-BAND-HISTORY --source-adjustments VERIFIED-CORPORATE-ACTION-AUDIT`.
+Input CSV columns are: ticker, as_of, sector, adjusted_prices_verified,
+surveillance_verified, circuit_history_verified, asm_stage, gsm_stage,
+t2t, circuit_hits_126, circuit_hits_5. Bool values must be explicit uppercase
+TRUE/FALSE, stage/counts explicit integers. The importer verifies all current
+index members, fingerprints the input and writes the dated artifact once.
+**This importer validates the format and completeness, not the truth of the
+operator's external sources.** It does not independently download or
+authenticate NSE surveillance/corporate action files.
+
+Official source discovery (formats must be independently confirmed):
+- https://www.nseindia.com/static/regulations/additional-surveillance-measure
+- https://www.nseindia.com/static/regulations/graded-surveillance-measure
+- https://www.nseindia.com/all-reports (surveillance indicator / price band).
+
 Never fabricate these flags or write true merely to make buys execute.
 If an audit is missing, the screener fails closed. Existing held positions
 remain managed under EOD protective rules when available; missing
