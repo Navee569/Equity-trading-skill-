@@ -267,7 +267,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             _save(manifest_path, manifest)
             return manifest
         def cached_history(ticker, cutoff):
-            if ticker in ('^NSEI', '^NIFTY500'):
+            if ticker in ('^NSEI', '^NIFTY500', '^INDIAVIX'):
                 return fetch(ticker, cutoff)
             row = json.loads((folder / (ticker.replace('.', '_') + '.json')).read_text(encoding='utf-8'))
             if row['date'] < cutoff.isoformat():
@@ -317,9 +317,10 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             common = {'manager': cached, 'history_fetcher': cached_history,
                       'now': now, 'as_of': research_day}
             if strategy == 'swing':
-                report = swing_scan.screen_swing(available,
-                    capital=held['initial_capital_inr'], held_tickers=list(held['positions']),
-                    max_signals=5, **common)
+                report = swing_scan.screen_swing(
+                    available, capital=held['initial_capital_inr'],
+                    held_tickers=list(held['positions']),
+                    max_signals=5, paper_snapshot=held, root=root, **common)
             else:
                 report = positional_scan.screen_positional(available,
                     capital=held['initial_capital_inr'], paper_snapshot=held,
