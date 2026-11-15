@@ -71,3 +71,76 @@ def test_read_only_capture_rejects_changed_active_profile(tmp_path):
     open(target,"w").write(json.dumps(doc))
     with pytest.raises(CaptureError,match="WRONG_ACTIVE_PROFILE"):
         capture(manifest)
+
+
+def test_f07_real_positional_review_months_are_read_from_completed_batches(tmp_path):
+    from datetime import datetime
+    from india_trader.core import IST
+    from india_trader.gemini_stage5_observer import observe
+    manifest,originals=_inputs(tmp_path)
+    for label, profile in (("baseline",LEGACY),("gemini",CANDIDATES)):
+        path=manifest["accounts"][label]["positional"]
+        state=json.loads(open(path).read())
+        for idx,month in enumerate(("2026-08","2026-09","2026-10")):
+            d=month+"-20"
+            state["overnight_batches"].append({
+                "id":f"{label}-{month}-completed-review",
+                "status":"SETTLED","source_date":d,
+                "source_generated_at":d+"T18:00:00+05:30",
+                "staged_at":d+"T18:01:00+05:30",
+                "settled_at":d+"T18:02:00+05:30",
+                "strategy_version":profile["positional"],
+                **({"rebalance_month":month} if label=="gemini" else {}),
+            })
+        # An unexecuted proposal in November is not an observed monthly
+        # rebalance and must not meet the milestone prematurely.
+        state["overnight_batches"].append({
+            "id":f"{label}-2026-11-unsettled",
+            "status":"STAGED","source_date":"2026-11-14",
+            "strategy_version":profile["positional"],
+            **({"rebalance_month":"2026-11"} if label=="gemini" else {}),
+        })
+        open(path,"w").write(json.dumps(state))
+    record, hashes=capture(
+        manifest,now=datetime(2026,11,14,20,0,tzinfo=IST))
+    assert record["monthly_rebalances"]["gemini"]==[
+        "2026-08","2026-09","2026-10"]
+    assert record["monthly_rebalances"]["baseline"]==[
+        "2026-08","2026-09","2026-10"]
+    assert record["observations"][0]["profiles"]["gemini"]["positional"][
+        "monthly_review_evidence"][0]["source_review_type"]==(
+        "GEMINI_COMPLETED_MONTH_END_MOMENTUM")
+    result=observe(record)
+    assert result["sample_progress"]["gemini"]["positional"]["count"]==3
+    assert result["sample_progress"]["gemini"]["positional"]["sample_gate_met"]
+
+
+def test_f07_reject_batch_claiming_completion_before_source_report(tmp_path):
+    from datetime import datetime
+    from india_trader.core import IST
+    manifest,_=_inputs(tmp_path)
+    target=manifest["accounts"]["gemini"]["positional"]
+    data=json.loads(open(target).read())
+    data["overnight_batches"]=[{
+        "id":"forged-completion","strategy_version":CANDIDATES["positional"],
+        "source_date":"2026-10-30","rebalance_month":"2026-10",
+        "source_generated_at":"2026-10-30T18:30:00+05:30",
+        "staged_at":"2026-10-30T18:31:00+05:30",
+        "settled_at":"2026-10-30T17:00:00+05:30",
+        "status":"SETTLED"}]
+    open(target,"w").write(json.dumps(data))
+    with pytest.raises(CaptureError,match="UNVERIFIED_PERSISTED_MONTHLY"):
+        capture(manifest,now=datetime(2026,11,14,20,0,tzinfo=IST))
+
+
+def test_f12_journal_export_opt_in_and_same_source_read(tmp_path):
+    manifest, originals=_inputs(tmp_path)
+    short,_=capture(manifest)
+    assert "replay_journals" not in short
+    with_raw, hashes=capture(manifest,include_replay_journals=True)
+    assert with_raw["source_ledger_sha256"]==hashes
+    assert with_raw["replay_journal_captured_at"]==with_raw["captured_at"]
+    assert all(with_raw["replay_journals"][label][h]["events"]==[]
+               for label in ("baseline","gemini")
+               for h in ("intraday","swing","positional"))
+    assert all(open(path,"rb").read()==blob for path,blob in originals.items())
