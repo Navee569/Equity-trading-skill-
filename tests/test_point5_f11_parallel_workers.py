@@ -195,7 +195,7 @@ def test_f11_failed_second_docker_study_stops_new_first_without_deleting_volumes
     def mocked(args,**kwargs):
         commands.append(args)
         if args[:3]==["docker","volume","inspect"]:
-            return SimpleNamespace(returncode=1,stdout="",stderr="missing")
+            return SimpleNamespace(returncode=1,stdout="",stderr="no such volume")
         second=("gemini" in args[args.index("--project-name")+1])
         bad=second and args[-3:]==["up","-d","--build"]
         return SimpleNamespace(
@@ -286,3 +286,40 @@ def test_f11_existing_named_volume_can_never_be_silently_reused(
         start(root,COMPOSE,confirmed=True,quota_accepted=True)
     assert all("up" not in cmd for cmd in commands)
     assert any("--all" in cmd for cmd in commands)
+
+
+def test_f11_docker_volume_unknown_error_is_not_mistaken_for_missing(tmp_path,monkeypatch):
+    root=study(tmp_path)
+    generate(root,COMPOSE)
+    import india_trader.gemini_stage5_parallel_compose as runner
+    calls=[]
+    def mocked(command,**kwargs):
+        calls.append(command)
+        if command[:3]==["docker","volume","inspect"]:
+            return SimpleNamespace(
+                returncode=1,stdout="",stderr="permission denied")
+        return SimpleNamespace(returncode=0,stdout="",stderr="")
+    monkeypatch.setattr(runner.subprocess,"run",mocked)
+    with pytest.raises(ParallelWorkerError,
+                       match="OWNERSHIP_CHECK_UNVERIFIABLE"):
+        start(root,COMPOSE,confirmed=True,quota_accepted=True)
+    assert not any("up" in c for c in calls)
+
+
+def test_f11_worker_status_distinguishes_liveness_from_trading_readiness(
+        tmp_path,monkeypatch):
+    root=study(tmp_path)
+    generate(root,COMPOSE)
+    import india_trader.gemini_stage5_parallel_compose as runner
+    def mocked(command,**kwargs):
+        if "ps" in command:
+            return SimpleNamespace(returncode=0,stdout=json.dumps({
+                "Service":"paper","State":"running","Health":"healthy"}),
+                stderr="")
+        return SimpleNamespace(returncode=1,stdout="",stderr="")
+    monkeypatch.setattr(runner.subprocess,"run",mocked)
+    details=status(root,COMPOSE)
+    assert details["status"]=="F11_WORKER_CONTAINER_STATUS_NOT_TRADE_READINESS"
+    assert details["projects"][0]["status"]=="WORKERS_MISSING_OR_STOPPED"
+    assert details["projects"][0]["market_and_monitor_ready"] is False
+    assert details["projects"][1]["missing_workers"]
