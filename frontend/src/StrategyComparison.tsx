@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { strategyComparison } from './api';
 import './StrategyComparison.css';
 import type {
-  ComparisonHorizon, ComparisonProfile, Snapshot,
-  StrategyComparisonReview,
+  ComparisonHorizon, ComparisonProfile, Snapshot, Position,
+  HistoricalNetReview, StrategyComparisonReview,
 } from './types';
 
 const HORIZONS: ComparisonHorizon[] = ['intraday', 'swing', 'positional'];
@@ -223,6 +223,165 @@ function EvidenceComparison({ review }: { review: StrategyComparisonReview }) {
   </>;
 }
 
+
+function pct(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) ? '—' :
+    value.toFixed(2) + '%';
+}
+function decimal(value: number | null | undefined, places=2): string {
+  return value == null || !Number.isFinite(value) ? '—' :
+    value.toFixed(places);
+}
+function validPrice(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function PositionRiskPanel({data}: {data: Snapshot}) {
+  // Read the *actual current positions* in the authenticated paper overview.
+  // Never substitute a hypothetical Gemini stop for a legacy position.
+  const dated = Date.parse(data.as_of);
+  const stale = !Number.isFinite(dated) ||
+    Math.abs(Date.now()-dated)>20000;
+  const rows=HORIZONS.flatMap(horizon=>{
+    const positions: Position[] = horizon==='intraday' ? data.trading.positions :
+      data.overnight?.[horizon]?.account?.accounting.open_positions ?? [];
+    return positions.map(position=>{
+      const quantity = position.quantity;
+      const basis = position.average_cost_inr;
+      const usable = Number.isInteger(quantity) && quantity>0 &&
+        validPrice(basis);
+      const normal = validPrice(position.initial_stop_inr) ?
+        position.initial_stop_inr : validPrice(position.stop_inr) ?
+        position.stop_inr : null;
+      const emergency = validPrice(position.catastrophe_stop_inr) ?
+        position.catastrophe_stop_inr : null;
+      const sourceEntryFees = typeof position.entry_fees_inr==='number' &&
+        Number.isFinite(position.entry_fees_inr) &&
+        position.entry_fees_inr>=0 ? position.entry_fees_inr : null;
+      const calculation=(stop:number|null)=>{
+        if (!usable || stop===null) return null;
+        return Math.max(0,basis-stop)*quantity;
+      };
+      return {
+        horizon,ticker:position.ticker,quantity,basis,
+        normal, emergency, normalRisk:calculation(normal),
+        emergencyRisk:calculation(emergency),
+        feeIncluded:sourceEntryFees!==null,
+        entryFees:sourceEntryFees,
+        exitMode:position.exit_mode ?? 'Not recorded',
+        strategyVersion:position.strategy_version ?? 'Original policy unverified',
+        trailing:validPrice(position.trailing_stop_inr) ?
+          position.trailing_stop_inr : null,
+      };
+    });
+  });
+  return <section className="card panel comparison-panel" aria-label="Per-holding nominal and catastrophe risk">
+    <div className="section-heading"><div>
+      <span className="eyebrow">ORIGINAL PAPER POSITION RECORDS</span>
+      <h2>Nominal vs catastrophe risk by holding</h2>
+    </div><span className={'comparison-flag ' + (stale ? 'caution' : '')}>
+      {stale ? 'STALE SOURCE SNAPSHOT' : 'Saved source positions'}
+    </span></div>
+    <p className="hint">Estimated rupee loss to each stored threshold = shares × (average cost − stop), floored at zero. These are policy-threshold exposures, not guaranteed worst-case losses: gaps, liquidity, slippage, taxes and exit charges can increase loss. Missing or legacy-incompatible thresholds remain unknown, never zero.</p>
+    {rows.length===0 ? <div className="comparison-empty">
+      <strong>No open paper holdings in the last overview snapshot</strong>
+      <p>Risk amounts appear only when existing paper account position records contain the original effective thresholds.</p>
+    </div> :
+    <div className="comparison-scroll"><table className="comparison-table" aria-label="Nominal and catastrophe risk by paper position">
+      <thead><tr><th scope="col">Sleeve / holding</th>
+        <th scope="col">Qty / average cost</th>
+        <th scope="col">Nominal stop</th>
+        <th scope="col">Nominal risk *</th>
+        <th scope="col">Emergency stop</th>
+        <th scope="col">Catastrophe risk *</th>
+        <th scope="col">Effective exit policy</th></tr></thead>
+      <tbody>{rows.map((row,index)=><tr key={row.horizon + row.ticker + index}>
+        <th scope="row"><strong>{TITLES[row.horizon]}</strong>
+          <small className="comparison-cell-detail">{row.ticker}</small></th>
+        <td>{row.quantity} × {money(row.basis)}</td>
+        <td>{money(row.normal)}</td>
+        <td>{money(row.normalRisk)}</td>
+        <td>{money(row.emergency)}</td>
+        <td>{money(row.emergencyRisk)}</td>
+        <td>{row.exitMode}
+          <small className="comparison-cell-detail">Version: {row.strategyVersion}</small>
+          <small className="comparison-cell-detail">Trailing threshold: {money(row.trailing)}</small>
+        </td>
+      </tr>)}</tbody>
+    </table></div>}
+    <p className="hint">* Risk figures are price-to-threshold exposure, excluding modeled entry and future exit charges. Thresholds are shown from each holding's original saved policy; an existing trailing stop may improve protection but does not rewrite nominal entry risk. Neither threshold guarantees fill execution.</p>
+  </section>;
+}
+
+function HistoricalComparison({historical}: {historical: HistoricalNetReview | undefined}) {
+  const view=historical?.by_horizon;
+  return <section className="card panel comparison-panel" aria-label="Historical after-cost performance and Nifty 500 market regime">
+    <div className="section-heading"><div>
+      <span className="eyebrow">INDEPENDENT HISTORICAL SOURCE AUDIT</span>
+      <h2>After-cost returns, benchmark &amp; market regime</h2>
+    </div><span className="comparison-flag caution">
+      {statusLabel(historical?.status ?? 'NO_HISTORICAL_STUDY')}
+    </span></div>
+    <p className="hint">This is a separate retrospective study, not the F11 live paper observation above. It requires original Nifty 500 history, dated tariffs, executable quotes, original decisions and cross-sleeve capital evidence. A modelled profit is never certified net outperformance.</p>
+    {!view ? <div className="comparison-empty" role="status">
+      <strong>No independently sourced historical comparison is configured</strong>
+      <p>Supply the owner-private Point 7 result through <code>DAY_TRADER_GEMINI_HISTORICAL_NET_REPORT</code>. The dashboard will not synthesize returns, infer market regimes or promote marked-equity differences to profits.</p>
+    </div> : <>
+      <h3 className="comparison-subtitle">Pinned benchmark and regime by strategy</h3>
+      <div className="comparison-scroll"><table className="comparison-table">
+        <thead><tr><th scope="col">Sleeve</th><th scope="col">Profile</th>
+          <th scope="col">Benchmark</th><th scope="col">Original regime</th>
+          <th scope="col">Reason / source cutoff</th></tr></thead>
+        <tbody>{HORIZONS.flatMap(h=>PROFILES.map(profile=>{
+          const r=view[h].benchmark_and_regime[profile];
+          return <tr key={h+profile}><th scope="row">{TITLES[h]}</th>
+            <td className="comparison-capitalize">{profile}</td>
+            <td>{r.benchmark}</td>
+            <td>{statusLabel(r.state)}</td>
+            <td>{statusLabel(r.reason)}
+              <small className="comparison-cell-detail">{dateTime(r.as_of)}</small>
+            </td></tr>;
+        }))}</tbody>
+      </table></div>
+      <h3 className="comparison-subtitle">Locked OOS comparison (after modeled fees)</h3>
+      <div className="comparison-scroll"><table className="comparison-table">
+        <thead><tr><th scope="col">Strategy / fold</th>
+          <th scope="col">Sessions</th><th scope="col">Baseline net</th>
+          <th scope="col">Gemini net</th><th scope="col">Nifty 500 TRI</th>
+          <th scope="col">Gemini − Baseline</th><th scope="col">Sharpe: B / G</th>
+          <th scope="col">Drawdown: B / G</th><th scope="col">30-bps Gemini stress</th>
+          <th scope="col">Adjusted excess-return CI lower</th>
+          <th scope="col">Evidence</th></tr></thead>
+        <tbody>{HORIZONS.flatMap(h=>Object.entries(view[h].periods).map(([fold,entry])=>
+          <tr key={h+fold}><th scope="row">{TITLES[h]}
+            <small className="comparison-cell-detail">{fold.replaceAll('_',' ')}</small></th>
+            <td>{entry.base.session_count}</td>
+            <td>{pct(entry.base.baseline_net_return_pct)}</td>
+            <td>{pct(entry.base.gemini_net_return_pct)}</td>
+            <td>{pct(entry.base.nifty500_tri_return_pct)}</td>
+            <td>{pct(entry.base.gemini_minus_baseline_pct_points)}</td>
+            <td>{decimal(entry.base.baseline_sharpe_0_cash_rate)} / {decimal(entry.base.gemini_sharpe_0_cash_rate)}</td>
+            <td>{pct(entry.base.baseline_max_drawdown_pct)} / {pct(entry.base.gemini_max_drawdown_pct)}</td>
+            <td>{pct(entry.stress30.gemini_net_return_pct)}</td>
+            <td>{pct(entry.simultaneous_lower_daily_pct_points)} per day</td>
+            <td><span className={'comparison-flag ' +
+              (entry.full_window_source_coverage &&
+               entry.statistical_reference_rule_passed ? '' : 'caution')}>
+              {entry.full_window_source_coverage &&
+               entry.statistical_reference_rule_passed ?
+                'REFERENCE TEST MET · UNVERIFIED' : 'NOT ACCEPTED'}
+            </span></td>
+          </tr>))}</tbody>
+      </table></div>
+      <p className="hint">Every return is a separate virtual paper-sleeve calculation using contemporaneous available quotes, not an actual brokerage statement. The paired block-bootstrap lower bound adjusts for the six planned horizon/fold comparisons; a positive modelled bound is not proof of live profitability.</p>
+      {historical?.uncertified_acceptance_blockers?.length ? <div className="comparison-note">
+        <strong>Acceptance blocked by missing or failed independent evidence</strong>
+        <span>{historical.uncertified_acceptance_blockers.slice(0,10).map(statusLabel).join(' · ')}</span>
+      </div> : null}
+    </>}
+  </section>;
+}
+
 export default function StrategyComparison({data,token}: {
   data: Snapshot; token: string;
 }) {
@@ -258,8 +417,9 @@ export default function StrategyComparison({data,token}: {
       }}>Refresh evidence</button>
     </div>
     <CurrentSafety data={data}/>
+    <PositionRiskPanel data={data}/>
     {error && <div className="alert-box" role="alert">{error}. No performance figures are available.</div>}
     {loading && <p className="hint" role="status">Checking signed-in paper comparison evidence…</p>}
-    {review && <><VersionMatrix review={review}/><EvidenceComparison review={review}/></>}
+    {review && <><VersionMatrix review={review}/><EvidenceComparison review={review}/><HistoricalComparison historical={review.historical_net_and_regimes}/></>}
   </div>;
 }
