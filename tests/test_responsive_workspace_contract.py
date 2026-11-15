@@ -16,7 +16,7 @@ class ResponsiveTradingUIContractTests(TestCase):
 
     def test_only_four_primary_mobile_tabs_plus_more(self):
         self.assertIn("['dashboard', 'trading', 'swing', 'positional']", APP)
-        self.assertIn("['settings', 'debate']", APP)
+        self.assertIn("['settings', 'debate', 'comparison']", APP)
         self.assertIn('aria-label="More workspaces"', APP)
         self.assertIn("aria-expanded={moreOpen}", APP)
         self.assertIn("aria-controls=\"mobile-more-menu\"", APP)

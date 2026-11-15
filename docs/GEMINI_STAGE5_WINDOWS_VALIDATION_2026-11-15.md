@@ -4,7 +4,7 @@
 
 **Stage 5 source and deterministic local test gate: PASS. Independent account/data evidence gate: PARTIAL.**
 
-The fee, historical audit, chronological replay, observation and parallel-paper workflow tests pass on Windows. Full pytest reports 1,873 passed, 20 skipped, and 3 failures; none of the failures are in Stage 5. Actual contract notes, point-in-time market history and six running paper ledgers were not available, so no account tariff match or performance conclusion is certified. Stage 6 has not started.
+The fee, historical audit, chronological replay, observation and parallel-paper workflow tests pass on Windows. The final full pytest run reports 1,875 passed, 20 skipped, and 1 failed. The remaining failure is the Stage 1 symlink-parent test, which cannot create a symlink here because Windows returned `WinError 1314` (the required symlink privilege is unavailable). Actual contract notes, point-in-time market history and six running paper ledgers were not available, so no account tariff match or performance conclusion is certified. Stage 6 has not started.
 
 ## Baseline and working copy
 
@@ -25,6 +25,7 @@ The fee, historical audit, chronological replay, observation and parallel-paper 
 - `india_trader/gemini_operational_review.py`: invalid or incomplete intraday funnel reports keep a stable schema with unknown counts represented as `None`.
 - The F03 fixture now includes the required signal session. Other tests now exercise a valid original-cash reservation before reaching the shared-sleeve cash gate, distinguish fully missing history from a missing as-of bar, and correctly expect an unknown source count rather than an omitted field.
 - F11's Docker mock now distinguishes `docker volume inspect` from `docker compose` commands. Its Windows output-permission assertion checks that the file has no inherited ACLs; POSIX continues to verify mode `0600`.
+- Cross-stage integration assertions now include the four intended Stage 2–4 paper research workers in Compose's service inventory while retaining the frontend-only loopback port checks. The responsive More-menu contract includes the Stage 5 Compare workspace, as required by Point 7.
 
 The Stage 5 fee schedule, existing source ledgers, active strategies and historical fills were not repriced or migrated.
 
@@ -33,10 +34,14 @@ The Stage 5 fee schedule, existing source ledgers, active strategies and histori
 | Check | Result |
 |---|---|
 | Focused cost, fee audit, replay, evidence builder, capture, observer and parallel preparation tests plus F03/F10, F04–F06, F07–F09, F10–F13, point 3 and F11 tests | Passed: 121 tests. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stage5-partial-focused-final.log`. |
+| Current-head Stage 1 focused suite | Passed: 27 tests. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stages1-5-final-s1.log`. |
+| Current-head Stage 2 positional integration suite | Passed: 262 tests, 1 skipped. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stages1-5-final-s2.log`. |
+| Current-head Stage 3 swing integration suite | Passed: 222 tests, 1 skipped. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stages1-5-final-s3.log`. |
+| Current-head Stage 4 ORB focused suite | Passed: 70 tests. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stages1-5-final-s4.log`. |
 | `python -m compileall -q india_trader tests` | Passed after the final code changes. |
 | CLI help for Stage 5 replay, capture, observer, fee audit, evidence builder and parallel preparation | Passed; no account data was read and no output file or worker was created. |
 | `git diff --check` | Passed after the final code changes. |
-| Full `python -m pytest -q` | 1,873 passed, 20 skipped, 3 failed, 338 subtests passed. Stage 5 tests passed. The remaining failures are outside Stage 5: a Stage 7 Compose port assertion, a Stage 1 symlink test blocked by Windows `WinError 1314` privilege, and the Stage 6 mobile-tab contract. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stage5-full-pytest-final.log`. |
+| Full `python -m pytest -q` | 1,875 passed, 20 skipped, 1 failed, 338 subtests passed. The remaining failure is the Stage 1 symlink test blocked by Windows `WinError 1314` privilege. Stage 2–4 Compose service and Stage 5 mobile Compare integration assertions pass. Log: `C:\Users\prave\AppData\Local\Temp\vscode-agent-codex-sandbox-h6ibDU\stage1-validation-logs\stage5-full-pytest-consolidated-final.log`. |
 | `docker compose -f compose.yaml config -q` | Not run: Docker CLI is unavailable on this Windows machine. No containers were started. |
 
 The focused tests use synthetic fixtures and temporary paper ledgers. They cover itemized fee arithmetic, same-day delivery DP behavior, partial-fill idempotence, original-note/hash rejection, shared capital, reservations, fee stresses, source gaps, point-in-time membership checks, owner-private outputs, no-overwrite behavior and separate worker projects. They do not represent actual broker notes or exchange history.
