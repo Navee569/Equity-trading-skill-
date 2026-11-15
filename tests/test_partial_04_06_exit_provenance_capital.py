@@ -318,7 +318,7 @@ def test_original_source_omitted_cancellation_is_rejected(tmp_path):
               }] }
     frozen={"at":"2026-11-12T09:20:00+05:30",
             "order_id":"B1", "quantity_remaining":1,
-            "reserved_inr":"100"}
+            "reserved_inr":"100","max_fill_price_inr":"100"}
     original["events"][0]["stage5_original_order_reservation"]=frozen
     original["events"][0]["stage5_original_order_reservation_sha256"]=digest(frozen)
     path=tmp_path/"ledger.json"
@@ -338,7 +338,7 @@ def test_original_source_omitted_cancellation_is_rejected(tmp_path):
         "source_event_sha256":digest(original["events"][0]),
         "kind":"PLACE","ticker":"MOCK.NS",
         "at":"2026-11-12T09:20:00+05:30","quantity":1,
-        "reserve_inr":"100",
+        "reserve_inr":"100", "limit_price_inr":"100",
     }
     with pytest.raises(CapitalTraceError,match="ORIGINAL_PAPER_ORDER_EVENT_OMITTED"):
         verify_original_journal_events(SimpleNamespace(archive=stub),[event])
