@@ -212,8 +212,14 @@ class AuditedArchive:
             published = clock(receipt["published_at"])
             retrieved = clock(receipt["retrieved_at"])
             covered = day(receipt["covered_through"])
+            # Official calendars, membership announcements and future
+            # effective tariffs are legitimately published before their
+            # coverage dates. Price/quote/decision data cannot be.
+            announced_forward = kind in (
+                "NSE_CALENDAR", "NSE_CLOSURES",
+                "MEMBERSHIP", "BROKER_TARIFF_HISTORY")
             if (published > retrieved or retrieved > signed_at or
-                    covered > published.date()):
+                    (covered > published.date() and not announced_forward)):
                 raise SourceAuditError("SOURCE_PUBLICATION_OR_COVERAGE_LOOKAHEAD")
             # F10 requires BOTH the normalized research data and original
             # independently archived issuer packet. The reviewer signs both
