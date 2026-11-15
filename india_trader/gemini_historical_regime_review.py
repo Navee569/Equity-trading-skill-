@@ -64,6 +64,12 @@ def snapshot(data):
         before = _at(previous)
         try:
             from .orb_gemini import benchmark
+            # The preserved ORB pre-screen requires actual archived Upstox
+            # daily index/VIX source, not a normalized NSE/Yahoo series
+            # relabelled Upstox by the audit adapter.
+            if any(data.source_provider(ticker,previous)!="UPSTOX"
+                   for ticker in ("^NIFTY500","^INDIAVIX")):
+                raise ValueError("ORIGINAL_NIGHTLY_UPSTOX_BENCHMARK_SOURCE_MISSING")
             s=benchmark(
                 previous,
                 {"provider":"UPSTOX", "bars":data.bars(
