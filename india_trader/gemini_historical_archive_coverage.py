@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 from .gemini_point3_provenance import clock, day
-from .gemini_point3_signal_research import Point3Dataset
+from .gemini_point3_signal_research import (
+    Point3Dataset, HistoricalSignalError, _at)
 
 
 class HistoricalCoverageError(ValueError):
@@ -31,6 +32,7 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
     gaps = {}
     totals = {}
     sample_limit = 20
+    required_stock_days = 0
 
     def missing(kind, key):
         totals[kind] = totals.get(kind, 0) + 1
@@ -62,7 +64,7 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
             if cursor in signed_sessions and cursor in closure_map:
                 raise HistoricalCoverageError("NSE_SESSION_MARKED_OPEN_AND_CLOSED")
             cursor += timedelta(days=1)
-    if not scoped or scoped[0] != begin or scoped[-1] != finish:
+    if not scoped or begin < dates[0] or finish > dates[-1]:
         missing("REQUESTED_SESSION_ENDPOINTS_NOT_COVERED",
                 begin.isoformat() + ".." + finish.isoformat())
     daily_dates = {
@@ -72,12 +74,12 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
     for session in scoped:
         stamp = session.isoformat()
         # As-of membership is determined at the opening, not after closing.
-        from .gemini_point3_signal_research import _at
         try:
             members = data.members_at(_at(session, 9, 15))
-        except Exception:
+        except HistoricalSignalError:
             missing("NO_ASOF_NIFTY500_MEMBERSHIP", stamp)
             continue
+        required_stock_days += len(members)
         if not 495 <= len(members) <= 510:
             missing("NOT_500_ASOF_CONSTITUENTS", stamp)
         for ticker in ("^NIFTY500", "^NSEI", "^INDIAVIX"):
@@ -123,12 +125,7 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
         "range_start": begin.isoformat(),
         "range_end": finish.isoformat(),
         "signed_cash_sessions_examined": len(scoped),
-        "asof_stock_day_observations_required": sum(
-            len(data.members_at(
-                __import__("datetime").datetime.combine(
-                    d, __import__("datetime").time(9,15),
-                    tzinfo=__import__("india_trader.core",fromlist=["IST"]).IST))
-            for d in scoped if any(seen.date() <= d for seen,_,_ in data.membership)),
+        "asof_stock_day_observations_required": required_stock_days,
         "missing_counts": totals,
         "missing_examples": gaps,
         "verified_archive_identity_sha256": data.archive.identity,
