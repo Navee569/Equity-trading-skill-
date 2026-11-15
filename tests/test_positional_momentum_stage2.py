@@ -264,5 +264,99 @@ class Stage2SafetyRegression(unittest.TestCase):
             paper_sizing(state, PendingOrderBroker(), plan, quote)
 
 
+
+
+class FullOfficialNifty500MembershipStageTests(unittest.TestCase):
+    """Point6: declared member counts alone must never authorize new paper BUYs."""
+
+    @staticmethod
+    def report(total=500, digest="a"*64):
+        return {
+            "strategy":"POS_MOMENTUM",
+            "strategy_version":PROFILE,
+            "upstream_revision":"LOCAL_GEMINI_20261114_STAGE2",
+            "mode":"PAPER_RESEARCH_ONLY",
+            "orders_possible":False,
+            "entry_ready":False,
+            "backtest_ready":False,
+            "status":"SCANNED",
+            "as_of":DAY.isoformat(),
+            "generated_at":"2026-11-13T18:30:00+05:30",
+            "regime":{"state":"RISK-ON"},
+            "universe_coverage":{
+                "total":total,"valid":total,"excluded":0,
+                "complete":True,"paper_staging_eligible":True,
+                "universe_sha256":digest,
+            },
+            "proposals":[],"ranked":[],"source_quality":{},
+        }
+
+    def admit(self, report):
+        return admit(report,
+                     {"active_strategy_version":PROFILE,"positions":[]},
+                     datetime(2026,11,13,19,0,tzinfo=IST),root=".")
+
+    def test_four_hundred_claimed_complete_fails_without_nse_lookup(self):
+        from unittest.mock import patch
+        with patch(
+                "india_trader.nifty500_universe.current_nifty500_master",
+                side_effect=AssertionError("must reject 400 before lookup")):
+            with self.assertRaisesRegex(
+                    MonthlyStageError,"FULL_NIFTY500_HISTORY_REQUIRED"):
+                self.admit(self.report(total=400))
+
+    def test_claimed_complete_500_wrong_official_digest_fails(self):
+        from unittest.mock import patch
+        members={f"MOCK{i:03d}.NS":"UNTESTED" for i in range(500)}
+        with patch(
+                "india_trader.nifty500_universe.current_nifty500_master",
+                return_value=members):
+            with self.assertRaisesRegex(
+                    MonthlyStageError,
+                    "MEMBERSHIP_NOT_CURRENT_OFFICIAL_NIFTY500"):
+                self.admit(self.report(total=500,digest="f"*64))
+
+    def test_proven_matching_digest_advances_to_independent_calendar(self):
+        from unittest.mock import patch
+        from hashlib import sha256
+        members={f"MOCK{i:03d}.NS":"UNTESTED" for i in range(500)}
+        digest=sha256(chr(10).join(sorted(members)).encode()).hexdigest()
+        with patch(
+                "india_trader.nifty500_universe.current_nifty500_master",
+                return_value=members), patch(
+                "india_trader.positional_momentum_scan.is_month_end",
+                return_value=False):
+            with self.assertRaisesRegex(
+                    MonthlyStageError,"NOT_LAST_ELIGIBLE_MONTH_SESSION"):
+                self.admit(self.report(total=500,digest=digest))
+
+    def test_nonzero_unverified_members_fail_even_with_full_member_count(self):
+        from unittest.mock import patch
+        report=self.report()
+        report["universe_coverage"]["excluded"]=1
+        with patch(
+                "india_trader.nifty500_universe.current_nifty500_master",
+                side_effect=AssertionError("must reject excluded first")):
+            with self.assertRaisesRegex(
+                    MonthlyStageError,"FULL_NIFTY500_HISTORY_REQUIRED"):
+                self.admit(report)
+
+    def test_monthly_source_screen_will_not_rank_partial_nifty500(self):
+        from unittest.mock import patch
+        from india_trader.positional_momentum_scan import screen
+        members={f"MOCK{i:03d}.NS":"UNTESTED" for i in range(500)}
+        with patch(
+                "india_trader.positional_momentum_scan.is_month_end",
+                return_value=True), patch(
+                "india_trader.nifty500_universe.current_nifty500_master",
+                return_value=members):
+            with self.assertRaisesRegex(
+                    MomentumError,"FULL_OFFICIAL_NIFTY500_MEMBER_SET_REQUIRED"):
+                screen(list(members)[:400],root=".",
+                       now=datetime(2026,11,13,19,0,tzinfo=IST),
+                       as_of=DAY,
+                       paper_snapshot={"active_strategy_version":PROFILE})
+
+
 if __name__ == "__main__":
     unittest.main()
