@@ -151,6 +151,8 @@ def _project(summary, capture, now):
     if _amount(comparison.get("equal_paper_capital_per_profile_inr")) != (
             _amount(capture.get("capital_inr"))):
         raise DashboardReviewError("PAPER_COMPARISON_CAPITAL_MISMATCH")
+    from .gemini_costs_stage5 import D, rup
+    from .gemini_stage5_monthly_proof import validate as validate_months
     versions = {}
     profiles = {}
     for label, expected in VERSIONS.items():
@@ -179,20 +181,59 @@ def _project(summary, capture, now):
                 raise DashboardReviewError("ACTIVE_PAPER_STRATEGY_VERSION_MISMATCH")
             cash = _amount(account.get("cash_inr"))
             equity = _amount(account.get("marked_equity_inr"))
-            if (cash < 0 or
+            positions = raw.get("positions")
+            trades = raw.get("trades")
+            marks = raw.get("last_marks")
+            if (not isinstance(positions, list) or
+                    not isinstance(trades, list) or
+                    not isinstance(marks, dict) or cash < 0 or
                     _amount(raw.get("cash_inr")) != cash or
-                    _count(account.get("open_positions")) !=
-                    len(raw.get("positions", []))):
+                    _count(account.get("open_positions")) != len(positions)):
                 raise DashboardReviewError("PAPER_ACCOUNT_CASH_OR_HOLDINGS_MISMATCH")
+            try:
+                from_source = rup(
+                    D(raw["cash_inr"]) + sum((
+                        D(marks[p["ticker"]]["price_inr"]) * p["quantity"]
+                        for p in positions), D(0)))
+            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:
+                raise DashboardReviewError("PAPER_SOURCE_MARK_PROOF_INCOMPLETE") from exc
+            if _amount(float(from_source)) != equity:
+                raise DashboardReviewError("PAPER_MARKED_EQUITY_NOT_DERIVED_FROM_SOURCE")
+            visible_trades = [
+                trade for trade in trades
+                if trade.get("strategy_version",LEGACY[horizon]) ==
+                   expected[horizon]]
+            source_completed = sum(
+                type(trade.get("remaining_shares_after_exit")) is int and
+                trade["remaining_shares_after_exit"] == 0
+                for trade in visible_trades)
+            if (_count(account.get("closed_trades")) != len(visible_trades) or
+                    _count(account.get(
+                        "completed_flat_to_flat_trades_with_proof")) !=
+                    source_completed):
+                raise DashboardReviewError("PAPER_CLOSED_TRADE_COUNT_NOT_SOURCE_BACKED")
             count = _count(gate.get("count")) if gate.get("count") is not None else None
             target = _count(gate.get("target"))
             if horizon == "positional":
                 source_months = account.get("completed_positional_review_months")
-                if source_months is not None and (
-                        not isinstance(source_months, list) or
-                        any(not isinstance(x,str) for x in source_months)):
-                    raise DashboardReviewError("PAPER_MONTHLY_REVIEW_SOURCE_MALFORMED")
-                expected_count = len(source_months) if source_months is not None else None
+                raw_proofs = raw.get("monthly_review_evidence")
+                if source_months is None:
+                    if raw_proofs is not None:
+                        raise DashboardReviewError("MISSING_REPORTED_MONTHLY_REVIEW_PROOF")
+                    expected_count = None
+                else:
+                    if not isinstance(source_months,list) or not isinstance(raw_proofs,list):
+                        raise DashboardReviewError("PAPER_MONTHLY_REVIEW_SOURCE_MALFORMED")
+                    try:
+                        source_months_checked = validate_months(
+                            raw_proofs,label,capture["captured_at"])
+                    except (ValueError,TypeError,KeyError) as exc:
+                        raise DashboardReviewError(
+                            "PAPER_MONTHLY_REVIEW_PROOF_INVALID") from exc
+                    if source_months_checked != source_months:
+                        raise DashboardReviewError(
+                            "PAPER_MONTHLY_MILESTONE_SOURCE_DISAGREES")
+                    expected_count = len(source_months)
             else:
                 expected_count = _count(
                     account.get("completed_flat_to_flat_trades_with_proof"))
@@ -230,8 +271,8 @@ def _project(summary, capture, now):
                 "sample_target": target,
                 "sample_gate_met": gate["sample_gate_met"],
                 "sample_basis": str(gate.get("observation_basis", ""))[:100],
-                "risk_evidence_complete": (
-                    not unknown_age and not unknown_cycles and not early),
+                "reported_trade_anomaly_count": (
+                    len(unknown_age)+len(unknown_cycles)+len(early)),
             }
     differences = {}
     for horizon in HORIZONS:
