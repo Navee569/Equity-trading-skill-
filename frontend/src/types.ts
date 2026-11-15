@@ -571,7 +571,7 @@ export interface PaperCancellationReview {
   }[];
 }
 export interface NiftyScreenFunnel {
-  status:string;horizon:OvernightKind;
+  status:string;horizon:ComparisonHorizon;
   as_of?:string|null;captured_at?:string|null;
   report_status?:string|null;
   official_nifty500_count?:number|null;
@@ -717,6 +717,7 @@ export interface Snapshot {
     status: string;
     updated_at?: string;
     coverage: Record<string, number | string | null>;
+    screening_funnel?: NiftyScreenFunnel;
     premarket: { status: string; latest_report?: string;
       watchlist: { ticker: string; setups: string[]; report_date: string }[] };
     candidates: Candidate[];
