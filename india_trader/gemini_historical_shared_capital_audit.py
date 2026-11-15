@@ -184,7 +184,16 @@ def audit_shared_capital(data, evidence):
                 if (order["maximum"] <= 0 or order["reserved"] <
                         rup(order["remaining"] * order["maximum"])):
                     refuse("UNFUNDED_PENDING_ORDER_AMENDMENT")
-            elif kind in ("CANCEL", "EXPIRE", "REJECT"):
+            elif kind == "REJECT":
+                # A rejected *proposal* has no placed order and must not
+                # release, debit or replenish any existing reservation.
+                if (key in pending or
+                        not isinstance(item["reason"], str) or
+                        not item["reason"] or
+                        nonnegative(item["released_inr"]) != 0):
+                    refuse("REJECTED_ENTRY_RELEASED_NONEXISTENT_RESERVATION")
+                cancelled += 1
+            elif kind in ("CANCEL", "EXPIRE"):
                 order = pending.pop(key, None)
                 if (order is None or order["ticker"] != ticker or
                         not isinstance(item["reason"], str) or
