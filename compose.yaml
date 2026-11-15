@@ -65,6 +65,16 @@ services:
     # Missing or invalid membership must not fall back to broad NSE EQ.
     command: ["python", "-m", "india_trader.nifty500_universe", "run", "--interval", "3600"]
 
+  # Optional annual RBI/Budget announcement research refresh. It writes
+  # bounded source evidence only; intraday BUYs still fail closed when the
+  # official future date has not been published or verified. Never sends orders.
+  macro_source:
+    <<: *paper-service
+    stop_grace_period: 30s
+    command: ["python", "-m", "india_trader.orb_macro_official_sync", "run", "--interval-hours", "24"]
+    environment:
+      DAY_TRADER_OFFICIAL_BUDGET_ANNOUNCEMENT_URL: "${DAY_TRADER_OFFICIAL_BUDGET_ANNOUNCEMENT_URL:-}"
+
   market_stream:
     <<: *paper-service
     stop_grace_period: 35s
