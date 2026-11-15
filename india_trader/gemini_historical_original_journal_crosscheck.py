@@ -126,6 +126,28 @@ def verify_original_journal_events(data, events, *, profile=None):
                                      event.get("limit_price_inr")) or
                     frozen.get("quantity_remaining") != event["quantity"]):
                 raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_SUBMIT_SNAPSHOT")
+        if event["kind"] == "AMEND":
+            frozen = source.get("stage5_original_amended_reservation")
+            if (not isinstance(frozen, dict) or
+                    digest(frozen) != source.get(
+                        "stage5_original_amended_reservation_sha256") or
+                    frozen.get("order_id") != raw_order_id or
+                    frozen.get("remaining_quantity") !=
+                    event.get("quantity_remaining") or
+                    not _same_amount(frozen.get("max_fill_price_inr"),
+                                     event.get("limit_price_inr")) or
+                    not _same_amount(frozen.get("reserved_inr"),
+                                     event.get("reserve_inr"))):
+                raise CapitalTraceError("MISSING_OR_MODIFIED_ORIGINAL_ORDER_AMEND")
+        if event["kind"] == "REJECT":
+            from .gemini_historical_shared_capital_audit import nonnegative
+            reasons = source.get("reasons")
+            if (not isinstance(reasons, list) or
+                    not reasons or
+                    ";".join(reasons) != event.get("reason") or
+                    nonnegative(event.get("released_inr")) != 0 or
+                    not _same_amount(order.get("reserved_inr"), 0)):
+                raise CapitalTraceError("REJECTED_SIGNAL_HAS_NONZERO_OR_UNKNOWN_RESERVATION")
         if event["kind"] in ("CANCEL","EXPIRE"):
             frozen = source.get("stage5_original_cancelled_reservation")
             if (not isinstance(frozen,dict) or
@@ -165,7 +187,7 @@ def verify_original_journal_events(data, events, *, profile=None):
                 order.get("side")=="BUY" and
                 event.get("kind") in (
                     "SUBMITTED","AMENDED","CANCELLED","EXPIRED",
-                    "SIMULATED_FILL"))
+                    "REJECTED","SIMULATED_FILL"))
             is_executed_sell = (
                 order.get("side")=="SELL" and
                 event.get("kind")=="SIMULATED_FILL")
