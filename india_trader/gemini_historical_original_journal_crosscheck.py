@@ -19,9 +19,10 @@ def _same_amount(left, right):
 
 from .gemini_point3_provenance import digest, safe_path
 from .gemini_historical_shared_capital_audit import CapitalTraceError
+from .gemini_stage5_replay import HORIZONS, VERSIONS
 
 
-def verify_original_journal_events(data, events):
+def verify_original_journal_events(data, events, *, profile=None):
     if not events:
         return {
             "status": "NO_SOURCE_EVENT_ROWS_TO_CROSSCHECK",
@@ -34,7 +35,10 @@ def verify_original_journal_events(data, events):
             "status": "ORIGINAL_PAPER_JOURNAL_FILES_NOT_AVAILABLE",
             "original_paper_event_completeness_verified": False,
         }
+    if profile is not None and profile not in VERSIONS:
+        raise CapitalTraceError("UNKNOWN_ORIGINAL_PAPER_PROFILE")
     raw = {}
+    originals_by_horizon = {}
     for document in documents:
         receipt = document["receipt"]
         issuer = document["issuer_raw_sha256"]
@@ -56,12 +60,29 @@ def verify_original_journal_events(data, events):
         if len(orders) != len(original["orders"]):
             raise CapitalTraceError("RAW_CAPITAL_JOURNAL_HAS_DUPLICATE_ORDERS")
         raw[issuer] = (original["events"], orders)
+        if profile is not None:
+            for horizon in HORIZONS:
+                if original.get("active_strategy_version") == VERSIONS[profile][horizon]:
+                    if horizon in originals_by_horizon:
+                        raise CapitalTraceError("DUPLICATE_ORIGINAL_SLEEVE_SOURCE")
+                    originals_by_horizon[horizon] = issuer
+    if profile is not None and set(originals_by_horizon) != set(HORIZONS):
+        return {
+            "status": "INCOMPLETE_THREE_SLEEVE_ORIGINAL_PAPER_JOURNAL_ARCHIVE",
+            "original_paper_event_completeness_verified": False,
+            "original_sleeves_available": sorted(originals_by_horizon),
+        }
+    allowed_hashes = set(originals_by_horizon.values()) if profile else set(raw)
     used = set()
     used_source_hashes = set()
     for event in events:
         sha = event.get("original_packet_sha256")
-        if sha not in raw:
-            raise CapitalTraceError("EVENT_NOT_BOUND_TO_ORIGINAL_PAPER_LEDGER")
+        if sha not in allowed_hashes:
+            raise CapitalTraceError("EVENT_NOT_BOUND_TO_CORRECT_ORIGINAL_SLEEVE_LEDGER")
+        if profile is not None and (
+                event.get("profile") != profile or
+                originals_by_horizon.get(event.get("horizon")) != sha):
+            raise CapitalTraceError("CAPITAL_EVENT_SOURCE_SLEEVE_OR_PROFILE_MISMATCH")
         index = event.get("source_event_index")
         if type(index) is not int or index < 0:
             return {
@@ -132,7 +153,7 @@ def verify_original_journal_events(data, events):
         used_source_hashes.add(sha)
     # Every original BUY reserve, its changes and releases, and every
     # executed SELL must be represented; a subset signature is insufficient.
-    for sha in used_source_hashes:
+    for sha in allowed_hashes:
         events_original, orders = raw[sha]
         for idx, event in enumerate(events_original):
             if not isinstance(event,dict):
@@ -153,7 +174,9 @@ def verify_original_journal_events(data, events):
     return {
         "status": "EVERY_ORIGINAL_RESERVATION_AND_FILL_EVENT_ACCOUNTED_FOR",
         "original_paper_event_completeness_verified": True,
-        "original_journals_crosschecked": len(used_source_hashes),
+        "original_journals_crosschecked": len(allowed_hashes),
+        "original_profile": profile,
+        "original_sleeves_covered": sorted(originals_by_horizon),
         "raw_event_rows_linked": len(used),
         "broker_issued_executions_verified": False,
     }
