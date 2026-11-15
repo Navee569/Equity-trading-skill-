@@ -194,7 +194,11 @@ def screen(as_of, members, histories, index_history, vix_history, eligibility,
         "entry_ready": False, "backtest_ready": False,
         "benchmark": "^NIFTY500", "regime": regime,
         "requested": len(members), "eligible": len(selection),
-        "ranked": len(selection), "signals": signals,
+        "ranked": len(selection),
+        "ranked_top25": [{"ticker": r["ticker"], "rank": r["rank"],
+                          "rank_score": r["rank_score"]}
+                         for r in selection[:25]],
+        "signals": signals,
         "watchlist": selected[max_signals:max_signals + 50],
         "skipped": [{"ticker": ticker, "reason": reason}
                     for ticker, reason in sorted(excluded.items())],
