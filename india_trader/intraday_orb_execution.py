@@ -330,7 +330,9 @@ def _observed_cash_window(now, lifecycle):
     seen = record.get("observed_session")
     if (not isinstance(seen, dict) or
             seen.get("date") != now.date().isoformat() or
-            seen.get("kind") not in ("NORMAL", "SPECIAL")):
+            seen.get("kind") not in ("NORMAL", "SPECIAL") or
+            not isinstance(seen.get("source"), str) or
+            not seen["source"].strip()):
         return None
     try:
         started = _stamp(seen["start_at"])
