@@ -1030,8 +1030,10 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
                if evidence is not None else None)
     # A real archived fill book is necessary for P&L. A research signal is
     # NEVER converted to a fictitious buy/sell at the next day's open.
+    from .gemini_historical_regime_review import snapshot as historical_regimes
     result={
         "schema":1,"mode":"PAPER_ONLY",
+        "strategy_specific_regime_evidence": historical_regimes(data),
         "source_audit":archive.audit_summary(),
         "historical_source_coverage": coverage,
         "independent_shared_capital_audit": capital,
@@ -1053,6 +1055,13 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
             "SOURCE_MATCHED_PAPER_ACTIONS_NOT_INDEPENDENT_ALPHA_PROOF"),
         "no_hypothetical_or_fabricated_fills":True,
     }
+    if evidence is not None:
+        from .gemini_historical_net_acceptance import assess
+        # With no original account historical tariff certificates, this
+        # calculation is descriptive, NEVER certified after-cost alpha.
+        result["independent_net_profitability"] = assess(result)
+    else:
+        result["independent_net_profitability"] = None
     return result
 
 
