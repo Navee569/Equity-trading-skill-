@@ -13,6 +13,7 @@ import shutil
 import argparse
 import json
 import os
+import hashlib
 
 from .gemini_costs_stage5 import D, rup
 from .strategy_contracts import LEGACY, CANDIDATES, contract
@@ -120,7 +121,21 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
         manifest={"mode":"PAPER_ONLY","capital_inr":float(total),
                   "sleeves_inr":{h:float(amounts[h]) for h in HORIZONS},
                   "accounts":paths}
-        _exclusive_json(output/"six-paper-ledgers-manifest.json",manifest)
+        manifest_file=output/"six-paper-ledgers-manifest.json"
+        _exclusive_json(manifest_file,manifest)
+        # F11 safety marker: only a NEW, deliberately created sandbox can
+        # become a two-profile worker study. Existing deployment folders
+        # without this matching manifest binding cannot be auto-enrolled.
+        _exclusive_json(output/"parallel-paper-study.json",{
+            "schema":1,"mode":"PAPER_ONLY",
+            "study_kind":"ISOLATED_SIX_LEDGER_BASELINE_GEMINI_STUDY",
+            "study_root":str(output.resolve()),
+            "manifest_sha256":hashlib.sha256(
+                manifest_file.read_bytes()).hexdigest(),
+            "profile_versions":{"baseline":LEGACY,"gemini":CANDIDATES},
+            "workers_started":False,
+            "worker_activation":"REQUIRES_F11_EXPLICIT_COMMAND",
+        })
     except Exception:
         # The destination was verified nonexistent and we start NO workers.
         # No operator account or pre-existing data can be inside it.
@@ -133,6 +148,7 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
         "capital_per_independent_comparison_profile_inr":float(total),
         "existing_portfolios_modified":False,
         "workers_started":False,
+        "sandbox_study_marker":str(output/"parallel-paper-study.json"),
         "notes":["New standalone replay observation only; NOT deployment",
                  "Run each worker against its own root and settings after Codex QA",
                  "Historical perf cannot be inferred from brand new ledgers"],
