@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { strategyComparison } from './api';
 import './StrategyComparison.css';
+import OperationalAudit from './OperationalAudit';
+import RiskAdjustedMatrix from './RiskAdjustedMatrix';
 import type {
   ComparisonHorizon, ComparisonProfile, Snapshot, Position,
   HistoricalNetReview, StrategyComparisonReview,
@@ -464,8 +466,9 @@ export default function StrategyComparison({data,token}: {
     <CurrentSafety data={data}/>
     <CurrentMarketRegimes data={data}/>
     <PositionRiskPanel data={data}/>
+    <OperationalAudit data={data}/>
     {error && <div className="alert-box" role="alert">{error}. No performance figures are available.</div>}
     {loading && <p className="hint" role="status">Checking signed-in paper comparison evidence…</p>}
-    {review && <><VersionMatrix review={review}/><EvidenceComparison review={review}/><HistoricalComparison historical={review.historical_net_and_regimes}/></>}
+    {review && <><VersionMatrix review={review}/><EvidenceComparison review={review}/><HistoricalComparison historical={review.historical_net_and_regimes}/><RiskAdjustedMatrix historical={review.historical_net_and_regimes}/></>}
   </div>;
 }
