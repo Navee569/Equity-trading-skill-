@@ -71,15 +71,86 @@ def test_reject_future_dated_snapshots():
         observe(doc)
 
 
-def test_positional_gate_uses_distinct_monthly_rebalances_not_closed_trade_count():
+def test_positional_gate_cannot_be_faked_by_unproven_month_strings():
     doc=_record()
     doc["monthly_rebalances"]={
-        "baseline":["2026-09","2026-10","2026-11"],
-        "gemini":["2026-09","2026-10","2026-11"]}
-    result=observe(doc)
-    assert result["sample_progress"]["gemini"]["positional"]["sample_gate_met"]
-    assert result["sample_progress"]["gemini"]["positional"]["count"]==3
+        "baseline":["2026-08","2026-09","2026-10"],
+        "gemini":["2026-08","2026-09","2026-10"]}
+    with pytest.raises(ObservationError,
+                       match="MONTHLY_REBALANCE_SUMMARY_NOT_DERIVED"):
+        observe(doc)
 
+
+def test_positional_gate_counts_only_completed_source_batch_evidence():
+    doc=_record()
+    from india_trader.gemini_stage5_monthly_proof import validate
+    months=["2026-08","2026-09","2026-10"]
+    for label,vers in (("baseline",LEGACY),("gemini",CANDIDATES)):
+        proof=[]
+        for i,month in enumerate(months):
+            raw_day=month+"-20"
+            proof.append({
+                "month":month,"batch_id":label+str(i)+"batch-provenance",
+                "source_date":raw_day,
+                "source_generated_at":raw_day+"T18:05:00+05:30",
+                "settled_at":raw_day+"T18:10:00+05:30",
+                "status":"SETTLED",
+                "strategy_version":vers["positional"],
+                "source_review_type":(
+                    "GEMINI_COMPLETED_MONTH_END_MOMENTUM"
+                    if label=="gemini" else
+                    "BASELINE_COMPLETED_CLENOW_WEEKLY_REVIEW_MONTH"),
+            })
+        doc["observations"][-1]["profiles"][label]["positional"][
+            "monthly_review_evidence"]=proof
+    doc["monthly_rebalances"]={
+        "baseline":months,"gemini":months}
+    result=observe(doc)
+    assert result["sample_progress"]["gemini"]["positional"]["count"]==3
+    assert result["sample_progress"]["gemini"]["positional"]["sample_gate_met"]
+    assert result["sample_progress"]["baseline"]["positional"][
+        "observation_basis"]=="BASELINE_DISTINCT_MONTHS_WITH_COMPLETED_WEEKLY_BATCH"
+
+
+def test_new_trade_early_exit_and_partial_completion_are_distinguished():
+    doc=_record()
+    account=doc["observations"][-1]["profiles"]["gemini"]["swing"]
+    initial="2026-11-13T10:00:00+05:30"
+    account["trades"]=[
+        {"ticker":"FAST.NS","opened_at":initial,
+         "closed_at":"2026-11-13T10:01:00+05:30",
+         "source_strategy":"swing","strategy_version":CANDIDATES["swing"],
+         "holding_duration_verified":True,"holding_duration_seconds":60,
+         "remaining_shares_after_exit":5,"net_pnl_inr":10,
+         "reason":"EOD_EMERGENCY"},
+        {"ticker":"FAST.NS","opened_at":initial,
+         "closed_at":"2026-11-13T10:01:30+05:30",
+         "source_strategy":"swing","strategy_version":CANDIDATES["swing"],
+         "holding_duration_verified":True,"holding_duration_seconds":90,
+         "remaining_shares_after_exit":0,"net_pnl_inr":20,
+         "reason":"EOD_EMERGENCY"},
+    ]
+    result=observe(doc)
+    swing=result["profiles"]["gemini"]["swing"]
+    assert swing["closed_trades"]==2  # two source SELL rows
+    assert swing["completed_flat_to_flat_trades_with_proof"]==1
+    assert swing["net_expectancy_inr"] is None
+    assert swing["suspicious_sub_two_minute_overnight_exits"]==[
+        "FAST.NS","FAST.NS"]
+    assert result["sample_progress"]["gemini"]["swing"]["count"]==1
+
+
+def test_duration_claim_mismatch_rejected():
+    doc=_record()
+    doc["observations"][-1]["profiles"]["gemini"]["swing"]["trades"]=[
+        {"ticker":"INCONSISTENT.NS","opened_at":
+         "2026-11-13T10:00:00+05:30",
+         "closed_at":"2026-11-13T10:01:00+05:30",
+         "strategy_version":CANDIDATES["swing"],
+         "source_strategy":"swing","holding_duration_seconds":5,
+         "remaining_shares_after_exit":0,"net_pnl_inr":0}]
+    with pytest.raises(ObservationError,match="HOLDING_DURATION_CONFLICT"):
+        observe(doc)
 
 def test_candidate_sample_does_not_count_legacy_closes_after_switch():
     doc=_record()
