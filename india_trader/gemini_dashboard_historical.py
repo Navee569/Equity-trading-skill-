@@ -125,7 +125,7 @@ def _project(doc):
         periods=doc["horizons"][h]
         if not isinstance(periods,dict) or len(periods)!=2:
             raise HistoricalDashboardError("REQUIRED_LOCKED_VALIDATION_FOLDS_MISSING")
-        outcome[h]={}
+        outcome[h]={"periods":{}}
         for name, period in periods.items():
             if (not isinstance(period,dict) or
                     not isinstance(period.get("scenarios"),dict) or
@@ -134,7 +134,7 @@ def _project(doc):
             paired=period["scenarios"]["0"].get("paired_bootstrap")
             if not isinstance(paired,dict):
                 raise HistoricalDashboardError("MISSING_PAIRED_OOS_STATISTICS")
-            outcome[h][name]={
+            outcome[h]["periods"][name]={
                 "base":_select(period["scenarios"]["0"]),
                 "stress30":_select(period["scenarios"]["30"]),
                 "simultaneous_lower_daily_pct_points":_number(
