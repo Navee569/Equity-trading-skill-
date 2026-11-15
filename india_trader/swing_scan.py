@@ -349,6 +349,12 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     result["eligible"] = len(candidates)
     candidates.sort(key=lambda item: (-item[1], item[0]))
     result["ranked"] = len(candidates)
+    # Read-only full-universe ranking provenance. Report the true 1..25
+    # sorted candidates, including those blocked later by entry gates.
+    result["ranked_top25"] = [
+        {"ticker": ticker, "rank": idx,
+         "momentum_score": round(score,6)}
+        for idx,(ticker,score,_) in enumerate(candidates[:25],1)]
     if not candidates:
         result["status"] = "NO_ELIGIBLE_HISTORY"
         return result
