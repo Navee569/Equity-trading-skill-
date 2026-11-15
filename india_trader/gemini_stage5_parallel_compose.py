@@ -22,6 +22,16 @@ from .overnight_settings import load as load_overnight
 HORIZONS = ("intraday", "swing", "positional")
 PROFILES = {"baseline": LEGACY, "gemini": CANDIDATES}
 KIND = "ISOLATED_SIX_LEDGER_BASELINE_GEMINI_STUDY"
+# Pin the exact reviewed source Compose graph. If new production services
+# appear in that file later, F11 must be reviewed again to ensure NONE
+# can inherit the production image tag or host data volumes.
+SOURCE_SERVICES = frozenset((
+    "session_runtime","database","orchestrator","nifty500_refresh",
+    "market_stream","scanner","committee","paper","swing_monitor",
+    "positional_monitor","overnight","positional_evidence",
+    "swing_corporate_preopen","intraday_orb_preselect","universe",
+    "notifications","backend","frontend","maintenance",
+))
 
 
 class ParallelWorkerError(ValueError):
@@ -151,33 +161,41 @@ def override_path(root, label):
 def override(root, label):
     if label not in PROFILES:
         fail("F11_UNKNOWN_PROFILE")
-    # Compose accepts JSON documents as YAML. No separate YAML dependency.
-    # Every service inheriting trader_data gets this ONE isolated mount.
+    # Compose accepts JSON documents as YAML. No PyYAML dependency.
+    # Crucially also override EVERY original fixed image name. Building
+    # a study must never retag day-trader-india-paper:stage7, which the
+    # current deployed compose.yaml may still use on a future restart.
+    tag = project(root,label)
+    services = {
+        role:{"image":tag+("-frontend:f11" if role=="frontend" else
+                            "-backend:f11")}
+        for role in SOURCE_SERVICES
+    }
+    services["frontend"]["profiles"]=["ui"]
+    services["backend"]["profiles"]=["ui"]
+    services["committee"]["profiles"]=["disabled-ai"]
+    services["positional_evidence"]["profiles"]=(
+        ["candidate-data"] if label=="gemini" else
+        ["baseline-unused-candidate-data"])
+    services["intraday_orb_preselect"]["profiles"]=(
+        ["candidate-data"] if label=="gemini" else
+        ["baseline-unused-candidate-data"])
+    # All /app/trader paths of the isolated project refer to ONE new
+    # profile-specific bind-backed Docker volume, never the production
+    # project volume or the other profile's paper account.
     return {
-        "name": project(root, label),
-        "services": {
-            "frontend": {"profiles": ["ui"]},
-            "backend": {"profiles": ["ui"]},
-            "committee": {"profiles": ["disabled-ai"]},
-            "positional_evidence": {
-                "profiles": (["candidate-data"] if label == "gemini"
-                             else ["baseline-unused-candidate-data"])},
-            "intraday_orb_preselect": {
-                "profiles": (["candidate-data"] if label == "gemini"
-                             else ["baseline-unused-candidate-data"])},
-        },
-        "volumes": {
-            "trader_data": {
-                "driver": "local",
-                "driver_opts": {
-                    "type": "none",
-                    "o": "bind",
-                    "device": str((root / label / "trader").resolve()),
+        "name":tag,
+        "services":services,
+        "volumes":{
+            "trader_data":{
+                "driver":"local",
+                "driver_opts":{
+                    "type":"none","o":"bind",
+                    "device":str((root/label/"trader").resolve()),
                 },
             },
         },
     }
-
 
 def base_compose(path):
     base = _safe(path)
@@ -185,6 +203,22 @@ def base_compose(path):
             base.stat().st_size > 262144):
         fail("F11_ORIGINAL_COMPOSE_GRAPH_NOT_AVAILABLE")
     body = base.read_text(encoding="utf8")
+    # Deliberately fail closed if the original source Compose adds a new
+    # worker: an unknown service could retain a fixed production image.
+    lines=body.splitlines()
+    try:
+        first=lines.index("services:")
+    except ValueError as exc:
+        raise ParallelWorkerError("F11_SOURCE_COMPOSE_SERVICES_MISSING") from exc
+    declared=set()
+    for line in lines[first+1:]:
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            break
+        if line.startswith("  ") and not line.startswith("    ") and (
+                line.endswith(":") and line.strip()!="-"):
+            declared.add(line.strip()[:-1])
+    if declared != SOURCE_SERVICES:
+        fail("F11_UNEXPECTED_PRODUCTION_SERVICE_REQUIRES_IMAGE_ISOLATION_REVIEW")
     for required in (
         "name: day-trader-india-paper", "  trader_data:",
         "  session_runtime:", "  market_stream:", "  scanner:",
