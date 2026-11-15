@@ -90,15 +90,33 @@ def verify_original_journal_events(data, events):
             if (not isinstance(frozen,dict) or
                     digest(frozen) != source.get(
                         "stage5_original_order_reservation_sha256") or
-                    frozen.get("reserved_inr") != order.get("original_reserved_inr",
-                        frozen.get("reserved_inr"))):
+                    str(frozen.get("reserved_inr")) !=
+                    str(event.get("reserve_inr")) or
+                    frozen.get("quantity_remaining") != event["quantity"]):
+
                 raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_SUBMIT_SNAPSHOT")
         if event["kind"] in ("CANCEL","EXPIRE"):
             frozen = source.get("stage5_original_cancelled_reservation")
             if (not isinstance(frozen,dict) or
                     digest(frozen) != source.get(
-                        "stage5_original_cancelled_reservation_sha256")):
+                        "stage5_original_cancelled_reservation_sha256") or
+                    str(frozen.get("released_inr")) !=
+                    str(event.get("released_inr"))):
                 raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_RELEASE_SNAPSHOT")
+        if event["kind"] == "BUY_FILL":
+            frozen = source.get("stage5_reservation_snapshot")
+            if (not isinstance(frozen, dict) or
+                    digest(frozen) != source.get(
+                        "stage5_reservation_snapshot_sha256") or
+                    str(frozen.get("own_remaining_after_fill_inr")) !=
+                    str(event.get("remaining_reserved_inr"))):
+                raise CapitalTraceError("ORIGINAL_BUY_FILL_RESERVATION_CHANGED")
+        if event["kind"] == "SELL_FILL":
+            frozen = source.get("stage5_original_pre_sell_policy")
+            if (not isinstance(frozen,dict) or
+                    digest(frozen) != source.get(
+                        "stage5_original_pre_sell_policy_sha256")):
+                raise CapitalTraceError("MISSING_PRE_SELL_POLICY_SOURCE_STATE")
         used.add((sha,index))
         used_source_hashes.add(sha)
     # Every original BUY reserve, its changes and releases, and every
