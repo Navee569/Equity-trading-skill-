@@ -53,6 +53,10 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
                 closures["kind"] != "NSE_CLOSURES" or
                 not isinstance(closures["sessions"], dict)):
             raise HistoricalCoverageError("INVALID_SIGNED_NSE_CLOSURES_SCHEMA")
+        original_issuer_hashes = {
+            part["issuer_raw_sha256"]
+            for part in data.archive.documents["NSE_CLOSURES"]
+        }
         for date_text, item in closures["sessions"].items():
             d = day(date_text)
             if (not isinstance(item, dict) or
@@ -63,6 +67,9 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
                     not isinstance(item["source_packet_sha256"], str) or
                     len(item["source_packet_sha256"]) != 64):
                 raise HistoricalCoverageError("INVALID_SIGNED_OFFICIAL_CLOSURE")
+            if item["source_packet_sha256"] not in original_issuer_hashes:
+                raise HistoricalCoverageError(
+                    "NSE_CLOSURE_NOT_BOUND_TO_SIGNED_ORIGINAL_ISSUER_BYTES")
             if clock(item["published_at"]) > _at(d, 9, 15):
                 raise HistoricalCoverageError("POST_SESSION_NSE_CLOSURE_LOOKAHEAD")
             closure_map[d] = item
