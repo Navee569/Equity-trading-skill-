@@ -280,7 +280,7 @@ def audit_shared_capital(data, evidence):
             refuse("PAPER_FILLS_MISSING_FROM_SIGNED_CAPITAL_EVENT_TRACE")
         from .gemini_historical_original_journal_crosscheck import (
             verify_original_journal_events)
-        source_check = verify_original_journal_events(data, rows)
+        source_check = verify_original_journal_events(data, rows, profile=profile)
         profiles[profile] = {
             "events": sequence,
             "independent_original_event_crosscheck": source_check,
