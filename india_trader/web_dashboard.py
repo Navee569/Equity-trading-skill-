@@ -268,7 +268,9 @@ def snapshot(root, now=None):
                 ][:30]
             else:
                 ranks, rank_count = [], 0
+            from .gemini_operational_review import research_funnel
             research = {
+                "screening_funnel": research_funnel(saved,strategy,now=now),
                 "status": saved.get("status", "NOT_RUN"),
                 "as_of": saved.get("as_of"),
                 "universe_coverage": saved.get("universe_coverage"),
@@ -382,7 +384,29 @@ def snapshot(root, now=None):
             cache_path=stream_path, cache=stream, now=now,
             market_open=market_open,
             initialized=view.get("status") == "ACTIVE")
+    from .gemini_operational_review import (
+        position_exit_rows, cancellations as paper_cancellations)
+    operational_positions = position_exit_rows({
+        "trading":{"positions":paper_positions},
+        "overnight":overnight_projection,
+    })
+    operational_cancellations = {
+        "intraday":(paper_cancellations(paper,"intraday") if ledger_started else
+                    {"status":"NOT_INITIALIZED","horizon":"intraday"}),
+        **{horizon:(
+            ((overnight_projection.get(horizon) or {}).get("account") or {})
+                .get("cancellation_diagnostics") or
+            {"status":"NOT_INITIALIZED","horizon":horizon})
+           for horizon in ("swing","positional")},
+    }
     return {"as_of": now.isoformat(), "paper_only": True,
+            "operational_review":{
+                "paper_only":True,
+                "exit_policies":operational_positions,
+                "cancellations":operational_cancellations,
+                "provenance":"CURRENT_ORIGINAL_PAPER_STATES_AND_SAVED_EOD_REPORTS",
+                "historical_executions_independently_certified":False,
+            },
             "live_pnl": live_pnl,
             "overnight": overnight_projection,
             "overnight_automation": (last_overnight or {}).get("last_cycle"),
