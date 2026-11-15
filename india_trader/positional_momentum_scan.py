@@ -136,7 +136,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
             set(symbols) != set(official)):
         raise MomentumError("FULL_OFFICIAL_NIFTY500_MEMBER_SET_REQUIRED")
     universe_sha256 = sha256(
-        "\\n".join(sorted(official)).encode("utf8")).hexdigest()
+        chr(10).join(sorted(official)).encode("utf8")).hexdigest()
     feeder = manager if manager is not None else MarketDataManager(now=clock, root=root)
     fetch = history_fetcher if history_fetcher is not None else feeder.fetch_daily_history
     flags = load_eligibility(root, as_of, symbols, now=clock)
