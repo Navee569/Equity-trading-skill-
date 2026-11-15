@@ -233,6 +233,12 @@ class AuditedArchive:
         if any(not rows for kind,rows in self.documents.items()
                if kind not in OPTIONAL_KINDS):
             raise SourceAuditError("INCOMPLETE_SEVEN_SOURCE_TYPE_ARCHIVE")
+        # Keep seven-source backwards compatibility in the documented
+        # collection: an absent optional eighth source is not an empty
+        # pseudo-resource visible in archived reports.
+        for optional in OPTIONAL_KINDS:
+            if not self.documents[optional]:
+                del self.documents[optional]
         if len(self.documents["NSE_CALENDAR"]) != 1:
             raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
         self.signed_at = signed_at
