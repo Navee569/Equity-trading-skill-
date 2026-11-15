@@ -33,10 +33,11 @@ KINDS = frozenset((
     "ENTRY_DECISION_TRACE",
     # Signed original decision packets for per-fill SELL provenance and
     # chronological cross-sleeve order/reservation journal receipts.
-    "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE",
+    "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE", "NSE_CLOSURES",
 ))
 OPTIONAL_KINDS = frozenset((
-    "ENTRY_DECISION_TRACE", "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE"))
+    "ENTRY_DECISION_TRACE", "EXIT_DECISION_TRACE",
+    "CAPITAL_EVENT_TRACE", "NSE_CLOSURES"))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
 MAX_DOC_BYTES = 300 * 1024 * 1024
@@ -295,6 +296,11 @@ class AuditedArchive:
                         if key in combined[field]:
                             raise SourceAuditError("DUPLICATE_ARCHIVED_DAILY_TICKER")
                         combined[field][key] = deepcopy(value)
+                    elif kind == "NSE_CLOSURES":
+                        for session, record in value.items():
+                            if session in combined[field] or not isinstance(record, dict):
+                                raise SourceAuditError("DUPLICATE_OR_MALFORMED_SIGNED_NSE_CLOSURE")
+                            combined[field][session] = deepcopy(record)
                     elif kind in ("NSE_ELIGIBILITY","CORPORATE_ADJUSTMENTS",
                                   "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1",
                                   "ENTRY_DECISION_TRACE",
