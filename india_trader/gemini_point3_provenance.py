@@ -246,9 +246,6 @@ class AuditedArchive:
         for optional in OPTIONAL_KINDS:
             if not self.documents[optional]:
                 del self.documents[optional]
-        if (self.documents.get("BROKER_TARIFF_HISTORY") and
-                len(self.documents["BROKER_TARIFF_HISTORY"]) != 1):
-            raise SourceAuditError("VERSIONED_BROKER_TARIFF_REQUIRES_SINGLE_SIGNED_ARCHIVE")
         if len(self.documents["NSE_CALENDAR"]) != 1:
             raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
         self.signed_at = signed_at
@@ -281,9 +278,12 @@ class AuditedArchive:
         # file. Merge only the expected data shape, rejecting duplicates.
         field = ("events" if kind == "MEMBERSHIP" else
                  "sessions" if kind == "NSE_CALENDAR" else
-                 "series" if kind == "DAILY_OHLCV" else "sessions")
+                 "series" if kind == "DAILY_OHLCV" else
+                 "schedules" if kind == "BROKER_TARIFF_HISTORY" else
+                 "sessions")
         combined = {"schema":1,"kind":kind,
-                    field: [] if kind in ("MEMBERSHIP","NSE_CALENDAR") else {}}
+                    field: [] if kind in ("MEMBERSHIP","NSE_CALENDAR",
+                                       "BROKER_TARIFF_HISTORY") else {}}
         for item in docs:
             obj = item["payload"]
             if set(obj) != {"schema","kind",field}:
