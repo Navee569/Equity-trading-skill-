@@ -152,7 +152,14 @@ def _account(row, version, amount, horizon, as_of=None):
             "closed_net_pnl_inr":float(rup(total_net)),
             "historical_all_versions_net_pnl_inr":float(rup(historical_total_net)),
             "legacy_closed_trades_excluded_from_candidate_sample":legacy_closed_trades,
-            "net_expectancy_inr":float(rup(total_net/closed)) if closed else None,
+            # A SELL fragment is not one completed round trip. Until an
+            # entire lifecycle of partial exits is proved, do not publish
+            # fill-average P&L under the label "net expectancy per trade".
+            "net_expectancy_inr":(
+                float(rup(total_net/completed_cycles))
+                if completed_cycles and completed_cycles==closed else None),
+            "sell_fill_average_net_inr":(
+                float(rup(total_net/closed)) if closed else None),
             "sector_exposure_inr": {k:float(rup(v)) for k,v in sector_exposure.items()},
             "suspicious_sub_two_minute_overnight_exits": fast,
             "suspicious_sub_two_minute_exit_details": fast_details,
