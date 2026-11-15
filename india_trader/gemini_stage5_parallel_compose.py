@@ -280,11 +280,25 @@ def start(study_root,compose_path,*,confirmed=False,quota_accepted=False):
     check_overrides(root)
     for label in PROFILES:
         try:
-            result=docker(root,source,label,"ps","--format","json")
+            result=docker(root,source,label,"ps","--all","--format","json")
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise ParallelWorkerError("F11_DOCKER_PRESTART_CHECK_UNAVAILABLE") from exc
         if result.returncode!=0 or result.stdout.strip() not in ("","[]"):
             fail("F11_COMPOSE_PROJECT_ALREADY_RUNNING_OR_UNVERIFIABLE")
+        # A stale named volume can survive 'docker compose down' and point
+        # to an unrelated old host directory. Never bind that volume to
+        # a newly claimed six-account study by accident.
+        volume=project(root,label)+"_trader_data"
+        try:
+            existing=subprocess.run(
+                ["docker","volume","inspect",volume],
+                cwd=source.parent,check=False,capture_output=True,
+                text=True,timeout=30)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise ParallelWorkerError(
+                "F11_DOCKER_VOLUME_OWNERSHIP_CHECK_UNAVAILABLE") from exc
+        if existing.returncode==0:
+            fail("F11_EXISTING_DOCKER_VOLUME_REQUIRES_MANUAL_AUDIT")
     launched=[]
     try:
         for label in PROFILES:
@@ -323,7 +337,7 @@ def status(study_root,compose_path):
             projects.append({"profile":label,"status":"UNTRUSTED_OVERRIDE"})
             continue
         try:
-            output=docker(root,source,label,"ps","--format","json")
+            output=docker(root,source,label,"ps","--all","--format","json")
             indicator=("DOCKER_RESPONDED" if output.returncode==0 else
                        "DOCKER_UNAVAILABLE")
         except (OSError,subprocess.TimeoutExpired):
