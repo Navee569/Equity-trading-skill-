@@ -910,14 +910,28 @@ def audit_replayed_buy_signals(data, generated, evidence):
                         "full_order_execution_independently_verified":False,
                     })
                 continue
-            # Next-session overnight quote and as-of research are both
-            # verified, but the complete fill-time portfolio cap/terminal
-            # stop chain still requires the actual ledger evidence.
-            matched.append({
-                **metadata,
-                "status":"SOURCE_RESEARCH_MATCHED_WITH_ARCHIVED_LEVEL1",
-                "full_order_execution_independently_verified":False,
-            })
+            # Full overnight historical permission requires a separate
+            # actual signed execution-time risk and decision receipt. A
+            # research signal/quote is NOT authority to approve an entry.
+            from .gemini_historical_overnight_buy_audit import (
+                check_overnight_entry_trace)
+            checked=check_overnight_entry_trace(
+                data,row,candidate,archive_quote,label=label)
+            if checked["status"]==(
+                    "SIGNED_ORIGINAL_OVERNIGHT_DECISION_AND_RISK_RECHECKED"):
+                matched.append({
+                    **metadata,
+                    "status":"SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED",
+                    "original_entry_proof":checked,
+                    "full_order_execution_independently_verified":False,
+                })
+            else:
+                incomplete.append({
+                    **metadata,
+                    "reason":checked["status"],
+                    "original_overnight_risk_and_decision_trace_missing":True,
+                    "full_order_execution_independently_verified":False,
+                })
     return {
         "matched_source_signals":matched,
         "not_fully_independent_entry_proof":incomplete,
