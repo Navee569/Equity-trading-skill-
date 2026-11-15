@@ -105,3 +105,26 @@
   .comparison-sleeve dd { max-width: 60%; }
   .comparison-panel .section-heading { flex-wrap: wrap; align-items: start; }
 }
+
+.comparison-subtitle {
+  font-size: .88rem; color: #e4f9f4; margin: 20px 0 12px;
+}
+.comparison-risk-budget {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.comparison-risk-budget > div {
+  min-width: 0; padding: 12px;
+  border-radius: 11px; border: 1px solid rgba(133, 198, 203, .2);
+  background: rgba(22, 50, 66, .58); overflow-wrap: anywhere;
+}
+.comparison-risk-budget span {
+  display: block; color: #a7c7ce; font-size: .7rem; margin-bottom: 6px;
+}
+.comparison-risk-budget strong { color: #e6fcf6; font-size: .81rem; }
+@media (max-width: 1050px) {
+  .comparison-risk-budget { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .comparison-risk-budget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
