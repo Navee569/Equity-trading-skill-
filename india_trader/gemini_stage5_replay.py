@@ -474,7 +474,7 @@ def _chronological_partitions(points, sessions, trading_calendar=None):
         }
     return result
 
-def replay(evidence, label, slippage_bps=0):
+def replay(evidence, label, slippage_bps=0, *, signed_historical_tariffs=None):
     """Reconstruct cash/positions chronologically from documented paper fills.
 
     A fill missing historical quote evidence is rejected by Evidence, never
@@ -524,8 +524,13 @@ def replay(evidence, label, slippage_bps=0):
                 "fill_id", "order_id", "ticker", "product", "side",
                 "timestamp", "quantity", "price_inr")}
             original["price_inr"] = str(exec_price)
-            fee_book, charge, was_new = apply_fill(
-                fee_book, original, counterfactual=day<date(2026, 3, 1))
+            if signed_historical_tariffs is not None:
+                from .gemini_historical_tariffs import apply_historical_fill
+                fee_book, charge, was_new = apply_historical_fill(
+                    fee_book, original, signed_historical_tariffs)
+            else:
+                fee_book, charge, was_new = apply_fill(
+                    fee_book, original, counterfactual=day<date(2026, 3, 1))
             if not was_new:
                 _fail("DUPLICATE_FILL_DURING_REPLAY")
             fee = D(charge["total_inr"])
@@ -701,12 +706,20 @@ def replay(evidence, label, slippage_bps=0):
             "points": sleeve_points[h],
             "capital_inr": float(evidence.sleeves[h]),
             "broker_fees_are_modeled_not_account_certified": True,
+            "historical_fee_policy_source": (
+                "INDEPENDENTLY_SIGNED_EFFECTIVE_DATED_MODEL"
+                if signed_historical_tariffs is not None else
+                "2026_PUBLIC_TARIFF_COUNTERFACTUAL"),
         } for h in HORIZONS
     }
     if any(len(by_horizon[h]["points"]) != len(points) for h in HORIZONS):
         _fail("SLEEVE_AND_SHARED_PORTFOLIO_SESSIONS_DISAGREE")
     return {"profile": label, "slippage_bps_each_side": slippage_bps,
             "per_horizon": by_horizon,
+            "historical_fee_policy_source": (
+                "INDEPENDENTLY_SIGNED_EFFECTIVE_DATED_MODEL"
+                if signed_historical_tariffs is not None else
+                "2026_PUBLIC_TARIFF_COUNTERFACTUAL"),
             "cost_policy": POLICY, "cost_note_reconciled": False,
             "data_audit_status": "NOT_INDEPENDENTLY_VERIFIED",
             "metrics": {k:v for k,v in metrics.items() if k!="daily_returns"},
@@ -718,9 +731,11 @@ def replay(evidence, label, slippage_bps=0):
             "source_fill_count": len(fills)}
 
 
-def compare(bundle):
+def compare(bundle, *, signed_historical_tariffs=None):
     evidence = Evidence(bundle)
-    outcomes = {str(bps): {label: replay(evidence, label, bps)
+    outcomes = {str(bps): {label: replay(
+                              evidence, label, bps,
+                              signed_historical_tariffs=signed_historical_tariffs)
                           for label in ("baseline", "gemini")}
                 for bps in STRESSES_BPS}
     deltas = {}
@@ -740,6 +755,10 @@ def compare(bundle):
             "capital_inr": float(evidence.capital),
             "sleeves_inr": {k:float(v) for k,v in evidence.sleeves.items()},
             "same_sessions_cost_and_fill_model": True,
+            "fee_tariff_scenario": (
+                "SIGNED_DATE_SPECIFIC_TARIFF_MODEL_NOT_CONTRACT_NOTE_RECONCILED"
+                if signed_historical_tariffs is not None else
+                "2026_TARIFF_HISTORICAL_COUNTERFACTUAL"),
         "execution_windows": ("NATIVE_PROFILE_SIGNAL_WINDOWS_WITH_SHARED_LEVEL1_FILL_MECHANICS"),
             "nifty500_pit_policy": "OBSERVED_AT_OR_BEFORE_DECISION",
             "warnings": evidence.warnings,
