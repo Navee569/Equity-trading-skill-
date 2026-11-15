@@ -32,6 +32,13 @@ function statusLabel(value: string) {
 }
 
 function CurrentSafety({ data }: { data: Snapshot }) {
+  const [wallClock,setWallClock]=useState(()=>Date.now());
+  useEffect(()=>{
+    const id=window.setInterval(()=>setWallClock(Date.now()),5000);
+    return ()=>window.clearInterval(id);
+  },[]);
+  const ageMs=wallClock-Date.parse(data.as_of);
+  const snapshotStale=!Number.isFinite(ageMs) || ageMs < -30000 || ageMs > 20000;
   const sources = data.providers.nifty500_source;
   const positions = HORIZONS.map((horizon) => {
     const mark = data.live_pnl?.[horizon];
@@ -40,35 +47,44 @@ function CurrentSafety({ data }: { data: Snapshot }) {
     const account = overnight?.account;
     const protection = horizon === 'swing' ? account?.swing_protection :
       horizon === 'positional' ? account?.positional_protection : undefined;
-    const unknownMark = !mark || !['FRESH_INDICATIVE_MARK', 'NO_OPEN_POSITIONS']
-      .includes(mark.status);
+    const unknownMark = snapshotStale || !mark ||
+      !['FRESH_INDICATIVE_MARK', 'NO_OPEN_POSITIONS'].includes(mark.status);
+    const protectedAge=protection?.at ? wallClock-Date.parse(protection.at) : NaN;
+    const protectionStale=!Number.isFinite(protectedAge) ||
+      protectedAge < -30000 || protectedAge > 180000;
     const protectionUnverified = isOvernight && (account?.accounting.open_positions.length ?? 0) > 0 &&
-      (!protection || protection.readiness !== 'READY' ||
+      (!protection || protectionStale ||
         !!protection.pending_exits?.length || !!protection.alerts?.length);
     return {
       horizon, mark, account, unknownMark, protection,
       protectionUnverified, label: TITLES[horizon],
     };
   });
+  const contracts=HORIZONS.map(horizon=>({
+    horizon, label:TITLES[horizon],
+    meta:horizon==='intraday' ? data.trading.strategy_contracts :
+      data.overnight?.[horizon]?.account?.strategy_contracts,
+  }));
   return <section className="card panel comparison-panel" aria-label="Current deployed paper risk controls">
     <div className="section-heading"><div><span className="eyebrow">CURRENT DEPLOYED PAPER ACCOUNT</span>
       <h2>Risk and execution readiness</h2></div>
       <span className="pill muted">Read-only</span></div>
     <p className="hint">This section describes the existing paper dashboard, not the separate F11 comparison study. A running worker or a recorded mark does not authorize an order.</p>
+    {snapshotStale && <div className="alert-box" role="alert">Dashboard snapshot is stale or its timestamp is unverified. Current market, risk and quote-readiness indicators must be refreshed before relying on them.</div>}
     <div className="comparison-risk-grid">
       <div className="comparison-risk-item"><span>NSE session</span>
-        <strong>{statusLabel(data.market.status)}</strong>
+        <strong>{snapshotStale ? 'SNAPSHOT STALE' : statusLabel(data.market.status)}</strong>
         <small>{data.market.status === 'OPEN' ? 'Verify the per-stock quote and trade window separately' :
           'New paper entries require verified exchange execution evidence'}</small></div>
       <div className="comparison-risk-item"><span>New paper entries</span>
-        <strong>{data.entry_control.halted ? 'HALTED' : 'No manual halt'}</strong>
+        <strong>{snapshotStale ? 'STATUS STALE' : data.entry_control.halted ? 'HALTED' : 'No manual halt'}</strong>
         <small>{data.entry_control.halted ? data.entry_control.reason :
           'Other strategy, broker and risk gates still apply'}</small></div>
       <div className="comparison-risk-item"><span>Official Nifty 500 source</span>
-        <strong>{sources?.status === 'CURRENT' ? 'Current source' : 'Not verified'}</strong>
+        <strong>{!snapshotStale && sources?.status === 'CURRENT' ? 'Current source' : 'Not verified'}</strong>
         <small>{sources?.count ?? '—'} reported constituents · never infer full coverage from a count</small></div>
       <div className="comparison-risk-item"><span>Market data stream</span>
-        <strong>{statusLabel(data.providers.stream_status)}</strong>
+        <strong>{snapshotStale ? 'STATUS STALE' : statusLabel(data.providers.stream_status)}</strong>
         <small>Transport connected does not establish executable quote depth</small></div>
     </div>
     <div className="comparison-sleeve-grid">
@@ -89,6 +105,22 @@ function CurrentSafety({ data }: { data: Snapshot }) {
             </>}</dl>
         </article>)}
     </div>
+    <h3 className="comparison-subtitle">Active deployed strategy and policy versions</h3>
+    <div className="comparison-scroll"><table className="comparison-table">
+      <thead><tr><th scope="col">Strategy</th><th scope="col">Active strategy</th>
+        <th scope="col">Risk policy</th><th scope="col">Exit policy</th>
+        <th scope="col">Fee policy</th></tr></thead>
+      <tbody>{contracts.map(({horizon,label,meta}) => {
+        const active=meta?.active_contract;
+        return <tr key={horizon}><th scope="row">{label}</th>
+          <td>{active?.strategy_version || 'Not observed'}</td>
+          <td>{active?.risk_policy_version || 'Not verified'}</td>
+          <td>{active?.exit_policy_version || 'Not verified'}</td>
+          <td>{active?.cost_policy_version || 'Not verified'}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+    <p className="hint">These contract identities come from existing deployed paper ledgers, where available. Legacy holdings can retain different original risk, exit and fee policies. No configuration or position is changed by this display.</p>
     <p className="hint">Quotes may turn stale between updates. Unrealized P&amp;L is indicative, excludes possible exit costs and is not an executable sale price. Unverified protective orders may remain unfilled.</p>
   </section>;
 }
