@@ -190,6 +190,7 @@ class GeminiTimeExitOutage(TestCase):
             "date": observed.date().isoformat(), "kind": "SPECIAL",
             "start_at": observed.date().isoformat()+"T17:00:00+05:30",
             "end_at": observed.date().isoformat()+"T18:45:00+05:30",
+            "source": "NSE_VERIFIED_SPECIAL_SESSION_CALENDAR",
         }
         record = {
             "date": observed.date().isoformat(), "version": 1,
@@ -204,11 +205,22 @@ class GeminiTimeExitOutage(TestCase):
 
     def test_unverified_late_special_never_defaults_to_1505(self):
         from india_trader.intraday_orb_execution import _flat
-        lifecycle = ProtectorFake(self.make_state(), close=time(19, 0))
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
         with patch(
                 "india_trader.intraday_orb_execution._observed_cash_window",
-                return_value=None):
+                return_value=None), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("QUOTE_UNAVAILABLE")), patch(
+                "india_trader.intraday_orb_execution._save"):
             self.assertIsNone(_flat(NOW, lifecycle))
+            exit_one(lifecycle, state, state["positions"][0],
+                     NOW, report)
+        self.assertEqual(state["orders"], [])
+        self.assertIn(
+            "ORB_TIME_EXIT_SPECIAL_SESSION_NOT_INDEPENDENTLY_VERIFIED",
+            [r["reason"] for r in report["exit_data_unavailable"]])
 
 
 if __name__ == "__main__":
