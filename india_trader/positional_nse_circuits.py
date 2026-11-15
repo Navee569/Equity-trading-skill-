@@ -44,7 +44,10 @@ def _num(value):
 
 
 def _rows(raw):
-    if not isinstance(raw, bytes) or not 100 <= len(raw) <= MAX_BYTES:
+    # Small but valid fixtures and compact official reports are still valid
+    # CSV. Validate their headers and rows below instead of imposing an
+    # arbitrary minimum file size that rejects them before parsing.
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_BYTES:
         raise CircuitUnavailable("INVALID_NSE_CIRCUIT_REPORT")
     try:
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))

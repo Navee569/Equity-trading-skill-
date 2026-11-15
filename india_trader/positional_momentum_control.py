@@ -6,7 +6,8 @@ It never orders stocks, resets a ledger, or deploys to a live broker.
 import argparse
 import json
 
-from .overnight_paper import activate_positional_momentum, overview
+from .overnight_paper import (
+    OvernightError, activate_positional_momentum, overview)
 
 
 
@@ -105,13 +106,21 @@ def main(argv=None):
     elif args.activate:
         doc = activate_positional_momentum(args.root)
     else:
-        view = overview(args.root, "positional")
-        doc = {"status": "READ_ONLY", "strategy_contracts":
-               view["strategy_contracts"], "portfolio_id": view["portfolio_id"],
-               "open_positions": len(view["accounting"]["open_positions"])
-               if isinstance(view["accounting"]["open_positions"], list)
-               else view["accounting"]["open_positions"],
-               "paper_only": True}
+        try:
+            view = overview(args.root, "positional")
+        except OvernightError as exc:
+            if str(exc) != "OVERNIGHT_PORTFOLIO_NOT_INITIALIZED":
+                raise
+            doc = {"status": "NOT_INITIALIZED", "reason": str(exc),
+                   "strategy": "POS_MOMENTUM", "paper_only": True,
+                   "orders_possible": False}
+        else:
+            doc = {"status": "READ_ONLY", "strategy_contracts":
+                   view["strategy_contracts"], "portfolio_id": view["portfolio_id"],
+                   "open_positions": len(view["accounting"]["open_positions"])
+                   if isinstance(view["accounting"]["open_positions"], list)
+                   else view["accounting"]["open_positions"],
+                   "paper_only": True, "orders_possible": False}
     print(json.dumps(doc, sort_keys=True, indent=2))
     return 0
 

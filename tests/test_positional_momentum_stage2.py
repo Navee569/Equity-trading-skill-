@@ -2,6 +2,11 @@
 from datetime import date, datetime, timedelta
 import math
 import unittest
+import io
+import json
+from contextlib import redirect_stdout
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from india_trader.core import IST
 from india_trader.positional_momentum import (
@@ -183,6 +188,20 @@ class MonthlyStageTests(unittest.TestCase):
 
 
 class Stage2SafetyRegression(unittest.TestCase):
+    def test_status_reports_missing_account_without_creating_one(self):
+        from india_trader.positional_momentum_control import main
+        from india_trader.overnight_paper import OvernightError
+        output = io.StringIO()
+        with TemporaryDirectory() as root, patch(
+                "india_trader.positional_momentum_control.overview",
+                side_effect=OvernightError("OVERNIGHT_PORTFOLIO_NOT_INITIALIZED")), \
+                redirect_stdout(output):
+            self.assertEqual(main(["--root", root, "--status"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["status"], "NOT_INITIALIZED")
+        self.assertFalse(result["orders_possible"])
+        self.assertTrue(result["paper_only"])
+
     def test_structural_eod_exit_never_needs_index_benchmark(self):
         from unittest.mock import patch
         from india_trader.positional_momentum_eod import (
