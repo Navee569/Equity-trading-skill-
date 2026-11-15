@@ -140,9 +140,26 @@ def _macro(trace,row,decision):
             not HASH.fullmatch(str(rbi.get("sha256","")))):
         fail("GEMINI_RBI_OFFICIAL_SOURCE_NOT_VERIFIED")
     today=decision.date()
-    if (not isinstance(raw["rbi_meeting_dates"],list) or
-            today.isoformat() in raw["rbi_meeting_dates"]):
+    if not isinstance(raw["rbi_meeting_dates"],list):
+        fail("GEMINI_RBI_OFFICIAL_SCHEDULE_NOT_ARCHIVED")
+    if today.isoformat() in raw["rbi_meeting_dates"]:
         fail("GEMINI_RBI_POLICY_DAY_BLACKOUT")
+    from datetime import date
+    try:
+        dates=[date.fromisoformat(text) for text in raw["rbi_meeting_dates"]]
+    except (ValueError,TypeError) as exc:
+        raise BuyGateAuditError("GEMINI_RBI_OFFICIAL_SCHEDULE_INVALID") from exc
+    fiscal=today.year if today.month>=4 else today.year-1
+    groups=[]
+    for month,year in ((4,fiscal),(6,fiscal),(8,fiscal),(10,fiscal),
+                       (12,fiscal),(2,fiscal+1)):
+        groups.append([d for d in dates if d.year==year and d.month==month])
+    if (not 18<=len(dates)<=24 or dates!=sorted(set(dates)) or
+            any(not 3<=len(group)<=4 for group in groups) or
+            sum(len(g) for g in groups)!=len(dates) or
+            any(any((group[i+1]-group[i]).days!=1
+                    for i in range(len(group)-1)) for group in groups)):
+        fail("GEMINI_RBI_OFFICIAL_SCHEDULE_INCOMPLETE_OR_CHANGED")
     budget=raw["budget_day"]
     if budget is None:
         if date_window(today):
