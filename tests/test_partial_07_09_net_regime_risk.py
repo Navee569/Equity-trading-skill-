@@ -200,3 +200,82 @@ def test_signed_500_stock_day_coverage_requires_an_explicit_closure_source():
     incomplete=coverage_report(data,require_all_level1=False)
     assert incomplete["status"]=="INCOMPLETE_SIGNED_HISTORICAL_COVERAGE"
     assert incomplete["missing_counts"]["OFFICIAL_NON_TRADING_DAY_REGISTER"]==1
+
+
+def test_independent_signed_review_requires_bound_fee_book_and_external_key(tmp_path):
+    cryptography=pytest.importorskip("cryptography")
+    import base64
+    import json
+    from india_trader.gemini_point3_provenance import canonical,digest
+    from india_trader.gemini_historical_independent_study_review import (
+        verified_independent_study,IndependentStudyReviewError)
+    from india_trader.gemini_historical_net_acceptance import POLICY,STRESS
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey)
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,PublicFormat)
+    private=Ed25519PrivateKey.generate()
+    public=private.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+    research=synthetic_signed_study()
+    research["source_audit"]["original_issuer_receipt_sha256"]={
+        "BROKER_TARIFF_HISTORY":["a"*64],
+        "NSE_CALENDAR":["b"*64],
+    }
+    for i,stress in enumerate(STRESS):
+        for profile in ("baseline","gemini"):
+            research["baseline_vs_gemini_fill_comparison"][
+                "scenario_results"][stress][profile]["fee_book_digest"] = (
+                    "c" if profile=="baseline" else "d")*64
+    scenario=research["baseline_vs_gemini_fill_comparison"]["scenario_results"]
+    source_folder=tmp_path/"certificate"
+    source_folder.mkdir()
+    trust_folder=tmp_path/"trust"
+    trust_folder.mkdir()
+    trust=trust_folder/"trusted-reviewers.json"
+    trust.write_text(json.dumps({
+        "schema":1,"reviewers":{"qa-independent":public.hex()}}),
+        encoding="utf8")
+    original_fee_hashes={
+        stress:{p:scenario[stress][p]["fee_book_digest"]
+                for p in ("baseline","gemini")}
+        for stress in STRESS
+    }
+    evidence={
+        "research_sha256":digest(research),
+        "archive_identity_sha256":"a"*64,
+        "all_original_issuer_publications_reviewer_checked":True,
+        "reviewed_raw_issuer_receipt_sha256":{
+            "BROKER_TARIFF_HISTORY":["a"*64],
+            "NSE_CALENDAR":["b"*64],
+        },
+        "dated_broker_tariffs_and_account_fee_notes_reconciled":True,
+        "original_account_contract_note_sha256":["e"*64],
+        "full_scenario_fee_book_sha256":original_fee_hashes,
+        "holdout_protocol_independently_preregistered_before_access":True,
+        "reference_policy_id":POLICY["id"],
+        "policy_registered_at":"2026-01-01T09:15:00+05:30",
+        "source_reviewed_at":"2026-11-15T10:00:00+05:30",
+    }
+    body={"schema":1,"mode":"PAPER_ONLY","evidence":evidence}
+    signature=private.sign(canonical(body))
+    cert={**body,"attestation":{
+        "reviewer":"qa-independent",
+        "signed_at":"2026-11-15T11:00:00+05:30",
+        "signature_base64":base64.b64encode(signature).decode("ascii"),
+    }}
+    path=source_folder/"certificate.json"
+    path.write_text(json.dumps(cert),encoding="utf8")
+    output=verified_independent_study(research,path,trust)
+    assert output["issuer_authenticity_verified"] is True
+    assert output["reviewer_is_not_exchange_or_broker"] is True
+    # Authenticated assertions remain independent QA's substantive
+    # responsibility, not proof NSE or Upstox issued synthetic test bytes.
+    forged=deepcopy(research)
+    forged["source_audit"]["archive_identity_sha256"]="f"*64
+    with pytest.raises(IndependentStudyReviewError):
+        verified_independent_study(forged,path,trust)
+    # A self-bundled trust key cannot become an independent auditor.
+    unsafe=source_folder/"trust.json"
+    unsafe.write_bytes(trust.read_bytes())
+    with pytest.raises(IndependentStudyReviewError):
+        verified_independent_study(research,path,unsafe)
