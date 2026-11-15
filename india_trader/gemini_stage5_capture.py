@@ -59,7 +59,16 @@ def capture(manifest, *, previous=None, now=None,
         if not isinstance(accounts[label],dict) or set(accounts[label])!=set(HORIZONS):
             raise CaptureError("THREE_SLEEVES_PER_PROFILE_REQUIRED")
         files.extend(accounts[label][h] for h in HORIZONS)
-    if any(not isinstance(s,str) for s in files) or len(set(files)) != 6:
+    if any(not isinstance(s,str) or not s for s in files):
+        raise CaptureError("SIX_UNIQUE_LEDGER_PATHS_REQUIRED")
+    # Same paper ledger can otherwise be referenced via /../, /./ or a
+    # hard-link, silently double-counting its cash as separate capital.
+    try:
+        canonical=[Path(p).expanduser().resolve(strict=True) for p in files]
+        signatures=[(p.stat().st_dev,p.stat().st_ino) for p in canonical]
+    except (OSError,ValueError,TypeError) as exc:
+        raise CaptureError("SIX_UNIQUE_LEDGER_PATHS_REQUIRED") from exc
+    if len(set(canonical)) != 6 or len(set(signatures)) != 6:
         raise CaptureError("SIX_UNIQUE_LEDGER_PATHS_REQUIRED")
     clock=now or datetime.now(IST)
     if clock.tzinfo is None or clock.utcoffset() is None:
