@@ -491,6 +491,8 @@ def replay(evidence, label, slippage_bps=0, *, signed_historical_tariffs=None):
     sleeve_points = {h: [] for h in HORIZONS}
     sleeve_fees = defaultdict(Decimal)
     sleeve_turnover = defaultdict(Decimal)
+    sleeve_closed_count = defaultdict(int)
+    sleeve_closed_net = defaultdict(Decimal)
     turnover = Decimal(0)
     by_day = defaultdict(list)
     for row in fills:
@@ -643,6 +645,8 @@ def replay(evidence, label, slippage_bps=0, *, signed_historical_tariffs=None):
                 position["basis"] -= basis
                 position["entry_fees"] -= paid_entry
                 if position["qty"] == 0:
+                    sleeve_closed_count[horizon] += 1
+                    sleeve_closed_net[horizon] += position["realized_partial_net"]
                     closed.append({
                         "session": day.isoformat(), "horizon": horizon,
                         "ticker": row["ticker"],
@@ -689,6 +693,12 @@ def replay(evidence, label, slippage_bps=0, *, signed_historical_tariffs=None):
                 "cash_inr": float(cash_h),
                 "exposure_inr": float(held_h),
                 "nifty500_tri": float(D(session["nifty500_tri"])),
+                "modeled_fees_cumulative_inr": float(rup(sleeve_fees[h])),
+                "gross_turnover_cumulative_inr": float(
+                    rup(sleeve_turnover[h])),
+                "completed_cycles_cumulative": sleeve_closed_count[h],
+                "completed_cycle_net_pnl_cumulative_inr": float(
+                    rup(sleeve_closed_net[h])),
                 "exposure_pct": float(held_h*100/equity_h)
                                 if equity_h else 0.,
             })
