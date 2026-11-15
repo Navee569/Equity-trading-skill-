@@ -102,6 +102,83 @@ def _select(outcome):
     }
 
 
+_RISK_FIELDS=(
+    "annualized_net_return_pct",
+    "annualized_volatility_pct",
+    "sharpe_zero_cash_rate",
+    "sortino_zero_cash_rate",
+    "max_drawdown_pct",
+    "calmar_zero_cash_rate",
+    "worst_5pct_session_cvar_pct",
+    "mean_exposure_pct",
+    "modelled_fees_in_fold_inr",
+    "gross_turnover_in_fold_inr",
+    "tracking_error_annualized_pct",
+    "information_ratio_vs_nifty500_tri",
+    "beta_to_nifty500_tri",
+    "annualized_regression_alpha_zero_cash_rate_pct",
+)
+
+
+def _risk_fields(source):
+    if not isinstance(source,dict) or source.get("status") not in (
+            "AFTER_MODELED_FEES_PAPER_RISK_METRICS_NOT_CERTIFIED",
+            "MISSING_ORIGINAL_PAPER_SESSIONS"):
+        raise HistoricalDashboardError("INVALID_RISK_METRIC_ORIGINAL_SOURCE")
+    count=source.get("sessions")
+    if type(count) is not int or not 0<=count<=100000:
+        raise HistoricalDashboardError("INVALID_RISK_METRIC_SESSION_COUNT")
+    result={name:_number(source.get(name)) for name in _RISK_FIELDS}
+    cycles=source.get("completed_flat_to_flat_cycles_in_fold")
+    if cycles is not None and (type(cycles) is not int or cycles<0):
+        raise HistoricalDashboardError("NONCANONICAL_FLAT_TO_FLAT_CYCLE_SAMPLE")
+    result.update({
+        "sessions":count,
+        "completed_flat_to_flat_cycles_in_fold":cycles,
+        "benchmark_usable":source.get("nifty500_tri_benchmark_usable") is True,
+        "costs_are_not_original_broker_contract_notes":True,
+    })
+    return result
+
+
+def _risk_comparison(source):
+    if not isinstance(source,dict) or set(source)!={
+            "baseline","gemini","gemini_minus_baseline",
+            "shared_nifty500_tri_sessions",
+            "same_paper_cost_and_slippage_scenario",
+            "outperformance_independently_certified"}:
+        raise HistoricalDashboardError("UNVERIFIED_OR_INCOMPLETE_PAIRED_RISK_COMPARISON")
+    if (source["same_paper_cost_and_slippage_scenario"] is not True or
+            source["outperformance_independently_certified"] is not False):
+        raise HistoricalDashboardError("UNTRUSTED_RISK_COMPARISON_CERTIFICATION")
+    baseline=_risk_fields(source["baseline"])
+    gemini=_risk_fields(source["gemini"])
+    if baseline["sessions"]!=gemini["sessions"]:
+        raise HistoricalDashboardError("UNPAIRED_RISK_ADJUSTED_SAMPLE_DATES")
+    delta=source["gemini_minus_baseline"]
+    if not isinstance(delta,dict):
+        raise HistoricalDashboardError("INVALID_RISK_DELTA_SOURCE")
+    clean={}
+    for name,value in delta.items():
+        if name not in _RISK_FIELDS:
+            raise HistoricalDashboardError("UNTRUSTED_RISK_DELTA_FIELD")
+        number=_number(value)
+        old=baseline[name];new=gemini[name]
+        if ((old is None or new is None) and number is not None or
+                old is not None and new is not None and
+                (number is None or abs(number-(new-old))>.00001)):
+            raise HistoricalDashboardError("RISK_DELTA_NOT_DERIVED_FROM_PAIRED_SOURCE")
+        clean[name]=number
+    return {
+        "baseline":baseline,
+        "gemini":gemini,
+        "gemini_minus_baseline":clean,
+        "shared_nifty500_tri_sessions":(
+            source["shared_nifty500_tri_sessions"] is True),
+        "risk_adjusted_paper_metrics_not_certified":True,
+    }
+
+
 def _project(doc):
     if (not isinstance(doc,dict) or doc.get("schema")!=1 or
             doc.get("mode")!="PAPER_ONLY" or
@@ -137,6 +214,12 @@ def _project(doc):
             outcome[h]["periods"][name]={
                 "base":_select(period["scenarios"]["0"]),
                 "stress30":_select(period["scenarios"]["30"]),
+                "risk_adjusted":_risk_comparison(
+                    period["scenarios"]["0"]["risk_adjusted"])
+                    if "risk_adjusted" in period["scenarios"]["0"] else None,
+                "risk_adjusted_30bps":_risk_comparison(
+                    period["scenarios"]["30"]["risk_adjusted"])
+                    if "risk_adjusted" in period["scenarios"]["30"] else None,
                 "simultaneous_lower_daily_pct_points":_number(
                     paired.get("simultaneous_lower_daily_pct_points")),
                 "simultaneous_upper_daily_pct_points":_number(
