@@ -120,7 +120,10 @@ anchored F10 manifest. The independent reviewer key remains outside it.
 `{schema:1,kind:"NSE_CLOSURES",sessions:{"YYYY-MM-DD":
 {published_at,source_packet_sha256,reason}}}`. Each closure must be
 independently verified against a published official NSE holiday/cash
-schedule, not inferred from missing five-minute bars.
+schedule, not inferred from missing five-minute bars. The
+`source_packet_sha256` of each closure must equal the actual original
+raw issuer file SHA256 in the signed `NSE_CLOSURES` manifest receipts,
+not merely any arbitrary 64-hex hash.
 
 ### Standalone read-only research commands
 
