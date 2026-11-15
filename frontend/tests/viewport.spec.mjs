@@ -6,7 +6,7 @@ const keyPath = fileURLToPath(new URL('../../trader/state/ui-access-token.txt', 
 async function signIn(page) {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: /Private market command/i })).toBeVisible();
-  const token = readFileSync(keyPath, 'utf8').trim();
+  const token = process.env.UI_TEST_ACCESS_KEY?.trim() || readFileSync(keyPath, 'utf8').trim();
   await page.getByLabel('Dashboard access key').fill(token);
   await page.getByRole('button', { name: 'Open dashboard' }).click();
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
@@ -40,6 +40,14 @@ for (const width of [320, 375, 430, 768, 820, 1024, 1280, 1920]) {
       await mobile.getByRole('button', { name: 'More workspaces' }).click();
       const more = page.getByRole('region', { name: 'Additional workspaces' });
       await expect(more).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(more).toHaveCount(0);
+      await mobile.getByRole('button', { name: 'More workspaces' }).click();
+      await expect(more).toBeVisible();
+      await more.getByRole('button', { name: /Compare/ }).click();
+      await expect(page.getByRole('heading', { name: 'Compare', exact: true })).toBeVisible();
+      await assertNoPageOverflow(page, 'compare ' + width);
+      await mobile.getByRole('button', { name: 'More workspaces' }).click();
       await more.getByRole('button', { name: /Settings/ }).click();
       await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
       await assertNoPageOverflow(page, 'settings ' + width);
@@ -49,7 +57,7 @@ for (const width of [320, 375, 430, 768, 820, 1024, 1280, 1920]) {
       const desktop = page.getByRole('navigation', { name: 'Primary navigation' });
       await expect(desktop).toBeVisible();
       await expect(page.getByRole('navigation', { name: 'Mobile primary navigation' })).toBeHidden();
-      for (const name of ['Trading', 'Swing', 'Positional', 'Settings']) {
+      for (const name of ['Trading', 'Swing', 'Positional', 'Compare', 'Settings']) {
         await desktop.getByRole('button', { name, exact: true }).click();
         await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
         await assertNoPageOverflow(page, name + ' ' + width);
