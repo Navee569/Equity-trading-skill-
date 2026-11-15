@@ -115,7 +115,10 @@ def capital_fixture():
 def test_signed_capital_journal_reconstructs_place_fill_and_closed_sell():
     data, tape, _ = capital_fixture()
     report = audit_shared_capital(data, tape)
-    assert report["fully_reconstructed"]
+    assert report["arithmetic_reconstructed"] is True
+    # A fixture with no original raw issuer journal can NEVER certify the
+    # complete event history merely by presenting matching signed rows.
+    assert report["fully_reconstructed"] is False
     assert report["profiles"]["baseline"]["matched_fills"] == 2
     assert report["profiles"]["baseline"]["open_pending_buy_orders_at_capture"] == 0
     assert report["broker_order_delivery_verified"] is False
