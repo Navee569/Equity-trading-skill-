@@ -81,9 +81,13 @@ def snapshot(data):
                 "regime_rule":"GEMINI_ORB_NIGHTLY_SMA50_VIX12_24",
             })
         except (ValueError,TypeError,KeyError,IndexError,ArithmeticError) as exc:
+            verified_policy_exclusion = (
+                str(exc) == "ORB_NIFTY500_TREND_OR_VIX_OUTSIDE_LIMIT")
             result["intraday"].update({
-                "state":"RISK-OFF",
-                "reason":str(exc)[:120] if str(exc) else "NOT_ELIGIBLE",
+                "state":("RISK-OFF" if verified_policy_exclusion
+                         else "UNVERIFIED"),
+                "reason":str(exc)[:120] if str(exc) else
+                          "MISSING_INDEPENDENT_NIGHTLY_BENCHMARK",
                 "asof":before.isoformat(),
                 "regime_rule":"GEMINI_ORB_NIGHTLY_SMA50_VIX12_24",
             })
