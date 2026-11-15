@@ -272,6 +272,31 @@ def test_f03_signed_baseline_ai4_and_gemini_macro_one_minute_entry_recheck(profi
     assert result["full_order_execution_independently_verified"] is False
 
 
+def test_gemini_preserves_one_minute_freshness_without_legacy_price_breakout_filter():
+    data,row,candidate,quote,trace=_entry_fixture("gemini")
+    one=trace["one_minute"]
+    one["original_packet"]["open"]=101
+    one["original_packet"]["high"]=102
+    one["original_packet"]["low"]=100
+    one["original_packet"]["close"]=101
+    one["original_packet_sha256"]=digest(one["original_packet"])
+    result=check_entry_trace(data,row,candidate,quote,label="gemini")
+    assert result["status"]=="SIGNED_ORIGINAL_DECISION_CHAIN_NUMERICALLY_RECHECKED"
+
+
+def test_baseline_still_requires_next_one_minute_bar_breakout_confirmation():
+    data,row,candidate,quote,trace=_entry_fixture("baseline")
+    one=trace["one_minute"]
+    one["original_packet"]["open"]=101
+    one["original_packet"]["high"]=102
+    one["original_packet"]["low"]=100
+    one["original_packet"]["close"]=101
+    one["original_packet_sha256"]=digest(one["original_packet"])
+    with pytest.raises(BuyGateAuditError,
+                       match="ONE_MINUTE_BREAKOUT_NOT_INDEPENDENTLY"):
+        check_entry_trace(data,row,candidate,quote,label="baseline")
+
+
 def test_f03_original_buy_trace_missing_is_not_signed_proof():
     data,row,candidate,quote,_=_entry_fixture("baseline")
     data.archive.documents={}
