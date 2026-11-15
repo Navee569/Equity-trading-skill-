@@ -59,15 +59,23 @@ def _events(data, profile):
         d = day(session)
         if not isinstance(profiles, dict):
             refuse("INVALID_CAPITAL_TRACE_SESSION_MAP")
-        rows = profiles.get(profile, [])
-        if not isinstance(rows, list):
-            refuse("BAD_PROFILE_ORDER_EVENT_COLLECTION")
-        for event in rows:
-            if (not isinstance(event, dict) or
-                    event.get("original_packet_sha256") not in hashes or
-                    clock(event.get("at")).date() != d):
-                refuse("ORIGINAL_CAPITAL_EVENT_HAS_NO_SIGNED_ISSUER_PROVENANCE")
-            found.append(event)
+        for account_key, rows in profiles.items():
+            if account_key not in (
+                    profile, *(profile+"|"+h for h in HORIZONS)):
+                continue
+            if not isinstance(rows, list):
+                refuse("BAD_PROFILE_ORDER_EVENT_COLLECTION")
+            for event in rows:
+                if (not isinstance(event, dict) or
+                        event.get("original_packet_sha256") not in hashes or
+                        clock(event.get("at")).date() != d or
+                        (account_key != profile and event.get("horizon") !=
+                         account_key.split("|",1)[1])):
+                    refuse("ORIGINAL_CAPITAL_EVENT_HAS_NO_SIGNED_ISSUER_PROVENANCE")
+                found.append(event)
+    # Multiple independently signed horizon partitions are merged into a
+    # single profile's strictly sequenced portfolio chronology.
+    found.sort(key=lambda event: event.get("seq", -1))
     return found
 
 
