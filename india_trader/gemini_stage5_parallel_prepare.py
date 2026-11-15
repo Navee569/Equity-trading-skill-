@@ -133,7 +133,7 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
             "manifest_sha256":hashlib.sha256(
                 manifest_file.read_bytes()).hexdigest(),
             "profile_versions":{"baseline":LEGACY,"gemini":CANDIDATES},
-            "workers_started":False,
+            "workers_started_during_preparation":False,
             "worker_activation":"REQUIRES_F11_EXPLICIT_COMMAND",
         })
     except Exception:
