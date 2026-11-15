@@ -342,3 +342,58 @@ def test_original_source_omitted_cancellation_is_rejected(tmp_path):
     }
     with pytest.raises(CapitalTraceError,match="ORIGINAL_PAPER_ORDER_EVENT_OMITTED"):
         verify_original_journal_events(SimpleNamespace(archive=stub),[event])
+
+def test_unsigned_capital_export_retains_six_distinct_original_raw_accounts(tmp_path):
+    import json
+    from india_trader.gemini_historical_capital_archive_export import (
+        export_candidates)
+    from india_trader.gemini_stage5_replay import VERSIONS
+    spec={"schema":1,"mode":"PAPER_ONLY","accounts":{}}
+    for label in VERSIONS:
+        spec["accounts"][label]={}
+        for horizon in ("intraday","swing","positional"):
+            rel=label+"-"+horizon+".json"
+            spec["accounts"][label][horizon]=rel
+            ledger={
+                "mode":"PAPER_ONLY","orders_possible":False,
+                "active_strategy_version":VERSIONS[label][horizon],
+                "orders":[],"events":[],
+            }
+            if label=="baseline" and horizon=="intraday":
+                at="2026-11-12T09:30:00+05:30"
+                order={"id":"B1","ticker":"MOCK.NS","side":"BUY"}
+                admission={
+                    "at":at,"order_id":"B1","ticker":"MOCK.NS",
+                    "side":"BUY","horizon":"intraday","sector":"AUTOMOTIVE",
+                    "quantity_remaining":2,"reserved_inr":250.0,
+                    "reserve_per_share_inr":125.0,"max_fill_price_inr":100.0,
+                    "strategy_version":VERSIONS[label][horizon],
+                }
+                source={
+                    "kind":"SUBMITTED","order_id":"B1",
+                    "ticker":"MOCK.NS","at":at,"quantity":2,
+                    "stage5_original_order_reservation":admission,
+                    "stage5_original_order_reservation_sha256":digest(admission),
+                }
+                ledger["orders"]=[order]
+                ledger["events"]=[source]
+            (tmp_path/rel).write_text(json.dumps(ledger),encoding="utf8")
+    candidates=export_candidates(tmp_path,spec)
+    assert len(candidates)==6
+    entry=candidates[("baseline","intraday")]["normalized"]["sessions"][
+        "2026-11-12"]["baseline|intraday"][0]
+    assert entry["seq"]==1
+    assert entry["kind"]=="PLACE"
+    assert entry["source_event_index"]==0
+    assert entry["source_event_sha256"]==digest(source)
+
+
+def test_original_capital_export_rejects_same_ledger_reuse(tmp_path):
+    from india_trader.gemini_historical_capital_archive_export import (
+        export_candidates, CapitalExportError)
+    spec={"schema":1,"mode":"PAPER_ONLY","accounts":{
+        label:{h:"same-ledger.json" for h in
+               ("intraday","swing","positional")}
+        for label in ("baseline","gemini")}}
+    with pytest.raises(CapitalExportError):
+        export_candidates(tmp_path,spec)
