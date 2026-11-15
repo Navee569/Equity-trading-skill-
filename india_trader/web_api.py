@@ -131,7 +131,12 @@ def create_app(root=None, token=None, frontend_dist=None):
         # filesystem paths. No raw order journals or broker secrets leave
         # the server, and it never triggers a study or trading worker.
         from .gemini_dashboard_review import latest_review
-        return latest_review()
+        from .gemini_dashboard_historical import latest_historical_review
+        study = latest_review()
+        # Operator-provided, read-only, private on-disk report only. No
+        # request-selected path and never an external URL or broker action.
+        study["historical_net_and_regimes"] = latest_historical_review()
+        return study
 
     @app.get("/api/market/next-session", dependencies=[Depends(authorize)])
     def next_nse_cash_session(refresh: bool = False):
