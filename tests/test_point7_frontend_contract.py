@@ -42,6 +42,11 @@ class Point7FrontendContractTests(TestCase):
         self.assertIn("active?.cost_policy_version", COMP)
         self.assertIn("active?.risk_policy_version", COMP)
         self.assertIn("active?.exit_policy_version", COMP)
+        self.assertIn("Maximum one-trade loss", COMP)
+        self.assertIn("Daily loss limit", COMP)
+        self.assertIn("Portfolio exposure cap", COMP)
+        self.assertIn("Sector exposure cap", COMP)
+        self.assertIn("READY_OFF_SESSION", COMP)
         self.assertIn("Not observed", COMP)
 
     def test_comparison_is_authenticated_and_separate_from_streaming_snapshot(self):
