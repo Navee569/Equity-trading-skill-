@@ -263,8 +263,10 @@ def test_complete_original_paper_journal_event_rows_are_crosschecked(tmp_path):
     original_sell=original("SIMULATED_FILL","S1",sell_at,2)
     original_sell["stage5_original_pre_sell_policy"]=policy
     original_sell["stage5_original_pre_sell_policy_sha256"]=digest(policy)
+    from india_trader.gemini_stage5_replay import VERSIONS
     source={
         "mode":"PAPER_ONLY","orders_possible":False,
+        "active_strategy_version":VERSIONS["baseline"]["swing"],
         "orders":[{"id":"B1","side":"BUY"},{"id":"S1","side":"SELL"}],
         "events":[submitted,original_buy,original_sell],
     }
@@ -286,6 +288,21 @@ def test_complete_original_paper_journal_event_rows_are_crosschecked(tmp_path):
         "issuer_raw_sha256":raw_sha,
         "receipt":{"original_raw_path":"paper-ledger.json"},
     }]
+    # The strict profile audit additionally requires BOTH otherwise-idle
+    # original sleeve journals, even when they have zero placed orders.
+    for horizon in ("intraday","positional"):
+        empty={
+            "mode":"PAPER_ONLY","orders_possible":False,
+            "active_strategy_version":VERSIONS["baseline"][horizon],
+            "orders":[],"events":[],
+        }
+        name="original-"+horizon+".json"
+        candidate=tmp_path/name
+        candidate.write_text(json.dumps(empty),encoding="utf8")
+        data.archive.documents["CAPITAL_EVENT_TRACE"].append({
+            "issuer_raw_sha256":sha256(candidate.read_bytes()).hexdigest(),
+            "receipt":{"original_raw_path":name},
+        })
     data.archive.payload["sessions"]={
         "2026-11-12":{"baseline":normalized[:2]},
         "2026-11-13":{"baseline":normalized[2:]},
