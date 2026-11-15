@@ -428,6 +428,7 @@ export interface OvernightResearch {
   regime?: { state?: string } | null;
   ranked: { ticker:string; momentum_score?:number|null; rank?:number|null }[];
   ranked_count?: number;
+  screening_funnel?: NiftyScreenFunnel;
   signals: { ticker?:string; action?:string; setup?:string; quantity?:number;
     target_shares?:number; reference_close?:number }[];
   watchlist: { ticker:string; setup?:string }[];
@@ -488,6 +489,113 @@ export interface HistoricalNetSlice {
   last_session: string | null;
   costs_status: string;
 }
+export interface RiskAdjustedMetrics {
+  sessions: number;
+  annualized_net_return_pct: number | null;
+  annualized_volatility_pct: number | null;
+  sharpe_zero_cash_rate: number | null;
+  sortino_zero_cash_rate: number | null;
+  max_drawdown_pct: number | null;
+  calmar_zero_cash_rate: number | null;
+  worst_5pct_session_cvar_pct: number | null;
+  mean_exposure_pct: number | null;
+  modelled_fees_in_fold_inr: number | null;
+  gross_turnover_in_fold_inr: number | null;
+  completed_flat_to_flat_cycles_in_fold: number | null;
+  tracking_error_annualized_pct: number | null;
+  information_ratio_vs_nifty500_tri: number | null;
+  beta_to_nifty500_tri: number | null;
+  annualized_regression_alpha_zero_cash_rate_pct: number | null;
+  benchmark_usable: boolean;
+  costs_are_not_original_broker_contract_notes: true;
+}
+export interface RiskAdjustedPair {
+  baseline: RiskAdjustedMetrics;
+  gemini: RiskAdjustedMetrics;
+  gemini_minus_baseline: Record<string,number | null>;
+  shared_nifty500_tri_sessions: boolean;
+  risk_adjusted_paper_metrics_not_certified: true;
+}
+export interface PaperExitPolicyView {
+  horizon: ComparisonHorizon; ticker: string; quantity: number | null;
+  strategy_version: string | null;
+  exit_policy_version: string | null;
+  risk_policy_version: string | null;
+  cost_policy_version: string | null;
+  original_policy_proof: string;
+  source_exit_mode: string;
+  original_stop_inr: number | null;
+  current_stop_inr: number | null;
+  active_trailing_stop_inr: number | null;
+  catastrophe_stop_inr: number | null;
+  target_inr: number | null;
+  t1_inr: number | null;
+  first_fill_inr: number | null;
+  first_fill_r_inr: number | null;
+  holding_sessions: number | null;
+  r12_active: boolean | null;
+  r15_active: boolean | null;
+  below_sma200_consecutive: number | null;
+  time_exit_at_ist: string | null;
+  pending_protective_sell_shares: number | null;
+  pending_exit_reason: string | null;
+  monitor_quote_status: string | null;
+  historical_guaranteed_execution: false;
+  paper_only: true;
+}
+export interface PaperCancellationReview {
+  status: string;
+  horizon: ComparisonHorizon;
+  paper_only?: true;
+  counts?: {
+    cancelled:number; rejected:number; expired:number;
+    cancelled_protective_sells:number;
+    source_discrepancies:number; pending_buys:number;
+  };
+  reason_counts?: {reason:string;count:number}[];
+  events?: {
+    at:string|null;horizon:ComparisonHorizon;ticker:string|null;
+    side:string;kind:string;reason:string;
+    order_was_partially_filled:boolean;remaining_shares:number;
+    source_recorded:true;cancelled_protective_sell:boolean;
+  }[];
+  intent_revocations?: {
+    at:string|null;reason:string|null;
+    affected_pending_buy_orders:number;
+    blocked_new_buy_intents:number;
+    cancelled_remaining_shares:number|null;
+    protective_sells_cancelled:number|null;
+  }[];
+  staged_batch_cancellations?: {
+    at:string|null;reason:string|null;status:string;
+  }[];
+}
+export interface NiftyScreenFunnel {
+  status:string;horizon:OvernightKind;
+  as_of?:string|null;captured_at?:string|null;
+  report_status?:string|null;
+  official_nifty500_count?:number|null;
+  history_available_count?:number|null;
+  history_excluded_count?:number|null;
+  eligible_strategy_candidates?:number|null;
+  fully_ranked_count?:number|null;
+  top25_count?:number|null;
+  top25?:{ticker:string;rank:number;score:number}[];
+  source_verified_top25_count:number|null;
+  next_session_execution_verified_count:number|null;
+  next_session_verified_buy_is_not_inferred?:true;
+  research_capture_fresh?:boolean;
+  asof_constituents_complete?:boolean;
+  trading_entry_allowed_from_funnel?:false;
+}
+export interface PaperOperationalReview {
+  paper_only:true;
+  exit_policies:PaperExitPolicyView[];
+  cancellations:Record<ComparisonHorizon,PaperCancellationReview>;
+  provenance:string;
+  historical_executions_independently_certified:false;
+}
+
 export interface HistoricalNetFold {
   base: HistoricalNetSlice;
   stress30: HistoricalNetSlice;
@@ -495,6 +603,8 @@ export interface HistoricalNetFold {
   simultaneous_upper_daily_pct_points: number | null;
   statistical_reference_rule_passed: boolean;
   full_window_source_coverage: boolean;
+  risk_adjusted?: RiskAdjustedPair | null;
+  risk_adjusted_30bps?: RiskAdjustedPair | null;
 }
 export interface HistoricalRegimeView {
   state: string;
@@ -570,6 +680,7 @@ export interface StrategyComparisonReview {
 
 export interface Snapshot {
   as_of: string;
+  operational_review?: PaperOperationalReview;
   paper_only: true;
   overnight?: Record<OvernightKind, OvernightView>;
   overnight_automation?: {status:string;at:string;strategies:{
