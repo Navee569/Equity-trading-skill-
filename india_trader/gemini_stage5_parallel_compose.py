@@ -299,6 +299,10 @@ def start(study_root,compose_path,*,confirmed=False,quota_accepted=False):
                 "F11_DOCKER_VOLUME_OWNERSHIP_CHECK_UNAVAILABLE") from exc
         if existing.returncode==0:
             fail("F11_EXISTING_DOCKER_VOLUME_REQUIRES_MANUAL_AUDIT")
+        if (existing.returncode!=1 or
+                not any(note in existing.stderr.lower() for note in (
+                    "no such volume","not found"))):
+            fail("F11_DOCKER_VOLUME_OWNERSHIP_CHECK_UNVERIFIABLE")
     launched=[]
     try:
         for label in PROFILES:
@@ -338,12 +342,64 @@ def status(study_root,compose_path):
             continue
         try:
             output=docker(root,source,label,"ps","--all","--format","json")
-            indicator=("DOCKER_RESPONDED" if output.returncode==0 else
-                       "DOCKER_UNAVAILABLE")
         except (OSError,subprocess.TimeoutExpired):
-            indicator="DOCKER_UNAVAILABLE"
-        projects.append({"profile":label,"status":indicator,
-                         "market_and_monitor_ready":False})
+            projects.append({
+                "profile":label,"status":"DOCKER_UNAVAILABLE",
+                "market_and_monitor_ready":False})
+            continue
+        if output.returncode!=0:
+            projects.append({
+                "profile":label,"status":"DOCKER_UNAVAILABLE",
+                "market_and_monitor_ready":False})
+            continue
+        try:
+            # Docker Compose v2 uses one JSON object per line; some
+            # versions return a single JSON array. Never infer healthy
+            # monitors from missing fields.
+            raw=output.stdout.strip()
+            if not raw:
+                containers=[]
+            elif raw.startswith("["):
+                containers=json.loads(raw)
+            else:
+                containers=[json.loads(line) for line in raw.splitlines()
+                            if line.strip()]
+            if not isinstance(containers,list) or any(
+                    not isinstance(x,dict) for x in containers):
+                raise ValueError("bad Docker ps envelope")
+        except (ValueError,TypeError,KeyError):
+            projects.append({
+                "profile":label,"status":"DOCKER_HEALTH_SCHEMA_UNVERIFIED",
+                "market_and_monitor_ready":False})
+            continue
+        required={
+            "database","orchestrator","session_runtime","market_stream",
+            "nifty500_refresh","scanner","paper","overnight","universe",
+            "swing_monitor","positional_monitor","swing_corporate_preopen",
+        }
+        if label=="gemini":
+            required.update(("positional_evidence","intraday_orb_preselect"))
+        entries={record.get("Service"):record for record in containers}
+        absent=sorted(required-set(entries))
+        unhealthy=sorted(name for name in required&set(entries)
+                         if str(entries[name].get("State","")).lower()
+                         != "running" or
+                         str(entries[name].get("Health","")).lower()
+                         == "unhealthy")
+        # Service running is not equivalent to an NSE publisher audit,
+        # independent bid/ask truth, or verified protective health.
+        projects.append({
+            "profile":label,
+            "status":("WORKERS_RUNNING_SOURCE_READINESS_UNVERIFIED"
+                      if not absent and not unhealthy else
+                      "WORKERS_MISSING_OR_STOPPED"),
+            "required_workers":len(required),
+            "present_workers":len(required)-len(absent),
+            "missing_workers":absent,
+            "stopped_or_unhealthy_workers":unhealthy,
+            "market_and_monitor_ready":False,
+            "independent_data_proof_required":True,
+        })
     return {"status":"F11_WORKER_CONTAINER_STATUS_NOT_TRADE_READINESS",
             "mode":"PAPER_ONLY","projects":projects}
 
