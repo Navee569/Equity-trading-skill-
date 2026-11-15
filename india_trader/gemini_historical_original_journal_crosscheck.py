@@ -23,7 +23,7 @@ from .gemini_stage5_replay import HORIZONS, VERSIONS
 
 
 def verify_original_journal_events(data, events, *, profile=None):
-    if not events:
+    if not events and profile is None:
         return {
             "status": "NO_SOURCE_EVENT_ROWS_TO_CROSSCHECK",
             "original_paper_event_completeness_verified": False,
