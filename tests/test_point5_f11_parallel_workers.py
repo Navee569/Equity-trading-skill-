@@ -91,6 +91,14 @@ def test_f11_generate_original_compose_bindings_and_refuses_second_generation(tm
             str(root/label/"trader"))
         assert data["services"]["frontend"]["profiles"]==["ui"]
         assert data["services"]["committee"]["profiles"]==["disabled-ai"]
+        # Every service (including disabled UI and maintenance) must use
+        # an isolated study-specific image. A Docker rebuild must never
+        # retag the production application image.
+        assert len(data["services"])==19
+        assert all(row["image"].startswith(project(root,label))
+                   for row in data["services"].values())
+        assert "day-trader-india-paper:stage7" not in json.dumps(data)
+        assert "day-trader-india-frontend:stage7" not in json.dumps(data)
     assert hashes(root)==original
     with pytest.raises(ParallelWorkerError,match="REFUSE_OVERWRITE"):
         generate(root,COMPOSE)
@@ -323,3 +331,18 @@ def test_f11_worker_status_distinguishes_liveness_from_trading_readiness(
     assert details["projects"][0]["status"]=="WORKERS_MISSING_OR_STOPPED"
     assert details["projects"][0]["market_and_monitor_ready"] is False
     assert details["projects"][1]["missing_workers"]
+
+
+def test_f11_source_compose_new_service_requires_fresh_review(tmp_path):
+    root=study(tmp_path)
+    altered=tmp_path/"compose.yaml"
+    source=COMPOSE.read_text(encoding="utf8")
+    assert "\nvolumes:\n" in source
+    altered.write_text(source.replace(
+        "\nvolumes:\n",
+        "\n  unknown_production_worker:\n"
+        "    image: day-trader-india-paper:stage7\n"
+        "\nvolumes:\n"),encoding="utf8")
+    with pytest.raises(ParallelWorkerError,
+                       match="PRODUCTION_SERVICE_REQUIRES_IMAGE_ISOLATION"):
+        plan(root,altered)
