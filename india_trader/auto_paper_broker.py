@@ -316,6 +316,35 @@ class LocalPaperBroker:
             if blocks_new_buy(self.state, order.get("ticker")):
                 self.cancel(order, now, "UNRESOLVED_EOD_RISK_BLOCKS_BUY_FILL")
                 return None
+        from .strategy_contracts import CANDIDATES
+        gemini_orb = (
+            order["side"] == "BUY" and
+            self.state.get("account_kind") != "OVERNIGHT_PAPER" and
+            order.get("strategy_version") == CANDIDATES["intraday"])
+        if gemini_orb:
+            # Expiry is a property of the authorized signal, so enforce it
+            # before validating the quote. A stale quote after the five-minute
+            # window must cancel the order cleanly rather than raising a quote
+            # freshness error and leaving an expired BUY pending.
+            from .core import IST
+            if (not isinstance(now, datetime) or now.tzinfo is None or
+                    now.utcoffset() is None):
+                raise ValueError("ORB_FILL_CLOCK_UNVERIFIED")
+            try:
+                expires_at = datetime.fromisoformat(order["expires_at"])
+                submitted_at = datetime.fromisoformat(order["submitted_at"])
+                if (expires_at.tzinfo is None or
+                        submitted_at.tzinfo is None):
+                    raise ValueError("ORB_PAPER_SIGNAL_CLOCK_UNVERIFIED")
+                now_local = now.astimezone(IST)
+                if (expires_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST) > now_local or
+                        now_local >= expires_at.astimezone(IST)):
+                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
+            except (ValueError, TypeError, KeyError):
+                self.cancel(order, now, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
+                return None
         strict_intraday = self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD")
         if strict_intraday:
             if quote.get("ticker") != order["ticker"] or quote.get("provider") not in ("UPSTOX", "FYERS"):
@@ -387,31 +416,12 @@ class LocalPaperBroker:
             return None
         # Stage 4: candidate intraday ORB needs fresh session, current quote,
         # Nifty 500 -1.5% guard, per-ticker/day proof and marked risk caps.
-        from .strategy_contracts import CANDIDATES
-        gemini_orb = (
-            order["side"] == "BUY" and
-            self.state.get("account_kind") != "OVERNIGHT_PAPER" and
-            order.get("strategy_version") == CANDIDATES["intraday"])
         if gemini_orb:
             from .orb_gemini import (
                 entry_quote as orb_quote, risk_room as orb_room)
             from .market_session_runtime import current_window
-            from .market_scanner import session as nse_session
             root = self.settings.get("session_root", ".")
             now_local = now.astimezone(IST)
-            try:
-                expires_at = datetime.fromisoformat(order["expires_at"])
-                submitted_at = datetime.fromisoformat(order["submitted_at"])
-                if (expires_at.tzinfo is None or
-                        submitted_at.tzinfo is None or
-                        expires_at.astimezone(IST).date() != now_local.date() or
-                        submitted_at.astimezone(IST).date() != now_local.date() or
-                        submitted_at.astimezone(IST) > now_local or
-                        now_local >= expires_at.astimezone(IST)):
-                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
-            except (ValueError, TypeError, KeyError) as exc:
-                self.cancel(order, now_local, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
-                return None
             proof = current_window(now_local.date(), root=root, now=now_local)
             if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
                 order["pending_reason"] = "ORB_NORMAL_NSE_PROOF_REQUIRED"

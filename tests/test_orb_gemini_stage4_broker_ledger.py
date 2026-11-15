@@ -149,7 +149,12 @@ class BrokerPaperLedgerRegressions(TestCase):
         self.assertEqual(
             len([e for e in state["events"]
                  if e["kind"] == "SIMULATED_FILL"]), 1)
-        self.assertEqual(state["cash_inr"], 89850.0)
+        self.assertEqual(state["cash_inr"], 89837.35)
+        fill_event = next(event for event in state["events"]
+                          if event["kind"] == "SIMULATED_FILL")
+        self.assertEqual(fill_event["charges"]["total_inr"], 12.65)
+        self.assertEqual(fill_event["stage5_execution_fee_policy"],
+                         "upstox-nse-cash-2026-03-v1")
 
     def test_stale_live_index_never_mutates_cash_or_positions(self):
         state = ledger()
@@ -187,6 +192,22 @@ class BrokerPaperLedgerRegressions(TestCase):
                          ["SUBMITTED", "CANCELLED"])
         self.assertEqual(state["events"][-1]["reason"],
                          "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
+
+    def test_naive_fill_clock_does_not_mutate_orb_order(self):
+        state = ledger()
+        broker = LocalPaperBroker(state, settings())
+        submitted = broker.submit(order(), AT)
+        with self.source_patches():
+            with self.assertRaisesRegex(ValueError, "ORB_FILL_CLOCK_UNVERIFIED"):
+                broker.fill(
+                    submitted, AT.replace(tzinfo=None), quote(), 10000,
+                    "2026-11-16T09:35:00+05:30")
+        self.assertEqual(submitted["status"], "PENDING")
+        self.assertEqual(submitted["filled_quantity"], 0)
+        self.assertEqual(state["cash_inr"], 100000.0)
+        self.assertEqual(state["positions"], [])
+        self.assertEqual([event["kind"] for event in state["events"]],
+                         ["SUBMITTED"])
 
     def test_replaced_nightly_watchlist_never_changes_existing_order(self):
         state = ledger()
