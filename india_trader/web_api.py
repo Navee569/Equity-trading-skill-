@@ -124,6 +124,15 @@ def create_app(root=None, token=None, frontend_dist=None):
     def overview():
         return snapshot(root)
 
+    @app.get("/api/strategy-comparison", dependencies=[Depends(authorize)])
+    def strategy_comparison():
+        # Point 7 is strictly read-only. A separate operator-configured
+        # F11 report directory is used; the browser cannot pass arbitrary
+        # filesystem paths. No raw order journals or broker secrets leave
+        # the server, and it never triggers a study or trading worker.
+        from .gemini_dashboard_review import latest_review
+        return latest_review()
+
     @app.get("/api/market/next-session", dependencies=[Depends(authorize)])
     def next_nse_cash_session(refresh: bool = False):
         # Separate bounded, cached lookup: never block the 5-second SSE stream
