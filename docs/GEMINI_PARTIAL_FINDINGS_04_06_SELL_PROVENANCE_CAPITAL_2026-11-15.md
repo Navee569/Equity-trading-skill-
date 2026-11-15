@@ -147,3 +147,7 @@ unrecoverable evidence gaps and must remain incomplete.
 Codex should also run `tests/test_partial_04_06_exit_provenance_capital.py`
 to exercise the new six-original-journal exporter and original source
 crosschecks, then verify the exporter against real saved paper ledgers.
+
+### Exact six-original-ledger coverage gate
+
+The capital auditor will not certify any profile unless the independent signed archive retains **all three original paper ledgers** for that profile (intraday, swing, positional), identified by their original strategy-version fields. An empty original ledger is itself evidence and cannot be omitted. A normalized set of the fills alone is incomplete. Duplicate originals per sleeve or a source event linked to the wrong sleeve is rejected. Both baseline and Gemini profiles must satisfy the gate independently; the original journal itself is separately verified against its signed SHA256.
