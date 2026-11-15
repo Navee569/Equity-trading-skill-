@@ -891,16 +891,24 @@ def audit_replayed_buy_signals(data, generated, evidence):
                     except ValueError as exc:
                         raise HistoricalSignalError(
                             "ARCHIVED_GEMINI_ORB_BUY_FAILED_ORIGINAL_QUOTE_GATE") from exc
-                incomplete.append({
-                    **metadata,
-                    "reason":(
-                        "BASELINE_INTRADAY_1MIN_AI_AND_FINAL_ENTRY_GATES_UNAUDITED"
-                        if label=="baseline" else
-                        "GEMINI_INTRADAY_QUOTE_READINESS_MACRO_1MIN_AND_RISK_GATES_UNAUDITED"
-                        if archive_quote.get("entry_ready") is not True else
-                        "GEMINI_INTRADAY_MACRO_1MIN_AND_FINAL_RISK_GATES_UNAUDITED"),
-                    "price_only_or_initial_quote_validation_is_not_entry_proof":True,
-                })
+                from .gemini_historical_buy_gate_audit import check_entry_trace
+                gate_evidence=check_entry_trace(
+                    data,row,candidate,archive_quote,label=label)
+                if gate_evidence["status"]==(
+                        "SIGNED_ORIGINAL_DECISION_CHAIN_NUMERICALLY_RECHECKED"):
+                    matched.append({
+                        **metadata,
+                        "status":"SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED",
+                        "original_entry_proof":gate_evidence,
+                        "full_order_execution_independently_verified":False,
+                    })
+                else:
+                    incomplete.append({
+                        **metadata,
+                        "reason":gate_evidence["status"],
+                        "baseline_ai_or_gemini_macro_1min_risk_still_missing":True,
+                        "full_order_execution_independently_verified":False,
+                    })
                 continue
             # Next-session overnight quote and as-of research are both
             # verified, but the complete fill-time portfolio cap/terminal
@@ -914,6 +922,11 @@ def audit_replayed_buy_signals(data, generated, evidence):
         "matched_source_signals":matched,
         "not_fully_independent_entry_proof":incomplete,
         "full_order_execution_independently_verified":False,
+        "independently_source_audited_original_entry_gate_count":sum(
+            x.get("status")==
+            "SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED"
+            for x in matched),
+        "unverified_entry_gate_count":len(incomplete),
     }
 
 def validate_replay_against_signed_sources(data, evidence):
