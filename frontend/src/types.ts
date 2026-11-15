@@ -348,8 +348,23 @@ export interface SwingProtectedPosition {
   market_mark_age_seconds?: number | null;
   market_mark_max_age_seconds?: number;
 }
+export interface PaperStrategyContract {
+  strategy_version: string;
+  risk_policy_version?: string;
+  exit_policy_version?: string;
+  cost_policy_version?: string;
+  contract_schema_version?: number;
+}
+export interface PaperStrategyContractSummary {
+  active_contract: PaperStrategyContract;
+  historical_versions: string[];
+  paper_policy_schema_version: number;
+  strategy_switch_performed: boolean;
+}
+
 export interface OvernightAccount {
   portfolio_id: string; valuation_status: string;
+  strategy_contracts?: PaperStrategyContractSummary;
   pending_buy_orders?: number;
   pending_buy_remaining_shares?: number;
   staged_buy_actions?: number;
@@ -552,6 +567,7 @@ export interface Snapshot {
     usage: Record<string, unknown>;
   };
   trading: {
+    strategy_contracts?: PaperStrategyContractSummary | null;
     decision_history?: PaperDecision[];
     sector_coverage?: { status: string; mapped_count: number; unmapped_signals: string[] };
     positions: Position[];
