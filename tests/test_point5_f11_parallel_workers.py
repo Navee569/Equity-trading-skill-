@@ -49,7 +49,7 @@ def test_f11_sandbox_has_immutable_manifest_binding_and_no_auto_workers(tmp_path
     root=study(tmp_path)
     marker=json.loads((root/"parallel-paper-study.json").read_text())
     assert marker["mode"]=="PAPER_ONLY"
-    assert marker["workers_started"] is False
+    assert marker["workers_started_during_preparation"] is False
     assert len(marker["manifest_sha256"])==64
     before=hashes(root)
     inspected,manifest=verified_study(root)
