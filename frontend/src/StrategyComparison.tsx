@@ -19,6 +19,11 @@ function money(value: number | null | undefined): string {
       maximumFractionDigits: 2,
     }).format(value);
 }
+function configuredMoney(value: unknown): string {
+  if (value == null || value === '') return '—';
+  const parsed=Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? money(parsed) : '—';
+}
 function dateTime(value: string | null | undefined): string {
   if (!value) return 'No recorded observation';
   const stamp = new Date(value);
@@ -87,6 +92,15 @@ function CurrentSafety({ data }: { data: Snapshot }) {
         <strong>{snapshotStale ? 'STATUS STALE' : statusLabel(data.providers.stream_status)}</strong>
         <small>Transport connected does not establish executable quote depth</small></div>
     </div>
+    <h3 className="comparison-subtitle">Saved intraday paper risk limits</h3>
+    <div className="comparison-risk-budget">
+      <div><span>Maximum open positions</span><strong>{data.settings.paper?.max_open_positions ?? '—'}</strong></div>
+      <div><span>Maximum one-trade loss</span><strong>{configuredMoney(data.settings.paper?.risk_limits.max_loss_per_trade_inr)}</strong></div>
+      <div><span>Daily loss limit</span><strong>{configuredMoney(data.settings.paper?.risk_limits.max_daily_loss_inr)}</strong></div>
+      <div><span>Portfolio exposure cap</span><strong>{data.settings.paper?.max_portfolio_exposure_pct == null ? '—' : `${data.settings.paper.max_portfolio_exposure_pct}%`}</strong></div>
+      <div><span>Sector exposure cap</span><strong>{data.settings.paper?.max_sector_exposure_pct == null ? '—' : `${data.settings.paper.max_sector_exposure_pct}%`}</strong></div>
+    </div>
+    <p className="hint">These limits come from last-read saved intraday paper settings. A worker may require a restart before changed settings take effect. Overnight accounts have their own separate strategy risk policies.</p>
     <div className="comparison-sleeve-grid">
       {positions.map(({horizon,label,mark,account,unknownMark,protection,protectionUnverified}) =>
         <article key={horizon} className="comparison-sleeve">
