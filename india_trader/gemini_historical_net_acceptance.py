@@ -184,8 +184,13 @@ def assess(research, *, independent_fee_tariffs_verified=False,
             (research.get("independent_sell_causality") or {}).get(
                 "status") == "ALL_SELL_DECISION_CHAINS_RECONSTRUCTED"),
         "all_independent_buy_entry_gates": False,
+        "signed_effective_dated_broker_tariff_source": (
+            comp.get("fee_tariff_scenario") ==
+            "SIGNED_DATE_SPECIFIC_TARIFF_MODEL_NOT_CONTRACT_NOTE_RECONCILED"),
         "actual_date_specific_broker_costs": (
-            independent_fee_tariffs_verified is True),
+            independent_fee_tariffs_verified is True and
+            comp.get("fee_tariff_scenario") ==
+            "SIGNED_DATE_SPECIFIC_TARIFF_MODEL_NOT_CONTRACT_NOTE_RECONCILED"),
         "issuer_authenticity_outside_reviewer_hashes": (
             issuer_authenticity_verified is True),
         "statistical_plan_registered_before_holdout": (
@@ -279,12 +284,24 @@ def assess(research, *, independent_fee_tariffs_verified=False,
                 conservative["gemini_net_return_pct"]>0 and
                 standard["paired_bootstrap"].get(
                     "simultaneous_lower_daily_pct_points",float("-inf"))>0)
-            if len(_window(base,"gemini",h,low,high))<60:
+            partition={
+                "VALIDATION_2024":"INTRADAY_VALIDATION_2024",
+                "LOCKED_2025_2026":"INTRADAY_LOCKED_2025_2026",
+                "OOS_2016_2020":"OOS_2016_2020",
+                "LOCKED_2021_2026":"LOCKED_2021_2026",
+            }[period]
+            structural=all(
+                base[profile]["chronological_partitions"]
+                    [partition]["structurally_covered_against_supplied_calendar"]
+                is True for profile in ("baseline","gemini"))
+            if not structural or len(_window(base,"gemini",h,low,high))<60:
                 passed=False
             statistical_pass &= passed
             detail[period]={
                 "statistics_meet_conservative_reference_rule":passed,
-                "period_source_coverage_verified":False,
+                "period_source_coverage_verified": bool(
+                    structural and gate["source_coverage"] and
+                    gate["source_to_replay_values"]),
                 "scenarios":scenarios,
             }
         summaries[h]=detail
@@ -293,6 +310,8 @@ def assess(research, *, independent_fee_tariffs_verified=False,
     # historical fee schedules or date-exhaustive locked validation.
     if not statistical_pass:
         blocked.append("CONSERVATIVE_OOS_STATISTICAL_CRITERIA_NOT_MET")
+    if not gate["signed_effective_dated_broker_tariff_source"]:
+        blocked.append("RETROSPECTIVE_2026_FEES_NOT_HISTORICAL_ACCOUNT_CHARGES")
     return {
         "schema":1, "mode":"PAPER_ONLY",
         "status":("EVIDENCE_AND_STATISTICS_GATES_PASSED"
