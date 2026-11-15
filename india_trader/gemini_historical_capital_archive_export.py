@@ -100,14 +100,37 @@ def _original_to_event(label,horizon,source_hash,index,event,order):
         else:
             deny("UNKNOWN_ORIGINAL_PAPER_ORDER_SIDE")
     elif kind=="AMENDED" and side=="BUY":
-        # Earlier paper accounts did not emit a reconstructible AMEND
-        # reservation. No inference from today's final order balance.
-        deny("ORIGINAL_BUY_AMEND_REQUIRES_EXPLICIT_SNAPSHOT")
+        frozen=event.get("stage5_original_amended_reservation")
+        if (not isinstance(frozen,dict) or digest(frozen) != event.get(
+                "stage5_original_amended_reservation_sha256") or
+                frozen.get("order_id") != order["id"]):
+            deny("ORIGINAL_BUY_AMEND_REQUIRES_EXPLICIT_SNAPSHOT")
+        derived={
+            "kind":"AMEND",
+            "quantity_remaining":frozen["remaining_quantity"],
+            "limit_price_inr":frozen["max_fill_price_inr"],
+            "reserve_inr":frozen["reserved_inr"],
+        }
     elif kind=="EXPIRED" and side=="BUY":
-        deny("ORIGINAL_BUY_EXPIRY_REQUIRES_EXPLICIT_RELEASE_SNAPSHOT")
+        frozen=event.get("stage5_original_cancelled_reservation")
+        if (not isinstance(frozen,dict) or digest(frozen) != event.get(
+                "stage5_original_cancelled_reservation_sha256")):
+            deny("ORIGINAL_BUY_EXPIRY_REQUIRES_EXPLICIT_RELEASE_SNAPSHOT")
+        derived={
+            "kind":"EXPIRE", "reason":frozen["reason"],
+            "released_inr":frozen["released_inr"],
+        }
+    elif kind=="REJECTED" and side=="BUY":
+        reasons=event.get("reasons")
+        if (not isinstance(reasons,list) or not reasons or
+                any(not isinstance(x,str) or not x for x in reasons) or
+                order.get("reserved_inr") not in (0,0.0,"0","0.00")):
+            deny("REJECTED_PAPER_BUY_WITH_UNVERIFIED_ZERO_RESERVATION")
+        derived={"kind":"REJECT","reason":";".join(reasons),
+                 "released_inr":0}
     else:
-        # Proposal rejections before any reservation and informational
-        # ENTRY_INVALIDATED messages do not change booked capital.
+        # Informational ENTRY_INVALIDATED and non-reserving SELL SUBMITTED
+        # events are not booked BUY cash events.
         return None
     return {
         "at":event["at"],"profile":label,"horizon":horizon,
