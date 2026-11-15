@@ -93,7 +93,9 @@ def test_positional_gate_counts_only_completed_source_batch_evidence():
                 "month":month,"batch_id":label+str(i)+"batch-provenance",
                 "source_date":raw_day,
                 "source_generated_at":raw_day+"T18:05:00+05:30",
-                "settled_at":raw_day+"T18:10:00+05:30",
+                "settled_at":month+"-21T10:00:00+05:30",
+                "settlement_session":month+"-21",
+                "action_count":1,
                 "status":"SETTLED",
                 "strategy_version":vers["positional"],
                 "source_review_type":(
