@@ -58,6 +58,7 @@ def fixture(directory, *, timestamp=TIMESTAMP):
                 "marked_equity_inr": ALLOCATION[h],
                 "open_positions": 0,
                 "completed_flat_to_flat_trades_with_proof": 0,
+                "completed_positional_review_months": [] if h=="positional" else None,
                 "closed_trades": 0,
                 "legacy_closed_trades_excluded_from_candidate_sample": 0,
                 "suspicious_sub_two_minute_exit_details": [],
@@ -186,6 +187,15 @@ def test_forged_strategy_version_rejected_after_rehash(tmp_path):
     report=json.loads(summary.read_text())
     report["source_capture_sha256"]=sha256(capture.read_bytes()).hexdigest()
     save(summary,report)
+    assert latest(tmp_path)["status"]=="SOURCE_UNAVAILABLE"
+
+
+def test_sample_milestone_cannot_claim_trades_not_in_observation(tmp_path):
+    _,file=fixture(tmp_path)
+    data=json.loads(file.read_text())
+    data["sample_progress"]["gemini"]["swing"]["count"]=40
+    data["sample_progress"]["gemini"]["swing"]["sample_gate_met"]=True
+    save(file,data)
     assert latest(tmp_path)["status"]=="SOURCE_UNAVAILABLE"
 
 
