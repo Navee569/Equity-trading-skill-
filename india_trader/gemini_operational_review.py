@@ -208,6 +208,8 @@ def research_funnel(research, horizon, *, now=None):
             score=score_value(raw.get("rank_score"))
             if score is None:
                 score=score_value(raw.get("momentum_score"))
+            if score is None:
+                score=score_value(raw.get("score"))
             rank=raw.get("rank",raw.get("momentum_rank"))
             if (ticker in seen or type(rank) is not int or
                     rank!=index or not ticker.endswith(".NS") or
