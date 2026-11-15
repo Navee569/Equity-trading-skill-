@@ -145,6 +145,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         raise MomentumError("NIFTY500_BENCHMARK_SOURCE_UNVERIFIED")
     index_bars = index_doc["bars"]
     histories = {}
+    history_providers = {}
     missing = {}
     for ticker in symbols:
         try:
@@ -153,6 +154,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
                     doc.get("provider") not in ("UPSTOX", "FYERS", "NSE")):
                 raise MomentumError("NONBROKER_DAILY_HISTORY_UNVERIFIED")
             histories[ticker] = doc["bars"]
+            history_providers[ticker] = doc["provider"]
         except (KeyError, TypeError, ValueError, OSError, IndexError) as exc:
             missing[ticker] = type(exc).__name__
     # No guessed/mixed source days. An incomplete symbol cannot be allowed as
@@ -188,6 +190,9 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     result = momentum_report(as_of, symbols, histories, index_bars, flags,
                              positions, paper_snapshot["cash"], clock,
                              reserved_cash=paper_snapshot.get("reserved_cash", 0))
+    for ticker, metadata in result.get("source_quality", {}).items():
+        if ticker in history_providers and isinstance(metadata, dict):
+            metadata["provider"] = history_providers[ticker]
     result["missing_history"] = missing
     result["verified_history_count"] = len(histories) - len(
         [name for name in histories if name not in symbols])
