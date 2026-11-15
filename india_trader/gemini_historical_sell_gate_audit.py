@@ -164,7 +164,10 @@ def check_exit_trace(data, row, label, position, source_candidates,\n           
                 mode == "QUOTE_STOP"):
             atr = entry_signal.get("atr14")
             if atr is not None:
-                expected = original_entry - 2 * money(atr)
+                # Live catastrophe is 5 ATR; the 2 ATR entry stop is a
+                # separate nominal risk reference and must not be treated
+                # as the intraday protective execution threshold.
+                expected = original_entry - 5 * money(atr)
         elif label == "gemini" and row["horizon"] == "positional" and (
                 mode == "QUOTE_STOP"):
             expected = original_entry * Decimal(".80")
