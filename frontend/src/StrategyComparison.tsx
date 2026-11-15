@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { strategyComparison } from './api';
+import './StrategyComparison.css';
 import type {
   ComparisonHorizon, ComparisonProfile, Snapshot,
   StrategyComparisonReview,
@@ -35,7 +36,7 @@ function CurrentSafety({ data }: { data: Snapshot }) {
   const positions = HORIZONS.map((horizon) => {
     const mark = data.live_pnl?.[horizon];
     const isOvernight = horizon !== 'intraday';
-    const overnight = isOvernight ? data.overnight?.[horizon] : undefined;
+    const overnight = horizon === 'intraday' ? undefined : data.overnight?.[horizon];
     const account = overnight?.account;
     const protection = horizon === 'swing' ? account?.swing_protection :
       horizon === 'positional' ? account?.positional_protection : undefined;
