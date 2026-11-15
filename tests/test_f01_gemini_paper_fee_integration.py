@@ -193,7 +193,8 @@ def test_mixed_legacy_and_stage5_fills_same_order_fail_closed():
     assert len(doc["events"]) == 1
 
 
-def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
+@pytest.mark.parametrize("holding_seconds",[90,180])
+def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs(holding_seconds):
     """True submit -> fill -> portfolio P&L, mocking only strategy eligibility."""
     from unittest.mock import patch
     from india_trader.paper_lifecycle import _blank
@@ -254,7 +255,7 @@ def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
     original_entry_fee = bought["fee_inr"]
     assert ledger["positions"][0]["quantity"] == 10
 
-    sell_clock = AT + timedelta(minutes=3)
+    sell_clock = AT + timedelta(seconds=holding_seconds)
     sell = broker.submit({
         "id": "stage5-sell", "ticker": "TEST.NS", "side": "SELL",
         "quantity": 10, "reserved_inr": 0.0,
@@ -280,7 +281,7 @@ def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
     assert closed["opened_at"]==AT.isoformat()
     assert closed["source_strategy"]=="positional"
     assert closed["exit_order_id"]==sell["id"]
-    assert closed["holding_duration_seconds"]==180
+    assert closed["holding_duration_seconds"]==holding_seconds
     assert closed["holding_duration_verified"] is True
     assert closed["remaining_shares_after_exit"]==0
     assert closed["reason"]=="EOD_STRUCTURAL_STOP"
