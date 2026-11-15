@@ -1,0 +1,130 @@
+"""Check normalized capital events against *all* source paper-journal bytes.
+
+This adds source completeness to the arithmetic auditor: a signed,
+internally consistent subset of event rows cannot prove that a cancelled
+BUY or third-sleeve reservation was never omitted. Originals remain local.
+"""
+from __future__ import annotations
+
+import json
+
+from .gemini_point3_provenance import digest, safe_path
+from .gemini_historical_shared_capital_audit import CapitalTraceError
+
+
+def verify_original_journal_events(data, events):
+    if not events:
+        return {
+            "status": "NO_SOURCE_EVENT_ROWS_TO_CROSSCHECK",
+            "original_paper_event_completeness_verified": False,
+        }
+    documents = data.archive.documents.get("CAPITAL_EVENT_TRACE", [])
+    root = getattr(data.archive, "root", None)
+    if root is None or not documents:
+        return {
+            "status": "ORIGINAL_PAPER_JOURNAL_FILES_NOT_AVAILABLE",
+            "original_paper_event_completeness_verified": False,
+        }
+    raw = {}
+    for document in documents:
+        receipt = document["receipt"]
+        issuer = document["issuer_raw_sha256"]
+        path = safe_path(root, receipt["original_raw_path"])
+        try:
+            original = json.loads(path.read_text(encoding="utf8"))
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise CapitalTraceError("RAW_CAPITAL_JOURNAL_IS_NOT_JSON") from exc
+        if (not isinstance(original, dict) or
+                original.get("mode") != "PAPER_ONLY" or
+                original.get("orders_possible") is not False or
+                not isinstance(original.get("events"), list) or
+                not isinstance(original.get("orders"), list)):
+            raise CapitalTraceError("RAW_CAPITAL_JOURNAL_NOT_A_PAPER_LEDGER")
+        if issuer in raw:
+            raise CapitalTraceError("ORIGINAL_CAPITAL_JOURNAL_REUSED_UNDER_TWO_RECEIPTS")
+        orders = {o["id"]:o for o in original["orders"]
+                  if isinstance(o, dict) and isinstance(o.get("id"), str)}
+        if len(orders) != len(original["orders"]):
+            raise CapitalTraceError("RAW_CAPITAL_JOURNAL_HAS_DUPLICATE_ORDERS")
+        raw[issuer] = (original["events"], orders)
+    used = set()
+    used_source_hashes = set()
+    for event in events:
+        sha = event.get("original_packet_sha256")
+        if sha not in raw:
+            raise CapitalTraceError("EVENT_NOT_BOUND_TO_ORIGINAL_PAPER_LEDGER")
+        index = event.get("source_event_index")
+        if type(index) is not int or index < 0:
+            return {
+                "status": "MISSING_ORIGINAL_JOURNAL_EVENT_INDEX",
+                "original_paper_event_completeness_verified": False,
+            }
+        original_events, orders = raw[sha]
+        if index >= len(original_events) or (sha,index) in used:
+            raise CapitalTraceError("DUPLICATED_OR_OUT_OF_RANGE_ORIGINAL_EVENT")
+        source = original_events[index]
+        if (not isinstance(source,dict) or
+                event.get("source_event_sha256") != digest(source)):
+            raise CapitalTraceError("SOURCE_EVENT_SHA256_NOT_IN_ORIGINAL_JOURNAL")
+        raw_order_id = event["order_id"].split("|",2)[-1]
+        order = orders.get(raw_order_id)
+        if (order is None or source.get("order_id") != raw_order_id or
+                source.get("ticker") != event["ticker"] or
+                source.get("at") != event["at"]):
+            raise CapitalTraceError("SOURCE_ORDER_OR_EVENT_TIMESTAMP_NOT_IDENTICAL")
+        translate = {
+            "PLACE":"SUBMITTED", "AMEND":"AMENDED",
+            "CANCEL":"CANCELLED", "EXPIRE":"EXPIRED",
+            "REJECT":"REJECTED", "BUY_FILL":"SIMULATED_FILL",
+            "SELL_FILL":"SIMULATED_FILL",
+        }
+        if (source.get("kind") != translate[event["kind"]] or
+                order.get("side") != (
+                    "SELL" if event["kind"] == "SELL_FILL" else "BUY")):
+            raise CapitalTraceError("ORIGINAL_JOURNAL_EVENT_TYPE_OR_SIDE_CHANGED")
+        if event["kind"] in ("BUY_FILL","SELL_FILL","PLACE") and (
+                source.get("quantity") != event["quantity"]):
+            raise CapitalTraceError("ORIGINAL_ORDER_OR_FILL_QUANTITY_CHANGED")
+        if event["kind"] == "PLACE":
+            frozen = source.get("stage5_original_order_reservation")
+            if (not isinstance(frozen,dict) or
+                    digest(frozen) != source.get(
+                        "stage5_original_order_reservation_sha256") or
+                    frozen.get("reserved_inr") != order.get("original_reserved_inr",
+                        frozen.get("reserved_inr"))):
+                raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_SUBMIT_SNAPSHOT")
+        if event["kind"] in ("CANCEL","EXPIRE"):
+            frozen = source.get("stage5_original_cancelled_reservation")
+            if (not isinstance(frozen,dict) or
+                    digest(frozen) != source.get(
+                        "stage5_original_cancelled_reservation_sha256")):
+                raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_RELEASE_SNAPSHOT")
+        used.add((sha,index))
+        used_source_hashes.add(sha)
+    # Every original BUY reserve, its changes and releases, and every
+    # executed SELL must be represented; a subset signature is insufficient.
+    for sha in used_source_hashes:
+        events_original, orders = raw[sha]
+        for idx, event in enumerate(events_original):
+            if not isinstance(event,dict):
+                raise CapitalTraceError("MALFORMED_ORIGINAL_SOURCE_EVENT")
+            order = orders.get(event.get("order_id"))
+            if order is None:
+                continue
+            is_reserved_buy = (
+                order.get("side")=="BUY" and
+                event.get("kind") in (
+                    "SUBMITTED","AMENDED","CANCELLED","EXPIRED",
+                    "SIMULATED_FILL"))
+            is_executed_sell = (
+                order.get("side")=="SELL" and
+                event.get("kind")=="SIMULATED_FILL")
+            if (is_reserved_buy or is_executed_sell) and (sha,idx) not in used:
+                raise CapitalTraceError("ORIGINAL_PAPER_ORDER_EVENT_OMITTED")
+    return {
+        "status": "EVERY_ORIGINAL_RESERVATION_AND_FILL_EVENT_ACCOUNTED_FOR",
+        "original_paper_event_completeness_verified": True,
+        "original_journals_crosschecked": len(used_source_hashes),
+        "raw_event_rows_linked": len(used),
+        "broker_issued_executions_verified": False,
+    }
