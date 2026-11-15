@@ -208,6 +208,19 @@ def observe(record):
                            at.isoformat())
                 for h in HORIZONS}
         series.append({"as_of":at.isoformat(),"profiles":summary})
+    # A completed historical monthly review cannot disappear during a
+    # later append-only observation. A source batch-truncation or replacement
+    # must be reported rather than silently resetting milestone progress.
+    for label in VERSIONS:
+        previously=set()
+        for point in series:
+            months=point["profiles"][label]["positional"][
+                "completed_positional_review_months"]
+            if months is None:
+                continue
+            if not previously.issubset(set(months)):
+                raise ObservationError("COMPLETED_MONTHLY_REVIEW_HISTORY_REGRESSED")
+            previously=set(months)
     current = series[-1]["profiles"]
     if "monthly_rebalances" in record:
         declared=record["monthly_rebalances"]
