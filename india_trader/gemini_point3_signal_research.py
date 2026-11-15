@@ -1042,7 +1042,10 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
         "independently_matched_archived_buy_fills":matched,
         "independent_sell_causality":exit_audit,
         "baseline_vs_gemini_fill_comparison":(
-            compare(paper_tape) if evidence is not None else None),
+            compare(paper_tape, signed_historical_tariffs=(
+                __import__("india_trader.gemini_historical_tariffs",
+                    fromlist=["source_for_archive"]).source_for_archive(archive)
+            )) if evidence is not None else None),
         "comparison_readiness":(
             "NO_EXECUTION_TAPE_PROVIDED_SIGNALS_ONLY_NO_RETURNS"
             if evidence is None else
