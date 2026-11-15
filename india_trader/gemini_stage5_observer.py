@@ -15,6 +15,7 @@ import json
 from .core import IST
 from .gemini_costs_stage5 import D, rup
 from .strategy_contracts import LEGACY, CANDIDATES
+from .gemini_stage5_monthly_proof import validate as validate_months, MonthlyProofError
 
 TARGETS = {"intraday": 100, "swing": 40, "positional": 3}
 VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
@@ -35,7 +36,7 @@ def _stamp(value):
     raise ObservationError("UNVERIFIED_OBSERVATION_TIMESTAMP")
 
 
-def _account(row, version, amount, horizon):
+def _account(row, version, amount, horizon, as_of=None):
     if not isinstance(row, dict) or row.get("mode") != "PAPER_ONLY" or (
             row.get("orders_possible") is not False or
             row.get("active_strategy_version") != version):
@@ -75,7 +76,10 @@ def _account(row, version, amount, horizon):
     historical_total_net = Decimal(0)
     legacy_closed_trades = 0
     fast = []
+    fast_details = []
     unknown_holding_duration = []
+    unverified_completion = []
+    completed_cycles = 0
     for trade in row["trades"]:
         if not isinstance(trade, dict):
             raise ObservationError("BAD_CLOSED_TRADE")
@@ -91,25 +95,67 @@ def _account(row, version, amount, horizon):
             continue
         closed += 1
         total_net += result
-        if "opened_at" in trade:
+        remaining = trade.get("remaining_shares_after_exit")
+        if type(remaining) is int and remaining >= 0:
+            if remaining == 0:
+                completed_cycles += 1
+        else:
+            # Historical rows are SELL fragments, not necessarily finished
+            # flat-to-flat trades. They must not count towards sample gates.
+            unverified_completion.append(trade.get("ticker", "UNKNOWN"))
+        opened = trade.get("opened_at")
+        source = trade.get("source_strategy")
+        if source is not None and source != horizon:
+            raise ObservationError("CLOSED_TRADE_ACCOUNT_STRATEGY_MISMATCH")
+        if opened is not None:
             seconds = (_stamp(trade["closed_at"]) -
-                       _stamp(trade["opened_at"])).total_seconds()
+                       _stamp(opened)).total_seconds()
             if seconds < 0:
                 raise ObservationError("TRADING_TIME_REVERSED")
-            if seconds <= 120 and trade.get("source_strategy") in ("swing", "positional"):
+            recorded_duration = trade.get("holding_duration_seconds")
+            if recorded_duration is not None and (
+                    abs(D(recorded_duration) - Decimal(str(seconds))) >
+                    Decimal("0.000001")):
+                raise ObservationError("RECORDED_TRADE_HOLDING_DURATION_CONFLICT")
+            if trade.get("holding_duration_verified") is True and (
+                    recorded_duration is None):
+                raise ObservationError("MISSING_VERIFIED_TRADE_DURATION")
+            if seconds <= 120 and horizon in ("swing", "positional"):
                 fast.append(trade.get("ticker", "UNKNOWN"))
+                fast_details.append({
+                    "ticker":trade.get("ticker", "UNKNOWN"),
+                    "holding_duration_seconds":seconds,
+                    "exit_reason":trade.get("reason"),
+                    "exit_order_id":trade.get("exit_order_id"),
+                    "remaining_shares_after_exit":remaining,
+                    "original_position_open_verified":True,
+                })
         elif horizon in ("swing", "positional"):
-            # Existing trade rows may omit opening timestamp; missing
-            # evidence is not proof that a premature sell did not occur.
             unknown_holding_duration.append(trade.get("ticker", "UNKNOWN"))
+    month_proofs = None
+    if horizon == "positional":
+        proof_rows = row.get("monthly_review_evidence")
+        if proof_rows is not None:
+            try:
+                month_proofs = validate_months(
+                    proof_rows,
+                    "baseline" if version == LEGACY["positional"] else "gemini",
+                    as_of)
+            except MonthlyProofError as exc:
+                raise ObservationError(
+                    "INVALID_SOURCE_BATCH_MONTHLY_REVIEW_RECEIPT") from exc
     return {"cash_inr":float(rup(cash)), "marked_equity_inr":float(net),
             "open_positions":len(row["positions"]), "closed_trades":closed,
+            "completed_flat_to_flat_trades_with_proof":completed_cycles,
+            "unverifiable_closed_trade_completion":unverified_completion,
+            "completed_positional_review_months":month_proofs,
             "closed_net_pnl_inr":float(rup(total_net)),
             "historical_all_versions_net_pnl_inr":float(rup(historical_total_net)),
             "legacy_closed_trades_excluded_from_candidate_sample":legacy_closed_trades,
             "net_expectancy_inr":float(rup(total_net/closed)) if closed else None,
             "sector_exposure_inr": {k:float(rup(v)) for k,v in sector_exposure.items()},
             "suspicious_sub_two_minute_overnight_exits": fast,
+            "suspicious_sub_two_minute_exit_details": fast_details,
             "unverifiable_holding_period_trades": unknown_holding_duration}
 
 
@@ -151,31 +197,44 @@ def observe(record):
             if not isinstance(accounts, dict) or set(accounts) != set(HORIZONS):
                 raise ObservationError("MISSING_PARALLEL_SLEEVE")
             summary[label] = {
-                h:_account(accounts[h], expected[h], D(sleeves[h]), h)
+                h:_account(accounts[h], expected[h], D(sleeves[h]), h,
+                           at.isoformat())
                 for h in HORIZONS}
         series.append({"as_of":at.isoformat(),"profiles":summary})
     current = series[-1]["profiles"]
+    if "monthly_rebalances" in record:
+        declared=record["monthly_rebalances"]
+        if (not isinstance(declared, dict) or
+                set(declared)!=set(VERSIONS) or
+                any(declared[label] !=
+                    current[label]["positional"]["completed_positional_review_months"]
+                    for label in VERSIONS)):
+            raise ObservationError(
+                "MONTHLY_REBALANCE_SUMMARY_NOT_DERIVED_FROM_SOURCE_BATCHES")
     progress = {}
     for label in VERSIONS:
         progress[label] = {}
         for horizon in HORIZONS:
             result=current[label][horizon]
-            n=result["closed_trades"]
-            months = None
-            if horizon == "positional":
-                proof = record.get("monthly_rebalances", {}).get(label)
-                if isinstance(proof, list) and all(
-                        isinstance(m, str) and len(m) == 7 and m[4] == "-"
-                        for m in proof) and proof == sorted(set(proof)):
-                    months = len(proof)
+            n=result["completed_flat_to_flat_trades_with_proof"]
+            proof=result["completed_positional_review_months"]
+            months=len(proof) if proof is not None else None
             progress[label][horizon]={
                 "count":months if horizon=="positional" else n,
                 "target":TARGETS[horizon],
-                "sample_gate_met":(months is not None and months>=TARGETS[horizon])
-                                   if horizon=="positional" else n>=TARGETS[horizon],
+                "sample_gate_met":(
+                    months is not None and months>=TARGETS[horizon]
+                    if horizon=="positional" else n>=TARGETS[horizon]),
+                "observation_basis":(
+                    "GEMINI_COMPLETED_MONTHLY_BATCHES"
+                    if horizon=="positional" and label=="gemini" else
+                    "BASELINE_DISTINCT_MONTHS_WITH_COMPLETED_WEEKLY_BATCH"
+                    if horizon=="positional" else
+                    "COMPLETE_FLAT_TO_FLAT_PAPER_POSITION_CYCLES"),
+                "sell_fill_rows_observed":result["closed_trades"],
                 "equity_inr":result["marked_equity_inr"],
-                "remark":("POSITIONAL_GATE_REQUIRES_DISTINCT_MONTHLY_REBALANCE_PROOFS"
-                          if horizon=="positional" else
+                "remark":("NO_INDEPENDENT_SOURCE_PROOF_FOR_POS_MILESTONE"
+                          if horizon=="positional" and months is None else
                           "SAMPLE_SIZE_ONLY_NOT_PROFIT_CERTIFICATION")}
     return {"status":"OBSERVED_PAPER_SNAPSHOTS_NOT_STATISTICALLY_ACCEPTED",
             "mode":"PAPER_ONLY", "separate_parallel_simulations":True,
