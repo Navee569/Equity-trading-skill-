@@ -301,7 +301,7 @@ function PositionRiskPanel({data}: {data: Snapshot}) {
         position.entry_fees_inr>=0 ? position.entry_fees_inr : null;
       const calculation=(stop:number|null)=>{
         if (!usable || stop===null) return null;
-        return Math.max(0,basis-stop)*quantity;
+        return Math.max(0,basis-stop)*quantity + (sourceEntryFees ?? 0);
       };
       return {
         horizon,ticker:position.ticker,quantity,basis,
@@ -323,7 +323,7 @@ function PositionRiskPanel({data}: {data: Snapshot}) {
     </div><span className={'comparison-flag ' + (stale ? 'caution' : '')}>
       {stale ? 'STALE SOURCE SNAPSHOT' : 'Saved source positions'}
     </span></div>
-    <p className="hint">Estimated rupee loss to each stored threshold = shares × (average cost − stop), floored at zero. These are policy-threshold exposures, not guaranteed worst-case losses: gaps, liquidity, slippage, taxes and exit charges can increase loss. Missing or legacy-incompatible thresholds remain unknown, never zero.</p>
+    <p className="hint">Estimated rupee exposure to each stored threshold = shares × (average cost − stop), floored at zero, plus remaining modeled entry fees when recorded. These are policy-threshold exposures, not guaranteed worst-case losses: gaps, liquidity, slippage, taxes and exit charges can increase loss. Missing or legacy-incompatible thresholds remain unknown, never zero.</p>
     {rows.length===0 ? <div className="comparison-empty">
       <strong>No open paper holdings in the last overview snapshot</strong>
       <p>Risk amounts appear only when existing paper account position records contain the original effective thresholds.</p>
@@ -343,14 +343,17 @@ function PositionRiskPanel({data}: {data: Snapshot}) {
         <td>{money(row.normal)}</td>
         <td>{money(row.normalRisk)}</td>
         <td>{money(row.emergency)}</td>
-        <td>{money(row.emergencyRisk)}</td>
+        <td>{money(row.emergencyRisk)}
+          <small className="comparison-cell-detail">Entry fees: {row.feeIncluded ?
+            money(row.entryFees) : 'not recorded'}</small>
+        </td>
         <td>{row.exitMode}
           <small className="comparison-cell-detail">Version: {row.strategyVersion}</small>
           <small className="comparison-cell-detail">Trailing threshold: {money(row.trailing)}</small>
         </td>
       </tr>)}</tbody>
     </table></div>}
-    <p className="hint">* Risk figures are price-to-threshold exposure, excluding modeled entry and future exit charges. Thresholds are shown from each holding's original saved policy; an existing trailing stop may improve protection but does not rewrite nominal entry risk. Neither threshold guarantees fill execution.</p>
+    <p className="hint">* Risk figures are price-to-threshold exposure plus recorded remaining modeled entry fees (when available); they exclude future exit fees, uncertain tax treatment and potentially much larger gap/slippage losses. Thresholds are shown from each holding's original saved policy; an existing trailing stop may improve protection but does not rewrite nominal entry risk. Neither threshold guarantees fill execution.</p>
   </section>;
 }
 
