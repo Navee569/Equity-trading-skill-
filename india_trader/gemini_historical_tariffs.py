@@ -127,6 +127,22 @@ def apply_historical_fill(history,fill,policies):
 def source_for_archive(archive):
     if "BROKER_TARIFF_HISTORY" not in archive.documents:
         return None
-    if len(archive.documents["BROKER_TARIFF_HISTORY"])!=1:
-        raise HistoricalTariffError("BROKER_TARIFF_HISTORY_REQUIRES_SINGLE_REVIEWED_FILE")
+    documents=archive.documents["BROKER_TARIFF_HISTORY"]
+    # Each independently signed partition must point directly to its
+    # original broker or exchange raw issuer bytes, not a self-nominated
+    # 64-hex receipt printed inside normalized research JSON.
+    for record in documents:
+        original=record["issuer_raw_sha256"]
+        doc=record["payload"]
+        if (not isinstance(doc,dict) or doc.get("schema")!=1 or
+                doc.get("kind")!="BROKER_TARIFF_HISTORY" or
+                not isinstance(doc.get("schedules"),list) or
+                not doc["schedules"]):
+            raise HistoricalTariffError("TARIFF_PARTITION_NOT_ORIGINAL_SOURCE_BOUND")
+        for item in doc["schedules"]:
+            if (not isinstance(item,dict) or
+                    item.get(
+                        "original_contract_note_or_official_tariff_sha256")
+                    != original):
+                raise HistoricalTariffError("DATE_POLICY_NOT_BOUND_TO_EXACT_ISSUER_RAW_FILE")
     return parsed_schedule_source(archive.content("BROKER_TARIFF_HISTORY"))
