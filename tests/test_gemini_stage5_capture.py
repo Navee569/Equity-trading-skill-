@@ -23,6 +23,7 @@ def _inputs(tmp_path):
                 "cash_inr":allocation[horizon],
                 "initial_capital_inr":allocation[horizon],
                 "positions":[],"trades":[],"last_marks":{},
+                "orders":[],"events":[],"overnight_batches":[],
                 "other_private_setting":"SHOULD_NOT_BE_IN_OUTPUT",
             }
             source.write_text(json.dumps(ledger))
