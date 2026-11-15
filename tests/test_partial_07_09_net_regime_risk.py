@@ -279,3 +279,97 @@ def test_independent_signed_review_requires_bound_fee_book_and_external_key(tmp_
     unsafe.write_bytes(trust.read_bytes())
     with pytest.raises(IndependentStudyReviewError):
         verified_independent_study(research,path,unsafe)
+
+
+def test_original_overnight_signed_buy_permission_and_cash_risk(tmp_path):
+    from india_trader.gemini_point3_provenance import digest
+    from india_trader.gemini_historical_overnight_buy_audit import (
+        check_overnight_entry_trace)
+    from india_trader.gemini_historical_buy_gate_audit import BuyGateAuditError
+    from types import SimpleNamespace
+    from copy import deepcopy
+
+    signal="2026-11-12T18:30:00+05:30"
+    observed="2026-11-13T09:20:05+05:30"
+    decision="2026-11-13T09:20:08+05:30"
+    fill="2026-11-13T09:20:12+05:30"
+    candidate={
+        "ticker":"MOCK.NS", "profile":"gemini", "horizon":"swing",
+        "side":"BUY", "strategy_version":"swing-donchian-gemini-v1",
+        "asof_decision_at":signal, "signal_session":"2026-11-12",
+    }
+    row={
+        "side":"BUY","horizon":"swing","ticker":"MOCK.NS",
+        "strategy_version":candidate["strategy_version"],"quantity":2,
+        "order_id":"ORDER-1","fill_id":"FILL-1",
+        "timestamp":fill,"decision_at":decision,"price_inr":"100.5",
+        "quote_source_sha256":"c"*64,
+    }
+    quote={"time":observed,"bid":100,"ask":100.5,"provider":"UPSTOX"}
+    execution={
+        "mode":"PAPER_ONLY","orders_possible":False,
+        "profile":"gemini","horizon":"swing","ticker":"MOCK.NS",
+        "strategy_version":candidate["strategy_version"],
+        "order_id":"ORDER-1","quantity":2,
+        "market_session":"2026-11-13","session_kind":"NORMAL",
+        "entry_allowed":True,"decision_at":decision,
+        "entry_window_start":"2026-11-13T09:20:00+05:30",
+        "entry_window_end":"2026-11-13T09:25:00+05:30",
+        "best_bid_inr":100,"best_ask_inr":100.5,"best_ask_size":2,
+        "nse_circuit_clear":True,"source_provider":"UPSTOX",
+        "quote_source_sha256":"c"*64,
+        "original_signal_sha256":digest(candidate),
+    }
+    risk={
+        "mode":"PAPER_ONLY","orders_possible":False,"at":decision,
+        "ticker":"MOCK.NS","side":"BUY","quantity":2,
+        "cash_before_inr":35000,"pending_buys_before_inr":0,
+        "other_sleeves_reserved_inr":0,"fees_expected_inr":10,
+        "order_notional_inr":201,"equity_inr":100000,
+        "sector_exposure_before_inr":0,"sector_limit_pct":40,
+        "position_exposure_before_inr":0,"stock_limit_pct":20,
+        "open_position_count":0,"max_positions":5,
+        "risk_per_share_inr":2,"available_risk_inr":400,
+        "daily_remaining_risk_inr":500,"entry_allowed":True,
+    }
+    trace={
+        "fill_id":"FILL-1","order_id":"ORDER-1","ticker":"MOCK.NS",
+        "profile":"gemini","horizon":"swing",
+        "strategy_version":candidate["strategy_version"],
+        "candidate_sha256":digest(candidate),
+        "quote_source_sha256":"c"*64,
+        "original_source_packet_sha256":"b"*64,
+        "signal_at":signal,"decision_at":decision,"fill_at":fill,
+        "execution_gate":{
+            "original_packet":execution,
+            "original_packet_sha256":digest(execution),
+        },
+        "risk":{"original_packet":risk,"original_packet_sha256":digest(risk)},
+    }
+    signed={"schema":1,"kind":"ENTRY_DECISION_TRACE","sessions":{
+        "2026-11-13":{"MOCK.NS":[trace]},
+    }}
+    archive=SimpleNamespace(
+        documents={"ENTRY_DECISION_TRACE":[{
+            "issuer_raw_sha256":"b"*64,
+        }]},
+        content=lambda name:signed,
+    )
+    data=SimpleNamespace(archive=archive,
+                         kind={date(2026,11,13):"NORMAL"},
+                         sessions=[date(2026,11,12),date(2026,11,13)])
+    matched=check_overnight_entry_trace(data,row,candidate,quote,label="gemini")
+    assert matched["status"]==(
+        "SIGNED_ORIGINAL_OVERNIGHT_DECISION_AND_RISK_RECHECKED")
+    # Missing archived original decision does not silently authorize entry.
+    archive.documents.clear()
+    assert check_overnight_entry_trace(
+        data,row,candidate,quote,label="gemini")["status"].startswith(
+            "MISSING_SIGNED_ORIGINAL_OVERNIGHT")
+    archive.documents={"ENTRY_DECISION_TRACE":[{
+        "issuer_raw_sha256":"b"*64}]}
+    trace["risk"]["original_packet"]["cash_before_inr"]=1
+    trace["risk"]["original_packet_sha256"]=digest(
+        trace["risk"]["original_packet"])
+    with pytest.raises(BuyGateAuditError, match="ARCHIVED_BUY_CASH"):
+        check_overnight_entry_trace(data,row,candidate,quote,label="gemini")
