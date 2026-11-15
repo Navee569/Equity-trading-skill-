@@ -243,6 +243,7 @@ function CurrentMarketRegimes({data}: {data: Snapshot}) {
     const dated=research?.as_of;
     const researchClock=dated ? Date.parse(dated) : NaN;
     const stale=!Number.isFinite(researchClock) ||
+      researchClock > Date.now()+30_000 ||
       Date.now()-researchClock>36*60*60*1000;
     const state=(research && !stale &&
       research.regime?.state) || 'NOT_VERIFIED';
