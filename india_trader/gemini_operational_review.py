@@ -253,6 +253,92 @@ def research_funnel(research, horizon, *, now=None):
     }
 
 
+def intraday_funnel(premarket, *, now=None):
+    """Project only the saved exact Gemini ORB NIGHTLY Nifty500 top25.
+
+    A verified completed-EOD selection is not a live market buy approval.
+    Candidate live-quote gates still occur in the original market engine.
+    """
+    if not isinstance(premarket,dict):
+        return {"status":"NO_SAVED_RESEARCH","horizon":"intraday",
+                "source_verified_top25_count":None,
+                "next_session_execution_verified_count":None}
+    from .strategy_contracts import CANDIDATES
+    coverage=premarket.get("coverage")
+    if (not isinstance(coverage,dict) or
+            premarket.get("profile")!=CANDIDATES["intraday"] or
+            premarket.get("source")!="VERIFIED_NIFTY500_UPSTOX_EOD"):
+        return {"status":"ORIGINAL_NIFTY500_ORB_SOURCE_UNVERIFIED",
+                "horizon":"intraday",
+                "source_verified_top25_count":None,
+                "next_session_execution_verified_count":None}
+    members=coverage.get("universe")
+    checked=coverage.get("checked")
+    qualified=coverage.get("qualified")
+    excluded=coverage.get("excluded")
+    missing=coverage.get("source_failures")
+    selected=coverage.get("selected")
+    if (any(type(x) is not int for x in (
+            members,checked,qualified,excluded,missing,selected))
+            or not 495<=members<=510 or checked!=members or
+            min(qualified,excluded,missing,selected)<0 or
+            qualified+excluded+missing!=members or
+            selected!=min(25,qualified)):
+        return {"status":"INVALID_INTRADAY_FULL_UNIVERSE_FUNNEL_COUNTS",
+                "horizon":"intraday",
+                "source_verified_top25_count":None,
+                "next_session_execution_verified_count":None}
+    original=premarket.get("watchlist")
+    asof=identity(premarket.get("research_date"),16)
+    captured=identity(premarket.get("at"),48)
+    fresh=False
+    try:
+        from datetime import date
+        d=date.fromisoformat(asof)
+        at=datetime.fromisoformat(captured)
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("naive")
+        now=(now or datetime.now(IST)).astimezone(IST)
+        fresh=bool(-timedelta(seconds=30)<=now-at.astimezone(IST)
+                   <=timedelta(days=6) and d<=now.date())
+    except (ValueError,TypeError):
+        pass
+    ranked=[]
+    if isinstance(original,list) and len(original)==selected:
+        for i,row in enumerate(original,1):
+            if not isinstance(row,dict) or not identity(row.get("ticker")):
+                ranked=[];break
+            weight=score_value(row.get("prior_day_relative_volume"))
+            if (weight is None or weight<0 or
+                    not row["ticker"].endswith(".NS") or
+                    row.get("report_date")!=asof or
+                    any(r["ticker"]==row["ticker"] for r in ranked)):
+                ranked=[];break
+            ranked.append({
+                "rank":i,"ticker":row["ticker"],"score":weight})
+    complete=(len(ranked)==selected and (selected==0 or bool(ranked)) and
+              premarket.get("status")=="READY" and missing==0 and fresh)
+    return {
+        "status":("SOURCE_VERIFIED_EOD_TOP25_RESEARCH_NOT_EXECUTION" if complete
+                  else "INCOMPLETE_OR_STALE_INTRADAY_EOD_SOURCE"),
+        "horizon":"intraday","as_of":asof,"captured_at":captured,
+        "report_status":identity(premarket.get("status")),
+        "official_nifty500_count":members,
+        "history_available_count":members-missing,
+        "history_excluded_count":missing,
+        "eligible_strategy_candidates":qualified,
+        "fully_ranked_count":qualified,
+        "top25_count":len(ranked) if complete else None,
+        "top25":ranked if complete else [],
+        "source_verified_top25_count":len(ranked) if complete else None,
+        "next_session_execution_verified_count":None,
+        "next_session_verified_buy_is_not_inferred":True,
+        "research_capture_fresh":fresh,
+        "asof_constituents_complete":missing==0,
+        "trading_entry_allowed_from_funnel":False,
+    }
+
+
 def cancellations(state,horizon,*,max_events=100):
     """Reconstruct event-linked paper cancellations, not guessed order status.
 
