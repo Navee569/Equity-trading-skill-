@@ -27,6 +27,7 @@ KIND = "ISOLATED_SIX_LEDGER_BASELINE_GEMINI_STUDY"
 # can inherit the production image tag or host data volumes.
 SOURCE_SERVICES = frozenset((
     "session_runtime","database","orchestrator","nifty500_refresh",
+    "macro_source",
     "market_stream","scanner","committee","paper","swing_monitor",
     "positional_monitor","overnight","positional_evidence",
     "swing_corporate_preopen","intraday_orb_preselect","universe",
@@ -221,7 +222,7 @@ def base_compose(path):
         fail("F11_UNEXPECTED_PRODUCTION_SERVICE_REQUIRES_IMAGE_ISOLATION_REVIEW")
     for required in (
         "name: day-trader-india-paper", "  trader_data:",
-        "  session_runtime:", "  market_stream:", "  scanner:",
+        "  session_runtime:", "  market_stream:", "  macro_source:", "  scanner:",
         "  paper:", "  overnight:", "  universe:", "  swing_monitor:",
         "  positional_monitor:", "  intraday_orb_preselect:",
         "  positional_evidence:"):
@@ -408,6 +409,7 @@ def status(study_root,compose_path):
             continue
         required={
             "database","orchestrator","session_runtime","market_stream",
+            "macro_source",
             "nifty500_refresh","scanner","paper","overnight","universe",
             "swing_monitor","positional_monitor","swing_corporate_preopen",
         }
