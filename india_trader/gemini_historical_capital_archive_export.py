@@ -133,6 +133,15 @@ def export_candidates(root, spec):
             not isinstance(spec["accounts"],dict) or
             set(spec["accounts"])!=set(VERSIONS)):
         deny("SIX_ORIGINAL_PAPER_JOURNAL_PATHS_REQUIRED")
+    # Reject cross-account source reuse before opening any of the files.
+    all_paths=[]
+    for label in VERSIONS:
+        account=spec["accounts"][label]
+        if not isinstance(account,dict) or set(account)!=set(HORIZONS):
+            deny("THREE_ACTUAL_ORIGINAL_LEDGER_PATHS_PER_PROFILE_REQUIRED")
+        all_paths.extend(account[horizon] for horizon in HORIZONS)
+    if len(set(all_paths))!=len(all_paths):
+        deny("SAME_PAPER_LEDGER_REUSED_FOR_TWO_PROFILES")
     candidates={}
     timeline={}
     used_paths=set()
@@ -189,10 +198,8 @@ def export_candidates(root, spec):
         sessions={}
         for event in details["raw_rows"]:
             day=clock(event["at"]).date().isoformat()
-            sessions.setdefault(day,{})[
-                label+"|"+horizon
-            ]=sessions.setdefault(day,{}).get(
-                label+"|"+horizon,[]) + [event]
+            sessions.setdefault(day,{}).setdefault(
+                label+"|"+horizon,[]).append(event)
         output[(label,horizon)]={
             "raw_source_sha256":details["original_raw_sha256"],
             "raw_source_path":details["original_raw_path"],
