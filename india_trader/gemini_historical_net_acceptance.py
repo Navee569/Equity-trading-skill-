@@ -349,6 +349,10 @@ def main(argv=None):
         description="Read-only verified-input paper OOS statistics; no alpha claim")
     cli.add_argument("--signed-source-research",required=True)
     cli.add_argument("--output",required=True)
+    cli.add_argument("--independent-review-certificate",
+                     help="Original external reviewer-signed fee/source/OOS certificate")
+    cli.add_argument("--independent-trust-store",
+                     help="Previously trusted Ed25519 keys outside the certificate directory")
     args=cli.parse_args(argv)
     source=Path(args.signed_source_research).expanduser().absolute()
     target=Path(args.output).expanduser().absolute()
@@ -358,10 +362,34 @@ def main(argv=None):
             source.stat().st_size > 160*1024*1024):
         fail("REFUSE_MISSING_OR_UNSAFE_OR_REWRITTEN_RESEARCH")
     research=json.loads(source.read_text(encoding="utf8"))
-    answer=assess(research)
+    # First independently recompute the original, unsigned-default
+    # comparison. A signed endorsement cannot rewrite these source numbers.
+    baseline=assess(research)
     original=research.get("independent_net_profitability")
-    if original is not None and digest(original)!=digest(answer):
+    if original is not None and digest(original)!=digest(baseline):
         fail("EARLIER_SOURCE_RESEARCH_COMPARISON_DISAGREES_WITH_RECOMPUTATION")
+    if bool(args.independent_review_certificate) != bool(args.independent_trust_store):
+        fail("INDEPENDENT_CERTIFICATE_REQUIRES_EXTERNAL_TRUST_STORE")
+    answer=baseline
+    if args.independent_review_certificate:
+        from .gemini_historical_independent_study_review import (
+            verified_independent_study)
+        approved=verified_independent_study(
+            research,args.independent_review_certificate,
+            args.independent_trust_store)
+        answer=assess(
+            research,
+            independent_fee_tariffs_verified=approved[
+                "independent_fee_tariffs_verified"],
+            issuer_authenticity_verified=approved[
+                "issuer_authenticity_verified"],
+            independent_policy_preregistration_verified=approved[
+                "independent_policy_preregistration_verified"])
+        answer["external_independent_reviewer_signature"]={
+            "reviewer":approved["reviewer"],
+            "signed_certificate_sha256":approved["certificate_sha256"],
+            "reviewer_not_broker_or_exchange":True,
+        }
     # Limited summary, no raw customer notes or original quote book.
     answer["strategy_specific_regime_evidence"]=research.get(
         "strategy_specific_regime_evidence")
