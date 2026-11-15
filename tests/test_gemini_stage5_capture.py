@@ -147,3 +147,23 @@ def test_f12_journal_export_opt_in_and_same_source_read(tmp_path):
                for label in ("baseline","gemini")
                for h in ("intraday","swing","positional"))
     assert all(open(path,"rb").read()==blob for path,blob in originals.items())
+
+
+def test_f12_ledger_alias_cannot_double_count_one_account(tmp_path):
+    manifest,_=_inputs(tmp_path)
+    same=manifest["accounts"]["baseline"]["swing"]
+    manifest["accounts"]["gemini"]["swing"]=str(
+        (tmp_path/"sub"/".."/(tmp_path/same).name))
+    with pytest.raises(CaptureError,match="SIX_UNIQUE_LEDGER_PATHS"):
+        capture(manifest)
+
+
+def test_f12_hardlink_cannot_double_count_one_account(tmp_path):
+    import os
+    manifest,_=_inputs(tmp_path)
+    primary=manifest["accounts"]["baseline"]["swing"]
+    alias=tmp_path/"new-hardlink-ledger.json"
+    os.link(primary,alias)
+    manifest["accounts"]["gemini"]["swing"]=str(alias)
+    with pytest.raises(CaptureError,match="SIX_UNIQUE_LEDGER_PATHS"):
+        capture(manifest)
