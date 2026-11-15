@@ -174,7 +174,9 @@ def research_funnel(research, horizon, *, now=None):
             raise ValueError("naive")
         captured=captured.astimezone(IST)
         now=(now or datetime.now(IST)).astimezone(IST)
-        fresh=bool(-timedelta(seconds=30)<=now-captured <=timedelta(days=6))
+        fresh=bool(-timedelta(seconds=30)<=now-captured <=timedelta(days=6)
+                   and dated is not None and dated<=captured.date()
+                   and dated<=now.date())
     except (TypeError,ValueError,AttributeError):
         dated=None;fresh=False
     coverage=research.get("universe_coverage")
@@ -222,18 +224,24 @@ def research_funnel(research, horizon, *, now=None):
         len(ranked)==min(count,25))
     quality=research.get("source_quality")
     verified=None
-    if complete_ranks and isinstance(quality,dict):
+    if (complete_ranks and isinstance(quality,dict) and
+            all(isinstance(quality.get(row["ticker"]),dict) and
+                quality[row["ticker"]].get("provider") in BROKERS and
+                quality[row["ticker"]].get("latest_date")==asof and
+                all(flag in quality[row["ticker"]] for flag in (
+                    "corporate_actions_verified","surveillance_verified",
+                    "circuit_history_verified"))
+                for row in ranked)):
         verified=sum(
-            isinstance(quality.get(row["ticker"]),dict) and
-            quality[row["ticker"]].get("corporate_actions_verified") is True and
-            quality[row["ticker"]].get("surveillance_verified") is True and
-            quality[row["ticker"]].get("circuit_history_verified") is True and
-            quality[row["ticker"]].get("latest_date")==asof and
-            quality[row["ticker"]].get("provider") in BROKERS
+            quality[row["ticker"]]["corporate_actions_verified"] is True and
+            quality[row["ticker"]]["surveillance_verified"] is True and
+            quality[row["ticker"]]["circuit_history_verified"] is True
             for row in ranked)
     source_status=("RESEARCH_SOURCE_DATA_INCOMPLETE"
                    if not (official and fresh and eligible is not None and
-                           complete_ranks and dated is not None)
+                           complete_ranks and dated is not None and
+                           research.get("status") in (
+                               "SCANNED","RISK_OFF","DRAWDOWN_PAUSED"))
                    else "CURRENT_ASOF_RANKING_SOURCE_REPORTED")
     return {
         "status":source_status, "horizon":horizon,
