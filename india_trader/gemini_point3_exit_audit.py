@@ -346,7 +346,9 @@ def audit_sell_causality(data, generated, evidence):
                     "reason": latest["reason"],
                     "source_signal_date": latest["signal_session"],
                 })
-            proof = check_exit_trace(data, row, label, holding, candidates)
+            entry = _entry_source(generated, label, row["horizon"], holding)
+            proof = check_exit_trace(data, row, label, holding, candidates,
+                                     entry_signal=entry)
             if proof["status"] == "SIGNED_ORIGINAL_EXIT_CHAIN_RECONSTRUCTED":
                 matched.append({**metadata, "original_exit_proof": proof,
                                 "source_signature_verified": True,
