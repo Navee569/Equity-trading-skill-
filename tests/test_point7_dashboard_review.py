@@ -43,7 +43,9 @@ def fixture(directory, *, timestamp=TIMESTAMP):
                         "orders_possible": False,
                         "active_strategy_version": versions[h],
                         "cash_inr": ALLOCATION[h],
-                        "positions": [],
+                        "positions": [], "trades": [], "last_marks": {},
+                        **({"monthly_review_evidence": []}
+                           if h=="positional" else {}),
                     } for h in HORIZONS
                 } for label, versions in VERSIONS.items()
             },
