@@ -94,7 +94,7 @@ def test_f11_generate_original_compose_bindings_and_refuses_second_generation(tm
         # Every service (including disabled UI and maintenance) must use
         # an isolated study-specific image. A Docker rebuild must never
         # retag the production application image.
-        assert len(data["services"])==19
+        assert len(data["services"])==20
         assert all(row["image"].startswith(project(root,label))
                    for row in data["services"].values())
         assert "day-trader-india-paper:stage7" not in json.dumps(data)
