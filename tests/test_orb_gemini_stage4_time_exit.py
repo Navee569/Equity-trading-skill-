@@ -203,6 +203,31 @@ class GeminiTimeExitOutage(TestCase):
                 return_value=record):
             self.assertEqual(_flat(observed, lifecycle), time(18, 40))
 
+    def test_missing_special_time_proof_does_not_block_broker_stop_sell(self):
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
+        broker_quote = {
+            "ticker": "TEST1.NS", "provider": "UPSTOX",
+            "entry_ready": True,
+            "time": NOW.isoformat(), "price": 100.1,
+            "bid": 100.0, "ask": 100.2,
+        }
+        with patch(
+                "india_trader.intraday_orb_execution._observed_cash_window",
+                return_value=None), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("FIVE_MINUTE_DATA_MISSING")), patch(
+                "india_trader.intraday_orb_execution._save"), patch.object(
+                lifecycle.manager, "fetch_quote", return_value=broker_quote):
+            exit_one(lifecycle, state, state["positions"][0],
+                     NOW, report)
+        self.assertEqual(len(state["orders"]), 1)
+        self.assertEqual(state["orders"][0]["reason"],
+                         "ORB_GEMINI_STOP_TRAIL")
+        self.assertEqual(state["orders"][0]["status"], "PENDING")
+        self.assertEqual(report["fills"], [])
+
     def test_unverified_late_special_never_defaults_to_1505(self):
         from india_trader.intraday_orb_execution import _flat
         state = self.make_state()
