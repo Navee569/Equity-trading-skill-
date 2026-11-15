@@ -7,6 +7,15 @@ BUY or third-sleeve reservation was never omitted. Originals remain local.
 from __future__ import annotations
 
 import json
+from decimal import Decimal, InvalidOperation
+
+
+def _same_amount(left, right):
+    try:
+        x, y = Decimal(str(left)), Decimal(str(right))
+        return x.is_finite() and y.is_finite() and x == y
+    except (InvalidOperation, TypeError, ValueError):
+        return False
 
 from .gemini_point3_provenance import digest, safe_path
 from .gemini_historical_shared_capital_audit import CapitalTraceError
@@ -90,26 +99,28 @@ def verify_original_journal_events(data, events):
             if (not isinstance(frozen,dict) or
                     digest(frozen) != source.get(
                         "stage5_original_order_reservation_sha256") or
-                    str(frozen.get("reserved_inr")) !=
-                    str(event.get("reserve_inr")) or
+                    not _same_amount(frozen.get("reserved_inr"),
+                                     event.get("reserve_inr")) or
+                    not _same_amount(frozen.get("max_fill_price_inr"),
+                                     event.get("limit_price_inr")) or
                     frozen.get("quantity_remaining") != event["quantity"]):
-
                 raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_SUBMIT_SNAPSHOT")
         if event["kind"] in ("CANCEL","EXPIRE"):
             frozen = source.get("stage5_original_cancelled_reservation")
             if (not isinstance(frozen,dict) or
                     digest(frozen) != source.get(
                         "stage5_original_cancelled_reservation_sha256") or
-                    str(frozen.get("released_inr")) !=
-                    str(event.get("released_inr"))):
+                    not _same_amount(frozen.get("released_inr"),
+                                     event.get("released_inr"))):
                 raise CapitalTraceError("MISSING_IMMUTABLE_ORIGINAL_RELEASE_SNAPSHOT")
         if event["kind"] == "BUY_FILL":
             frozen = source.get("stage5_reservation_snapshot")
             if (not isinstance(frozen, dict) or
                     digest(frozen) != source.get(
                         "stage5_reservation_snapshot_sha256") or
-                    str(frozen.get("own_remaining_after_fill_inr")) !=
-                    str(event.get("remaining_reserved_inr"))):
+                    not _same_amount(
+                        frozen.get("own_remaining_after_fill_inr"),
+                        event.get("remaining_reserved_inr"))):
                 raise CapitalTraceError("ORIGINAL_BUY_FILL_RESERVATION_CHANGED")
         if event["kind"] == "SELL_FILL":
             frozen = source.get("stage5_original_pre_sell_policy")
