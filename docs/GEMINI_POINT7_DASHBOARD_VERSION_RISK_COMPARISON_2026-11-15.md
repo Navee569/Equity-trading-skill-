@@ -23,9 +23,14 @@ The risk panel reads the existing authenticated `/api/overview` data:
   A **stale dashboard snapshot** (older than 20 seconds) invalidates any
   previously displayed `FRESH` value. Last-resolved broker marks are not
   treated as executable proceeds.
-- Swing/positional protective monitor age, pending protective SELL count,
-  last EOD risk-guard status and missing monitor evidence. An old monitor
-  or open unresolved protective SELL produces a caution state.
+- Swing/positional protective monitor age, explicit READY/DEGRADED
+  readiness, pending protective SELL count, last EOD risk-guard status
+  and missing monitor evidence. An old or degraded monitor or unresolved
+  protective SELL produces a caution state.
+- Last-read saved intraday risk limits: maximum open positions,
+  maximum per-trade and daily loss, portfolio exposure and sector exposure.
+  Settings are labelled as saved values, not proof the worker has applied
+  them without the required restart.
 - **Actual active strategy and versioned risk, exit and fee-policy identities**
   from the persisted paper ledger when available. In particular,
   `strategy_contracts.active_contract` is **not** silently replaced by the
