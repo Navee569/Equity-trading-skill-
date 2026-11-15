@@ -109,7 +109,7 @@ def audit_shared_capital(data, evidence):
             }
             kind = item.get("kind")
             by_kind = {
-                "PLACE": {"quantity", "limit_price_inr", "reserve_inr"},
+                "PLACE": {"quantity", "limit_price_inr", "reserve_inr", "sector"},
                 "AMEND": {"quantity_remaining", "limit_price_inr", "reserve_inr"},
                 "CANCEL": {"reason", "released_inr"},
                 "EXPIRE": {"reason", "released_inr"},
@@ -147,17 +147,21 @@ def audit_shared_capital(data, evidence):
                 quantity = integer(qty)
                 maximum = nonnegative(item["limit_price_inr"])
                 reserve = nonnegative(item["reserve_inr"])
-                if maximum <= 0 or reserve < rup(quantity * maximum):
+                if (maximum <= 0 or reserve < rup(quantity * maximum) or
+                        not isinstance(item["sector"], str) or
+                        len(item["sector"].strip()) < 2):
                     refuse("BUY_NOT_FULLY_RESERVED_AT_ORDER_PLACEMENT")
                 if key in pending or any(
                         o == order_id for _, o in pending):
                     refuse("REUSED_PENDING_ORDER_ID_OR_DUPLICATE_PLACEMENT")
                 if any(p["ticker"] == ticker for p in pending.values()) or any(
-                        k[1] == ticker and v > 0 for k, v in inventory.items()):
+                        k[1] == ticker and k[0] != horizon and v > 0
+                        for k, v in inventory.items()):
                     refuse("CROSS_SLEEVE_BUY_DUPLICATION_AT_RESERVATION")
                 pending[key] = {
                     "ticker": ticker, "remaining": quantity,
                     "maximum": maximum, "reserved": reserve,
+                    "sector": item["sector"],
                 }
             elif kind == "AMEND":
                 order = pending.get(key)
@@ -217,6 +221,19 @@ def audit_shared_capital(data, evidence):
                     if set(normalized_original_ids) != {
                             x.rsplit("|", 1)[-1] for x in other_in_sleeve}:
                         refuse("PREFILL_OTHER_ORDER_IDENTITIES_DISAGREE")
+                    for pending_id, current in other_in_sleeve.items():
+                        original = normalized_original_ids[
+                            pending_id.rsplit("|", 1)[-1]]
+                        if (original["ticker"] != current["ticker"] or
+                                original["sector"] != current["sector"] or
+                                original["remaining_quantity"] != current["remaining"] or
+                                nonnegative(original["reserved_inr"]) !=
+                                current["reserved"] or
+                                nonnegative(original["max_fill_price_inr"]) !=
+                                current["maximum"]):
+                            refuse("PREFILL_ORIGINAL_PENDING_ORDER_DETAILS_MISMATCH")
+                    if row["sector"] != order["sector"]:
+                        refuse("BUY_ORDER_SECTOR_NOT_SAME_AS_PAPER_FILL")
                     order["remaining"] -= row["quantity"]
                     remaining = nonnegative(item["remaining_reserved_inr"])
                     if (remaining > order["reserved"] or
