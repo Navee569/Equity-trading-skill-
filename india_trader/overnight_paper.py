@@ -1314,8 +1314,11 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
                     "market_mark_age_seconds": live["age_seconds"],
                     "market_mark_max_age_seconds": live["max_age_seconds"],
                 })
+        from .gemini_operational_review import cancellations as cancellation_report
+        original_cancellation_evidence = cancellation_report(state, strategy)
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+            "cancellation_diagnostics": original_cancellation_evidence,
             "strategy_contracts": contracts,
             "swing_protection": protect if strategy == "swing" else None,
             "swing_protected_positions": protected_rows if strategy == "swing" else [],
