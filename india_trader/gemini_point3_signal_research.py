@@ -1022,11 +1022,19 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
     from .gemini_point3_exit_audit import audit_sell_causality
     exit_audit=(audit_sell_causality(data,generated,evidence)
                 if evidence is not None else None)
+    from .gemini_historical_archive_coverage import coverage_report
+    from .gemini_historical_shared_capital_audit import audit_shared_capital
+    coverage = coverage_report(data, start=start, end=end,
+                               require_all_level1=evidence is not None)
+    capital = (audit_shared_capital(data, evidence)
+               if evidence is not None else None)
     # A real archived fill book is necessary for P&L. A research signal is
     # NEVER converted to a fictitious buy/sell at the next day's open.
     result={
         "schema":1,"mode":"PAPER_ONLY",
         "source_audit":archive.audit_summary(),
+        "historical_source_coverage": coverage,
+        "independent_shared_capital_audit": capital,
         "tape_to_source_cross_checks":source_to_tape,
         "signal_research":generated,
         "independently_matched_archived_buy_fills":matched,
@@ -1038,7 +1046,10 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
             if evidence is None else
             "DESCRIPTIVE_PAPER_FILLS_INCOMPLETE_ENTRY_OR_EXIT_CAUSALITY"
             if (exit_audit["unverified"] or
-                matched["not_fully_independent_entry_proof"]) else
+                matched["not_fully_independent_entry_proof"] or
+                not capital["fully_reconstructed"] or
+                coverage["status"] !=
+                "SIGNED_ARCHIVE_COVERAGE_STRUCTURALLY_COMPLETE") else
             "SOURCE_MATCHED_PAPER_ACTIONS_NOT_INDEPENDENT_ALPHA_PROOF"),
         "no_hypothetical_or_fabricated_fills":True,
     }
