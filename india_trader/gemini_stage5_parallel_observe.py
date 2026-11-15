@@ -18,6 +18,7 @@ from .core import IST
 from .gemini_stage5_capture import capture, CaptureError, _read as ledger_read
 from .gemini_stage5_observer import observe
 from .gemini_stage5_parallel_compose import verified_study, _safe
+from .gemini_costs_stage5 import D, rup
 
 
 class ParallelObservationError(ValueError):
@@ -57,6 +58,53 @@ def _previous(path,study_id):
     return record
 
 
+def compare_marked_equity(report,capital):
+    """DESCRIPTIVE same-capital comparison, never trading-edge certification.
+
+    Existing Stage5 internal marks may be stale or unverified, and the two
+    simulations do not share a funded account. No Sharpe, p-values,
+    profitability claim or contract-note reconciliation is inferred.
+    """
+    if not isinstance(report,dict) or set(report.get("profiles",{}))!={
+            "baseline","gemini"}:
+        fail("F11_SIX_PROFILE_COMPARISON_INCOMPLETE")
+    by_horizon={}
+    for horizon in ("intraday","swing","positional"):
+        baseline=report["profiles"]["baseline"][horizon]
+        candidate=report["profiles"]["gemini"][horizon]
+        b=rup(D(baseline["marked_equity_inr"]))
+        g=rup(D(candidate["marked_equity_inr"]))
+        by_horizon[horizon]={
+            "baseline_marked_equity_inr":float(b),
+            "gemini_marked_equity_inr":float(g),
+            "gemini_minus_baseline_inr":float(rup(g-b)),
+            "baseline_complete_trades":baseline[
+                "completed_flat_to_flat_trades_with_proof"],
+            "gemini_complete_trades":candidate[
+                "completed_flat_to_flat_trades_with_proof"],
+            "marked_equity_is_not_a_verified_fill_or_a_profit_claim":True,
+        }
+    aggregate_b=sum((
+        D(by_horizon[h]["baseline_marked_equity_inr"])
+        for h in by_horizon),D(0))
+    aggregate_g=sum((
+        D(by_horizon[h]["gemini_marked_equity_inr"])
+        for h in by_horizon),D(0))
+    return {
+        "mode":"PAPER_ONLY",
+        "comparison":"TWO_SEPARATELY_FUNDED_RESEARCH_SIMULATIONS",
+        "equal_paper_capital_per_profile_inr":float(rup(D(capital))),
+        "by_horizon":by_horizon,
+        "baseline_total_marked_equity_inr":float(rup(aggregate_b)),
+        "gemini_total_marked_equity_inr":float(rup(aggregate_g)),
+        "gemini_minus_baseline_marked_equity_inr":float(rup(
+            aggregate_g-aggregate_b)),
+        "same_cost_model_and_realized_execution_NOT_INDEPENDENTLY_VERIFIED":True,
+        "net_outperformance_NOT_CLAIMED":True,
+        "mark_freshness_and_source_QA_REQUIRED":True,
+    }
+
+
 def once(study_root,output_dir,*,previous=None,now=None,
          include_replay_journals=False):
     root,manifest=verified_study(study_root)
@@ -87,6 +135,8 @@ def once(study_root,output_dir,*,previous=None,now=None,
     report["six_source_ledger_sha256"]=hashes
     report["observer_did_not_start_or_control_any_workers"]=True
     report["not_a_simultaneous_exchange_price_snapshot"]=True
+    report["marked_equity_comparison"]=compare_marked_equity(
+        report,manifest["capital_inr"])
     timestamp=at.astimezone(IST).strftime("%Y%m%dT%H%M%S%f")
     source_path=target/("f11-capture-"+timestamp+".json")
     summary_path=target/("f11-summary-"+timestamp+".json")
