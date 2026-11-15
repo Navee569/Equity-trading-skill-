@@ -42,7 +42,7 @@ DATE_LINE = re.compile(
     r"(\d{1,2}))?(?:\s*(?:,|and|&|through|to|-)\s*"
     r"(\d{1,2}))?\s*,?\s*(20\d{2})\b")
 TITLE = re.compile(
-    r"(?i)Meeting Schedule of the Monetary Policy Committee for (20\d{2})[-–](20\d{2})")
+    r"(?i)Meeting Schedule of the Monetary Policy Committee for (20\d{2})[-–](?:20)?(\d{2})")
 BUDGET_ANNOUNCEMENT = re.compile(
     r"(?i)(?:union\s+budget|budget\s+presentation|budget\s+speech)"
     r"[\s\S]{0,220}?(?:"+ "|".join(MONTHS) + r")"
@@ -140,7 +140,7 @@ def extract_rbi_schedule(raw,source_url,*,now):
     page=Plain()
     page.feed(raw.decode("utf8",errors="replace"))
     years=TITLE.search(page.text)
-    if years is None or int(years[2])!=int(years[1])+1:
+    if years is None or int(years[2])!=(int(years[1])+1)%100:
         refuse("RBI_ANNUAL_POLICY_RELEASE_TITLE_NOT_VERIFIED")
     fiscal=int(years[1])
     # RBI's annual bulletin can include older/current resolutions. Match
@@ -192,7 +192,7 @@ def discover_rbi(*,now):
     options=[]
     for href,title in index.anchors:
         match=TITLE.search(title)
-        if match and int(match[2])==int(match[1])+1:
+        if match and int(match[2])==(int(match[1])+1)%100:
             url=urljoin(actual,href)
             if urlsplit(url).hostname in RBI_HOSTS:
                 options.append((int(match[1]),url))
