@@ -488,6 +488,9 @@ def replay(evidence, label, slippage_bps=0):
     fee_book = []
     closed = []
     points = []
+    sleeve_points = {h: [] for h in HORIZONS}
+    sleeve_fees = defaultdict(Decimal)
+    sleeve_turnover = defaultdict(Decimal)
     turnover = Decimal(0)
     by_day = defaultdict(list)
     for row in fills:
@@ -526,8 +529,10 @@ def replay(evidence, label, slippage_bps=0):
             if not was_new:
                 _fail("DUPLICATE_FILL_DURING_REPLAY")
             fee = D(charge["total_inr"])
+            sleeve_fees[horizon] += fee
             gross = rup(exec_price*qty)
             turnover += gross
+            sleeve_turnover[horizon] += gross
             if row["side"] == "BUY":
                 reserved = _checked_fill_reservations(row)
                 # The source broker attested these amounts under its actual
@@ -642,6 +647,7 @@ def replay(evidence, label, slippage_bps=0):
                     })
                     del positions[key]
         held = Decimal(0)
+        held_per_sleeve = defaultdict(Decimal)
         sector_weights = defaultdict(Decimal)
         for (horizon, ticker), position in positions.items():
             mark = session["marks"].get(ticker)
@@ -649,6 +655,7 @@ def replay(evidence, label, slippage_bps=0):
                 _fail("HOLDING_MISSING_ADJUSTED_EOD_MARK")
             notional = rup(position["qty"]*D(mark["close_inr"]))
             held += notional
+            held_per_sleeve[horizon] += notional
             sector_weights[position["sector"]] += notional
             # This mark becomes available for NEXT session, never the
             # morning BUY checks already completed above.
@@ -663,12 +670,43 @@ def replay(evidence, label, slippage_bps=0):
                        "equity_inr": float(equity),
                        "cash_inr": float(rup(liquid)),
                        "exposure_inr": float(rup(held)),
+                       "nifty500_tri": float(D(session["nifty500_tri"])),
                        "exposure_pct": float(held*100/equity) if equity else 0})
+        for h in HORIZONS:
+            cash_h = rup(cash[h])
+            held_h = rup(held_per_sleeve[h])
+            equity_h = rup(cash_h + held_h)
+            if equity_h < 0:
+                _fail("NEGATIVE_SLEEVE_EQUITY")
+            sleeve_points[h].append({
+                "date": day.isoformat(),
+                "equity_inr": float(equity_h),
+                "cash_inr": float(cash_h),
+                "exposure_inr": float(held_h),
+                "nifty500_tri": float(D(session["nifty500_tri"])),
+                "exposure_pct": float(held_h*100/equity_h)
+                                if equity_h else 0.,
+            })
     fees = sum((D(row["charges"]["total_inr"]) for row in fee_book), Decimal(0))
     metrics = _metrics(points, closed, float(fees), float(turnover), evidence.capital)
     first_tri = D(next(iter(evidence.sessions.values()))["nifty500_tri"])
     last_tri = D(list(evidence.sessions.values())[-1]["nifty500_tri"])
+    by_horizon = {
+        h: {
+            "metrics": {k:v for k,v in _metrics(
+                sleeve_points[h],
+                [row for row in closed if row["horizon"] == h],
+                float(sleeve_fees[h]), float(sleeve_turnover[h]),
+                evidence.sleeves[h]).items() if k != "daily_returns"},
+            "points": sleeve_points[h],
+            "capital_inr": float(evidence.sleeves[h]),
+            "broker_fees_are_modeled_not_account_certified": True,
+        } for h in HORIZONS
+    }
+    if any(len(by_horizon[h]["points"]) != len(points) for h in HORIZONS):
+        _fail("SLEEVE_AND_SHARED_PORTFOLIO_SESSIONS_DISAGREE")
     return {"profile": label, "slippage_bps_each_side": slippage_bps,
+            "per_horizon": by_horizon,
             "cost_policy": POLICY, "cost_note_reconciled": False,
             "data_audit_status": "NOT_INDEPENDENTLY_VERIFIED",
             "metrics": {k:v for k,v in metrics.items() if k!="daily_returns"},
