@@ -236,7 +236,13 @@ def _entry_fixture(profile):
                 "url":"https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422",
                 "sha256":"d"*64,
             },
-            "rbi_meeting_dates":["2026-12-02","2026-12-03","2026-12-04"],
+            "rbi_meeting_dates":sorted(
+                d.isoformat() for d in (
+                    date(y,m,day)
+                    for y,m,lo,hi in (
+                        (2026,4,6,8),(2026,6,3,5),(2026,8,3,5),
+                        (2026,10,5,7),(2026,12,2,4),(2027,2,3,5))
+                    for day in range(lo,hi+1))),
             "budget_source":None,"budget_day":None,
             "nse_holiday_neighbors":[
                 {"date":"2026-11-17","source":"SIGNED_NSE_CASH_SESSION_CALENDAR",
@@ -313,8 +319,8 @@ def test_f03_forged_ai4_decision_source_hash_rejected():
 
 def test_f03_macro_rbi_policy_day_blocks_new_buy_despite_signed_trace():
     data,row,candidate,quote,trace=_entry_fixture("gemini")
-    trace["macro"]["original_packet"]["rbi_meeting_dates"]=[
-        "2026-11-18","2026-12-04"]
+    trace["macro"]["original_packet"]["rbi_meeting_dates"].append(
+        "2026-11-18")
     trace["macro"]["original_packet_sha256"]=digest(
         trace["macro"]["original_packet"])
     with pytest.raises(BuyGateAuditError,match="RBI_POLICY_DAY_BLACKOUT"):
