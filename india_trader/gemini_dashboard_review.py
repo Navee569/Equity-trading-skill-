@@ -186,7 +186,18 @@ def _project(summary, capture, now):
                 raise DashboardReviewError("PAPER_ACCOUNT_CASH_OR_HOLDINGS_MISMATCH")
             count = _count(gate.get("count")) if gate.get("count") is not None else None
             target = _count(gate.get("target"))
-            if (gate.get("sample_gate_met") is not
+            if horizon == "positional":
+                source_months = account.get("completed_positional_review_months")
+                if source_months is not None and (
+                        not isinstance(source_months, list) or
+                        any(not isinstance(x,str) for x in source_months)):
+                    raise DashboardReviewError("PAPER_MONTHLY_REVIEW_SOURCE_MALFORMED")
+                expected_count = len(source_months) if source_months is not None else None
+            else:
+                expected_count = _count(
+                    account.get("completed_flat_to_flat_trades_with_proof"))
+            if (count != expected_count or
+                    gate.get("sample_gate_met") is not
                     (count is not None and count >= target) or
                     target != {"intraday": 100, "swing": 40,
                                "positional": 3}[horizon]):
