@@ -255,7 +255,11 @@ def assess(research, *, independent_fee_tariffs_verified=False,
                     b_returns,g_returns,seed=int(sha256((
                         str(comp["source_sha256"])+":"+h+":"+period+":"+
                         stress_key).encode()).hexdigest()[:16],16))
+                from .gemini_risk_adjusted_comparison import fold_risk
+                risk_adjusted=fold_risk(
+                    profiles,h,low,high)
                 scenarios[stress_key]={
+                    "risk_adjusted":risk_adjusted,
                     "status":"AFTER_MODELED_COSTS_NOT_ACCOUNT_NOTE_VERIFIED",
                     "session_count":len(left),
                     "first_session":left[0]["date"] if left else None,
