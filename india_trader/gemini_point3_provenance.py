@@ -28,7 +28,11 @@ class SourceAuditError(ValueError):
 KINDS = frozenset((
     "MEMBERSHIP", "NSE_CALENDAR", "DAILY_OHLCV", "NSE_ELIGIBILITY",
     "CORPORATE_ADJUSTMENTS", "FIVE_MINUTE_OHLCV", "EXECUTABLE_LEVEL1",
+    # Optional eighth source: independently reviewed contemporaneous AI,
+    # 1m candle, macro, and final pre-fill risk decision receipts.
+    "ENTRY_DECISION_TRACE",
 ))
+OPTIONAL_KINDS = frozenset(("ENTRY_DECISION_TRACE",))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
 MAX_DOC_BYTES = 300 * 1024 * 1024
@@ -226,7 +230,8 @@ class AuditedArchive:
                 "payload": doc,
                 "original_sha256": sha256(raw).hexdigest(),
                 "issuer_raw_sha256": receipt["original_raw_sha256"]})
-        if any(not rows for rows in self.documents.values()):
+        if any(not rows for kind,rows in self.documents.items()
+               if kind not in OPTIONAL_KINDS):
             raise SourceAuditError("INCOMPLETE_SEVEN_SOURCE_TYPE_ARCHIVE")
         if len(self.documents["NSE_CALENDAR"]) != 1:
             raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
@@ -281,7 +286,8 @@ class AuditedArchive:
                             raise SourceAuditError("DUPLICATE_ARCHIVED_DAILY_TICKER")
                         combined[field][key] = deepcopy(value)
                     elif kind in ("NSE_ELIGIBILITY","CORPORATE_ADJUSTMENTS",
-                                  "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1"):
+                                  "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1",
+                                  "ENTRY_DECISION_TRACE"):
                         if not isinstance(value, dict):
                             raise SourceAuditError("MALFORMED_DATED_SOURCE_PARTITION")
                         dest=combined[field].setdefault(key,{})
