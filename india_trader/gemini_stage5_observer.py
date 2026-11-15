@@ -16,6 +16,7 @@ from .core import IST
 from .gemini_costs_stage5 import D, rup
 from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_stage5_monthly_proof import validate as validate_months, MonthlyProofError
+from .private_files import write_private_json_new
 
 TARGETS = {"intraday": 100, "swing": 40, "positional": 3}
 VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
@@ -274,11 +275,10 @@ def main(argv=None):
     cli.add_argument("--snapshots", type=Path, required=True)
     cli.add_argument("--output", type=Path, required=True)
     opts=cli.parse_args(argv)
-    if opts.snapshots.resolve()==opts.output.resolve() or opts.output.exists():
+    if opts.snapshots.resolve()==opts.output.resolve():
         raise ObservationError("REFUSE_OVERWRITE_OBSERVATION_OR_SOURCE")
     record=json.loads(opts.snapshots.read_text(encoding="utf8"))
-    opts.output.write_text(json.dumps(observe(record), indent=2, sort_keys=True)+"\n",
-                           encoding="utf8")
+    write_private_json_new(opts.output,observe(record))
     return 0
 
 

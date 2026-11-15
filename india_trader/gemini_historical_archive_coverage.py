@@ -44,7 +44,8 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
     # NSE source, independently reviewed and signed under the same F10 key.
     # Never read an unsigned "holidays" field that the archive rejects.
     closure_map = {}
-    if "NSE_CLOSURES" not in data.archive.documents:
+    documents = getattr(data.archive, "documents", None)
+    if not isinstance(documents, dict) or "NSE_CLOSURES" not in documents:
         missing("OFFICIAL_NON_TRADING_DAY_REGISTER", begin.isoformat())
     else:
         closures = data.archive.content("NSE_CLOSURES")
@@ -55,7 +56,7 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
             raise HistoricalCoverageError("INVALID_SIGNED_NSE_CLOSURES_SCHEMA")
         original_issuer_hashes = {
             part["issuer_raw_sha256"]
-            for part in data.archive.documents["NSE_CLOSURES"]
+            for part in documents["NSE_CLOSURES"]
         }
         for date_text, item in closures["sessions"].items():
             d = day(date_text)

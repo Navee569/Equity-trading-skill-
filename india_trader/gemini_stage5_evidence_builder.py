@@ -16,6 +16,7 @@ import os
 from .gemini_stage5_replay import Evidence, ReplayError
 from .strategy_contracts import LEGACY, CANDIDATES
 from .core import IST
+from .private_files import write_private_json_new
 
 HORIZONS=("intraday","swing","positional")
 VERSIONS={"baseline":LEGACY, "gemini":CANDIDATES}
@@ -250,9 +251,7 @@ def main(argv=None):
         raise EvidenceBuildError("REFUSE_MISSING_SOURCE_OR_OVERWRITE")
     data=json.loads(opts.manifest.read_text(encoding="utf8"))
     result=assemble(data)
-    fd=os.open(opts.output,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,"w",encoding="utf8") as writer:
-        writer.write(json.dumps(result,indent=2,sort_keys=True)+"\n")
+    write_private_json_new(opts.output,result)
     print(json.dumps({"status":"PAPER_EVIDENCE_TAPE_BUILT_NOT_EXTERNALLY_CERTIFIED",
                       "sha256":_hash_doc(result),
                       "fills":{k:len(v) for k,v in result["profiles"].items()}},

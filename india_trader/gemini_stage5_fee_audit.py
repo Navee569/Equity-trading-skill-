@@ -18,6 +18,7 @@ import stat
 from .gemini_costs_stage5 import (
     POLICY, CostEvidenceError, D, rup, apply_fill, book_digest)
 from .strategy_contracts import LEGACY, CANDIDATES
+from .private_files import write_private_json_new
 
 HORIZONS = ("intraday", "swing", "positional")
 FEE_KEYS = ("brokerage_inr", "stt_inr", "exchange_inr", "sebi_inr",
@@ -183,9 +184,7 @@ def main(argv=None):
         states[key],fingerprints[key]=_read_private_json(path)
     comparison=compare_ledgers(states)
     comparison["original_ledger_sha256"]=fingerprints
-    fd=os.open(args.output,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,"w",encoding="utf8") as writer:
-        writer.write(json.dumps(comparison,indent=2,sort_keys=True)+"\n")
+    write_private_json_new(args.output,comparison)
     return 0
 
 

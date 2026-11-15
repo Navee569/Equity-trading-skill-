@@ -119,7 +119,16 @@ def test_strict_strategy_source_version_identity():
 
 def test_cash_not_spent_three_times_across_sleeves():
     tape=fixture()
-    tape["profiles"]["gemini"][0]["quantity"]=1000
+    buy=tape["profiles"]["gemini"][0]
+    buy["quantity"]=1000
+    # Keep the original-ledger proof internally valid so this case reaches
+    # the separate shared-sleeve cash gate instead of failing source evidence.
+    buy["reservation_at_fill"].update({
+        "cash_before_inr":120000,
+        "own_reserved_before_fill_inr":110000,
+    })
+    buy["reservation_source_sha256"]=_digest(
+        buy["reservation_at_fill"])
     with pytest.raises(ReplayError, match="SHARED_CASH"):
         compare(tape)
 

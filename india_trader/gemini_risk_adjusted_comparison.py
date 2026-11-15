@@ -81,7 +81,9 @@ def risk_summary(rows, equity_before, *, bench_returns=None,
     cvar=mean(loss_tail)*100
     calmar=(annual/(max_dd*100) if annual is not None and
             max_dd>1e-12 else None)
-    exposure=[numeric(row["exposure_pct"]) for row in rows]
+    exposure=[numeric(row["exposure_pct"]) for row in rows
+              if "exposure_pct" in row]
+    exposure_complete=len(exposure)==len(rows)
     for x in exposure:
         if x < 0 or x > 100:
             raise RiskComparisonError("INVALID_HISTORICAL_SLEEVE_EXPOSURE")
@@ -133,7 +135,8 @@ def risk_summary(rows, equity_before, *, bench_returns=None,
         "max_drawdown_pct":metric(max_dd*100),
         "calmar_zero_cash_rate":metric(calmar),
         "worst_5pct_session_cvar_pct":metric(cvar),
-        "mean_exposure_pct":metric(mean(exposure)),
+        "mean_exposure_pct":metric(mean(exposure)) if exposure_complete else None,
+        "exposure_history_complete":exposure_complete,
         "modelled_fees_in_fold_inr":fees,
         "gross_turnover_in_fold_inr":turnover,
         "completed_flat_to_flat_cycles_in_fold":closed,

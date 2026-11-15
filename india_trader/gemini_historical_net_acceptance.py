@@ -58,8 +58,9 @@ def _aligned(a,b):
     if not isinstance(a,list) or not isinstance(b,list) or len(a)!=len(b):
         fail("BASELINE_GEMINI_OBSERVATION_DATES_UNMATCHED")
     for x,y in zip(a,b):
-        if (x.get("date") != y.get("date") or
-                _finite(x["nifty500_tri"]) != _finite(y["nifty500_tri"]) or
+        if x.get("date") != y.get("date"):
+            fail("BASELINE_GEMINI_OBSERVATION_DATES_UNMATCHED")
+        if (_finite(x["nifty500_tri"]) != _finite(y["nifty500_tri"]) or
                 _finite(x["equity_inr"]) <= 0 or
                 _finite(y["equity_inr"]) <= 0 or
                 _finite(x["nifty500_tri"]) <= 0):
@@ -273,7 +274,7 @@ def assess(research, *, independent_fee_tariffs_verified=False,
                     "nifty500_tri_return_pct":round(benchmark,5)
                         if benchmark is not None else None,
                     "gemini_excess_vs_tri_pct_points":round(g_net-benchmark,5)
-                        if g_net is not None else None,
+                        if g_net is not None and benchmark is not None else None,
                     "baseline_sharpe_0_cash_rate":_sharpe(b_returns),
                     "gemini_sharpe_0_cash_rate":_sharpe(g_returns),
                     "baseline_max_drawdown_pct":_drawdown(left,b_init),

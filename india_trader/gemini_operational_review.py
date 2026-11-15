@@ -271,6 +271,8 @@ def intraday_funnel(premarket, *, now=None):
     """
     if not isinstance(premarket,dict):
         return {"status":"NO_SAVED_RESEARCH","horizon":"intraday",
+                "eligible_strategy_candidates":None,
+                "fully_ranked_count":None,"top25_count":None,"top25":[],
                 "source_verified_top25_count":None,
                 "next_session_execution_verified_count":None}
     from .strategy_contracts import CANDIDATES
@@ -280,6 +282,8 @@ def intraday_funnel(premarket, *, now=None):
             premarket.get("source")!="VERIFIED_NIFTY500_UPSTOX_EOD"):
         return {"status":"ORIGINAL_NIFTY500_ORB_SOURCE_UNVERIFIED",
                 "horizon":"intraday",
+                "eligible_strategy_candidates":None,
+                "fully_ranked_count":None,"top25_count":None,"top25":[],
                 "source_verified_top25_count":None,
                 "next_session_execution_verified_count":None}
     members=coverage.get("universe")
@@ -296,6 +300,8 @@ def intraday_funnel(premarket, *, now=None):
             selected!=min(25,qualified)):
         return {"status":"INVALID_INTRADAY_FULL_UNIVERSE_FUNNEL_COUNTS",
                 "horizon":"intraday",
+                "eligible_strategy_candidates":None,
+                "fully_ranked_count":None,"top25_count":None,"top25":[],
                 "source_verified_top25_count":None,
                 "next_session_execution_verified_count":None}
     original=premarket.get("watchlist")

@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -161,9 +162,10 @@ def test_f11_study_docker_processes_only_approved_isolated_projects(tmp_path,mon
         assert kwargs["check"] is False
         assert kwargs["capture_output"] is True
         assert "day-trader-india-paper" not in command
-        assert str(COMPOSE) in command
         if command[:3]==["docker","volume","inspect"]:
+            assert str(COMPOSE) not in command
             return SimpleNamespace(returncode=1,stdout="",stderr="no such volume")
+        assert str(COMPOSE) in command
         assert "--project-name" in command
         return SimpleNamespace(returncode=0,stdout="",stderr="")
     monkeypatch.setattr(runner.subprocess,"run",mocked)
@@ -237,7 +239,12 @@ def test_f11_continuous_paper_observer_never_rewrites_ledger_and_appends_exactly
                    first["summary_file"],second["source_capture_file"],
                    second["summary_file"]):
         assert Path(output).is_file()
-        assert os.stat(output).st_mode & 0o777 == 0o600
+        if os.name=="nt":
+            acl=subprocess.run(["icacls",output],capture_output=True,
+                               text=True,check=True).stdout
+            assert "(I)" not in acl
+        else:
+            assert os.stat(output).st_mode & 0o777 == 0o600
 
 
 def test_f11_refuse_previous_history_from_another_study(tmp_path):

@@ -786,10 +786,11 @@ def main(argv=None):
         _fail("INPUT_OUTPUT_MUST_BE_DIFFERENT")
     doc = json.loads(opts.evidence.read_text(encoding="utf8"))
     result = compare(doc)
-    if opts.output.exists():
-        _fail("REFUSE_OVERWRITE_STAGE5_OBSERVATION")
-    opts.output.write_text(json.dumps(result, indent=2, sort_keys=True)+"\n",
-                           encoding="utf8")
+    from .private_files import write_private_json_new
+    try:
+        write_private_json_new(opts.output, result)
+    except (OSError, ValueError) as exc:
+        raise ReplayError("REFUSE_OVERWRITE_OR_UNSAFE_STAGE5_OUTPUT") from exc
     return 0
 
 

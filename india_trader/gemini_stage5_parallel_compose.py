@@ -18,6 +18,7 @@ from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_costs_stage5 import D, rup
 from .gemini_stage5_capture import _read as read_ledger
 from .overnight_settings import load as load_overnight
+from .private_files import write_private_new
 
 HORIZONS = ("intraday", "swing", "positional")
 PROFILES = {"baseline": LEGACY, "gemini": CANDIDATES}
@@ -271,10 +272,8 @@ def generate(study_root, compose_path):
     try:
         for label,path in zip(PROFILES,paths):
             content=json.dumps(override(root,label),indent=2,sort_keys=True)+"\n"
-            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             created.append(path)
-            with os.fdopen(fd,"w",encoding="utf8") as output:
-                output.write(content)
+            write_private_new(path,content.encode("utf8"))
     except Exception:
         for path in created:
             path.unlink(missing_ok=True)

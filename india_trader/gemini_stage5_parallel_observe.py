@@ -19,6 +19,7 @@ from .gemini_stage5_capture import capture, CaptureError, _read as ledger_read
 from .gemini_stage5_observer import observe
 from .gemini_stage5_parallel_compose import verified_study, _safe
 from .gemini_costs_stage5 import D, rup
+from .private_files import write_private_new
 
 
 class ParallelObservationError(ValueError):
@@ -31,13 +32,7 @@ def fail(reason):
 
 def _new_file(path, doc):
     content=(json.dumps(doc,sort_keys=True,indent=2,allow_nan=False)+"\n").encode("utf8")
-    fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    try:
-        with os.fdopen(fd,"wb") as destination:
-            destination.write(content)
-    except Exception:
-        Path(path).unlink(missing_ok=True)
-        raise
+    write_private_new(path,content)
     return sha256(content).hexdigest()
 
 

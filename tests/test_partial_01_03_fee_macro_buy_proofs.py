@@ -189,6 +189,7 @@ def _entry_fixture(profile):
         "ticker":"ABC.NS","quantity":10,
         "price_inr":"111.2","timestamp":AT,
         "quote_source_sha256":"a"*64,"decision_at":AT,
+        "signal_session":"2026-11-18",
     }
     quote={"provider":"UPSTOX","entry_ready":True,
            "time":QUOTE,"bid":"111.1","ask":"111.2"}

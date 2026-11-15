@@ -14,6 +14,7 @@ from .core import IST
 from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_stage5_observer import observe
 from .gemini_stage5_monthly_proof import derive, MonthlyProofError
+from .private_files import write_private_json_new
 
 VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
 HORIZONS = ("intraday", "swing", "positional")
@@ -162,9 +163,7 @@ def main(argv=None):
     data, hashes=capture(
         manifest,previous=previous,
         include_replay_journals=args.include_replay_journals)
-    fd=os.open(args.output,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,"w",encoding="utf8") as file:
-        file.write(json.dumps(data,indent=2,sort_keys=True)+"\n")
+    write_private_json_new(args.output,data)
     print(json.dumps({"status":"READ_ONLY_SNAPSHOT_CREATED",
                       "output":str(args.output),
                       "ledger_sha256":hashes},sort_keys=True))

@@ -180,7 +180,7 @@ def test_f03_missing_asof_completed_stock_history_is_not_fabricated(tmp_path):
     assert data.members_at(datetime.fromisoformat(
         "2026-11-12T09:15:00+05:30"))==tuple(NAMES)
     with pytest.raises(HistoricalSignalError,
-                       match="MISSING_COMPLETED_ASOF_BAR"):
+                       match="MISSING_HISTORICAL_STOCK_OR_INDEX_SERIES"):
         independently_generate(
             data,sleeves={"intraday":30000,"swing":35000,
                           "positional":35000})
