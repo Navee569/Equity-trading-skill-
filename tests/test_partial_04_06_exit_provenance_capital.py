@@ -225,3 +225,114 @@ def test_signed_but_sparse_daily_archives_cannot_claim_full_coverage():
     assert report["status"]=="INCOMPLETE_SIGNED_HISTORICAL_COVERAGE"
     assert report["missing_counts"]["NIFTY500_CONSTITUENT_DAILY_OHLCV"]==1000
     assert report["historical_publisher_authenticity_certified"] is False
+
+def test_complete_original_paper_journal_event_rows_are_crosschecked(tmp_path):
+    from india_trader.gemini_historical_original_journal_crosscheck import (
+        verify_original_journal_events)
+    import json
+    from hashlib import sha256
+
+    data, tape, entries = capital_fixture()
+    def original(kind, order_id, at, qty):
+        return {
+            "at":at, "kind":kind,"order_id":order_id,
+            "ticker":"MOCK.NS","quantity":qty,
+        }
+    buy_at="2026-11-12T09:20:00+05:30"
+    sell_at="2026-11-13T10:20:00+05:30"
+    snapshot={
+        "at":buy_at,"order_id":"B1","ticker":"MOCK.NS",
+        "side":"BUY","horizon":"swing","sector":"AUTOMOTIVE",
+        "quantity_remaining":2,"reserved_inr":"250",
+        "reserve_per_share_inr":"125","max_fill_price_inr":"100",
+        "strategy_version":"baseline-test",
+    }
+    submitted=original("SUBMITTED","B1",buy_at,2)
+    submitted["stage5_original_order_reservation"]=snapshot
+    submitted["stage5_original_order_reservation_sha256"]=digest(snapshot)
+    reservation={
+        "as_of":buy_at,"order_id":"B1","source":"PAPER_LEDGER_ATOMIC_PRE_FILL",
+        "cash_before_inr":"35000","own_reserved_before_fill_inr":"250",
+        "own_remaining_after_fill_inr":"0","other_orders_reserved_inr":"0",
+        "other_pending_buys":[],
+    }
+    original_buy=original("SIMULATED_FILL","B1",buy_at,2)
+    original_buy["stage5_reservation_snapshot"]=reservation
+    original_buy["stage5_reservation_snapshot_sha256"]=digest(reservation)
+    policy={"at":sell_at,"order_id":"S1","position_quantity_before":2}
+    original_sell=original("SIMULATED_FILL","S1",sell_at,2)
+    original_sell["stage5_original_pre_sell_policy"]=policy
+    original_sell["stage5_original_pre_sell_policy_sha256"]=digest(policy)
+    source={
+        "mode":"PAPER_ONLY","orders_possible":False,
+        "orders":[{"id":"B1","side":"BUY"},{"id":"S1","side":"SELL"}],
+        "events":[submitted,original_buy,original_sell],
+    }
+    path=tmp_path/"paper-ledger.json"
+    path.write_text(json.dumps(source),encoding="utf8")
+    raw_sha=sha256(path.read_bytes()).hexdigest()
+    previous="0"*64
+    normalized=[]
+    for seq,(entry,raw_row) in enumerate(zip(entries,source["events"]),1):
+        entry={**entry,
+               "original_packet_sha256":raw_sha,
+               "previous_event_sha256":previous,
+               "source_event_index":seq-1,
+               "source_event_sha256":digest(raw_row)}
+        normalized.append(entry)
+        previous=digest(entry)
+    data.archive.root=tmp_path
+    data.archive.documents["CAPITAL_EVENT_TRACE"]=[{
+        "issuer_raw_sha256":raw_sha,
+        "receipt":{"original_raw_path":"paper-ledger.json"},
+    }]
+    data.archive.payload["sessions"]={
+        "2026-11-12":{"baseline":normalized[:2]},
+        "2026-11-13":{"baseline":normalized[2:]},
+    }
+    report=verify_original_journal_events(data,normalized)
+    assert report["original_paper_event_completeness_verified"] is True
+    reconstructed=audit_shared_capital(data,tape)
+    assert reconstructed["profiles"]["baseline"][
+        "independent_original_event_crosscheck"][
+            "original_paper_event_completeness_verified"] is True
+
+
+def test_original_source_omitted_cancellation_is_rejected(tmp_path):
+    from india_trader.gemini_historical_original_journal_crosscheck import (
+        verify_original_journal_events)
+    import json
+    from hashlib import sha256
+    # A normalized trace may match every executed fill but omit an
+    # independent cancelled BUY. The original issuer journal must win.
+    original={"mode":"PAPER_ONLY","orders_possible":False,
+              "orders":[{"id":"B1","side":"BUY"}],
+              "events":[{
+                  "at":"2026-11-12T09:20:00+05:30",
+                  "kind":"SUBMITTED","order_id":"B1","ticker":"MOCK.NS",
+                  "quantity":1
+              },{
+                  "at":"2026-11-12T09:21:00+05:30",
+                  "kind":"CANCELLED","order_id":"B1","ticker":"MOCK.NS",
+                  "remaining":1
+              }] }
+    path=tmp_path/"ledger.json"
+    path.write_text(json.dumps(original),encoding="utf8")
+    sha=sha256(path.read_bytes()).hexdigest()
+    doc={"schema":1,"kind":"CAPITAL_EVENT_TRACE","sessions":{}}
+    stub=ArchiveStub("CAPITAL_EVENT_TRACE",doc)
+    stub.root=tmp_path
+    stub.documents["CAPITAL_EVENT_TRACE"]=[{
+        "issuer_raw_sha256":sha,
+        "receipt":{"original_raw_path":"ledger.json"},
+    }]
+    event={
+        "order_id":"baseline|swing|B1",
+        "original_packet_sha256":sha,
+        "source_event_index":0,
+        "source_event_sha256":digest(original["events"][0]),
+        "kind":"PLACE","ticker":"MOCK.NS",
+        "at":"2026-11-12T09:20:00+05:30","quantity":1,
+    }
+    with pytest.raises(CapitalTraceError,match="ORIGINAL_PAPER_ORDER_EVENT_OMITTED"):
+        verify_original_journal_events(SimpleNamespace(archive=stub),[event])
