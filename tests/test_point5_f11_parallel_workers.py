@@ -154,15 +154,18 @@ def test_f11_study_docker_processes_only_approved_isolated_projects(tmp_path,mon
         assert kwargs["capture_output"] is True
         assert "day-trader-india-paper" not in command
         assert str(COMPOSE) in command
+        if command[:3]==["docker","volume","inspect"]:
+            return SimpleNamespace(returncode=1,stdout="",stderr="no such volume")
         assert "--project-name" in command
         return SimpleNamespace(returncode=0,stdout="",stderr="")
     monkeypatch.setattr(runner.subprocess,"run",mocked)
     done=start(root,COMPOSE,confirmed=True,quota_accepted=True)
     assert done["status"].endswith("HEALTH_UNVERIFIED")
-    assert len(calls)==4
+    assert len(calls)==6  # two ps --all + volume guards + up
     assert sum(x[-3:]==["up","-d","--build"] for x in calls)==2
     expected={project(root,"baseline"),project(root,"gemini")}
-    assert {c[c.index("--project-name")+1] for c in calls}==expected
+    assert {c[c.index("--project-name")+1] for c in calls
+            if "--project-name" in c}==expected
 
 
 def test_f11_reject_existing_running_compose_project(tmp_path,monkeypatch):
@@ -191,6 +194,8 @@ def test_f11_failed_second_docker_study_stops_new_first_without_deleting_volumes
     commands=[]
     def mocked(args,**kwargs):
         commands.append(args)
+        if args[:3]==["docker","volume","inspect"]:
+            return SimpleNamespace(returncode=1,stdout="",stderr="missing")
         second=("gemini" in args[args.index("--project-name")+1])
         bad=second and args[-3:]==["up","-d","--build"]
         return SimpleNamespace(
@@ -198,7 +203,7 @@ def test_f11_failed_second_docker_study_stops_new_first_without_deleting_volumes
     monkeypatch.setattr(runner.subprocess,"run",mocked)
     with pytest.raises(ParallelWorkerError,match="PROJECT_START_FAILED"):
         start(root,COMPOSE,confirmed=True,quota_accepted=True)
-    assert len(commands)==6  # 2 preflight, 2 start, 2 bounded stop
+    assert len(commands)==8  # 2 ps + 2 volume checks + 2 start + 2 stop
     assert all("down" not in x and "-v" not in x for x in commands)
     assert sum(x[-1]=="stop" for x in commands)==2
 
@@ -261,3 +266,23 @@ def test_f11_replay_journals_only_when_selected_and_never_during_recurring_run(
     with pytest.raises(ParallelObservationError,
                        match="INTERVAL_OR_RUN_LIMIT"):
         run(root,folder,interval_minutes=15,max_observations=1)
+
+
+def test_f11_existing_named_volume_can_never_be_silently_reused(
+        tmp_path,monkeypatch):
+    root=study(tmp_path)
+    generate(root,COMPOSE)
+    import india_trader.gemini_stage5_parallel_compose as runner
+    commands=[]
+    def mocked(args,**kwargs):
+        commands.append(args)
+        if args[:3]==["docker","volume","inspect"]:
+            return SimpleNamespace(
+                returncode=0,stdout='[{"Name":"old-study-volume"}]',stderr="")
+        return SimpleNamespace(returncode=0,stdout="",stderr="")
+    monkeypatch.setattr(runner.subprocess,"run",mocked)
+    with pytest.raises(ParallelWorkerError,
+                       match="EXISTING_DOCKER_VOLUME_REQUIRES_MANUAL"):
+        start(root,COMPOSE,confirmed=True,quota_accepted=True)
+    assert all("up" not in cmd for cmd in commands)
+    assert any("--all" in cmd for cmd in commands)
