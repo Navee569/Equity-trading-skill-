@@ -37,6 +37,16 @@ def number(value, *, positive=False):
     return float(d)
 
 
+def score_value(value):
+    if isinstance(value,bool) or not isinstance(value,(str,int,float,Decimal)):
+        return None
+    try:
+        d=Decimal(str(value))
+    except (InvalidOperation,ValueError):
+        return None
+    return float(d) if d.is_finite() and abs(d)<=1_000_000_000 else None
+
+
 def identity(value, limit=100):
     return value[:limit] if isinstance(value,str) and 0<len(value)<=limit else None
 
@@ -87,7 +97,7 @@ def position_exit_rows(overview):
                 active=number(protected_row["active_stop_inr"],positive=True)
             t1=recorded["t1_inr"]
             risk_type=(
-                "SIGNED_POSITION_POLICY" if policy_proved else
+                "PERSISTED_POSITION_POLICY_MATCHES_PINNED_CONTRACT" if policy_proved else
                 "SOURCE_POSITION_POLICY_NOT_VERIFIABLE")
             pending=(protected_row.get("pending_exit_reason")
                      if horizon!="intraday" else None)
@@ -195,9 +205,9 @@ def research_funnel(research, horizon, *, now=None):
             if not isinstance(raw,dict) or identity(raw.get("ticker")) is None:
                 ranked=[];break
             ticker=raw["ticker"]
-            score=number(raw.get("rank_score"))
+            score=score_value(raw.get("rank_score"))
             if score is None:
-                score=number(raw.get("momentum_score"))
+                score=score_value(raw.get("momentum_score"))
             rank=raw.get("rank",raw.get("momentum_rank"))
             if (ticker in seen or type(rank) is not int or
                     rank!=index or not ticker.endswith(".NS") or
