@@ -129,6 +129,27 @@
   .comparison-risk-budget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Point 10–13: source-bound positions, funnel, events and risk-adjusted folds. */
+.comparison-funnel-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:14px; }
+.comparison-funnel-stages { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px; }
+.comparison-funnel-stage { border:1px solid rgba(139,216,213,.20);border-radius:10px;padding:10px;min-width:0; }
+.comparison-funnel-stage span { font-size:.69rem;color:#b2ccd0;display:block;line-height:1.4; }
+.comparison-funnel-stage strong { font-size:.95rem;color:#edfdf8;display:block;margin-top:5px; }
+.comparison-top25 { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;max-height:260px;overflow-y:auto; }
+.comparison-top25-ticker { display:block;font-size:.7rem;word-break:break-word;padding:5px 0; }
+.comparison-top25-ticker small { color:#acc9d0; }
+.comparison-wide-table { min-width:1100px; }
+.comparison-risk-adjusted-table { min-width:1600px; }
+@media (max-width:1100px) {
+  .comparison-funnel-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:700px) {
+  .comparison-funnel-grid { grid-template-columns:1fr; }
+}
+@media (max-width:390px) {
+  .comparison-top25 { grid-template-columns:1fr; }
+}
+
 /* Point 8/9: preserve readable source detail and long paired OOS tables. */
 .comparison-cell-detail {
   display:block;
