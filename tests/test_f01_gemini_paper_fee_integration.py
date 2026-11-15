@@ -274,6 +274,16 @@ def test_actual_paper_broker_buy_sell_and_accounting_use_stage5_costs():
     assert not ledger["positions"]
     assert ledger["trades"][0]["net_pnl_inr"] == round(
         100 - original_entry_fee - sold["fee_inr"], 2)
+    # F08: the actual closed-trade journal (not a manually edited snapshot)
+    # now retains the original acquisition timestamp and precise SELL time.
+    closed=ledger["trades"][0]
+    assert closed["opened_at"]==AT.isoformat()
+    assert closed["source_strategy"]=="positional"
+    assert closed["exit_order_id"]==sell["id"]
+    assert closed["holding_duration_seconds"]==180
+    assert closed["holding_duration_verified"] is True
+    assert closed["remaining_shares_after_exit"]==0
+    assert closed["reason"]=="EOD_STRUCTURAL_STOP"
     assert ledger["events"][-1][EVENT_FIELD] == POLICY
     assert reconcile(ledger)["cash_inr"] == ledger["cash_inr"]
 
