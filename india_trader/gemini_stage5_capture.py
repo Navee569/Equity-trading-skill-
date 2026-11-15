@@ -13,6 +13,7 @@ import stat
 from .core import IST
 from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_stage5_observer import observe
+from .gemini_stage5_monthly_proof import derive, MonthlyProofError
 
 VERSIONS = {"baseline": LEGACY, "gemini": CANDIDATES}
 HORIZONS = ("intraday", "swing", "positional")
@@ -44,7 +45,8 @@ def _read(path):
     return doc, hashlib.sha256(data).hexdigest()
 
 
-def capture(manifest, *, previous=None, now=None):
+def capture(manifest, *, previous=None, now=None,
+            include_replay_journals=False):
     if (not isinstance(manifest, dict) or
             set(manifest) != {"mode","capital_inr","sleeves_inr","accounts"} or
             manifest["mode"] != "PAPER_ONLY"):
@@ -64,6 +66,8 @@ def capture(manifest, *, previous=None, now=None):
         raise CaptureError("TIMEZONE_AWARE_CAPTURE_CLOCK_REQUIRED")
     at=clock.astimezone(IST).isoformat()
     sanitized, hashes={}, {}
+    journals = {"baseline":{},"gemini":{}}
+    months = {"baseline":[],"gemini":[]}
     keep=("cash_inr","initial_capital_inr","positions","trades","last_marks")
     for label, names in VERSIONS.items():
         sanitized[label]={}
@@ -84,6 +88,27 @@ def capture(manifest, *, previous=None, now=None):
                 "mode":"PAPER_ONLY", "orders_possible":False,
                 "active_strategy_version":names[horizon]}
             hashes[label][horizon]=digest
+            if horizon == "positional":
+                try:
+                    proof=derive(original,label,at)
+                except MonthlyProofError as exc:
+                    raise CaptureError(
+                        "UNVERIFIED_PERSISTED_MONTHLY_BATCH_JOURNAL") from exc
+                sanitized[label][horizon]["monthly_review_evidence"]=proof
+                months[label]=[item["month"] for item in proof]
+            if include_replay_journals:
+                # F12: original paper event indices must be preserved from
+                # the SAME ledger read as balances and month history.
+                if (not isinstance(original.get("orders"),list) or
+                        not isinstance(original.get("events"),list)):
+                    raise CaptureError("REPLAY_SOURCE_ORDERS_EVENTS_MISSING")
+                journals[label][horizon] = {
+                    **{k:original[k] for k in keep},
+                    "mode":"PAPER_ONLY", "orders_possible":False,
+                    "active_strategy_version":names[horizon],
+                    "orders":original["orders"], "events":original["events"],
+                    "source_ledger_sha256":digest,
+                }
     entries=[{"as_of":at,"profiles":sanitized}]
     if previous is not None:
         if (not isinstance(previous,dict) or
@@ -95,7 +120,12 @@ def capture(manifest, *, previous=None, now=None):
         entries=previous["observations"]+entries
     record={"mode":"PAPER_ONLY","capital_inr":manifest["capital_inr"],
             "sleeves_inr":manifest["sleeves_inr"],
-            "captured_at":at,"observations":entries}
+            "captured_at":at,"observations":entries,
+            "monthly_rebalances":months,
+            "source_ledger_sha256":hashes}
+    if include_replay_journals:
+        record["replay_journals"]=journals
+        record["replay_journal_captured_at"]=at
     observe(record)
     return record,hashes
 
@@ -106,6 +136,9 @@ def main(argv=None):
     parser.add_argument("--manifest",type=Path,required=True)
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--previous",type=Path)
+    parser.add_argument(
+        "--include-replay-journals",action="store_true",
+        help="Explicitly capture source orders and fills for offline F12 bridge")
     args=parser.parse_args(argv)
     source=[p.resolve() for p in (args.manifest,args.previous) if p is not None]
     if args.output.resolve() in source or args.output.exists():
@@ -117,7 +150,9 @@ def main(argv=None):
     manifest=json.loads(args.manifest.read_text(encoding="utf8"))
     previous=(json.loads(args.previous.read_text(encoding="utf8"))
               if args.previous else None)
-    data, hashes=capture(manifest,previous=previous)
+    data, hashes=capture(
+        manifest,previous=previous,
+        include_replay_journals=args.include_replay_journals)
     fd=os.open(args.output,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,"w",encoding="utf8") as file:
         file.write(json.dumps(data,indent=2,sort_keys=True)+"\n")
