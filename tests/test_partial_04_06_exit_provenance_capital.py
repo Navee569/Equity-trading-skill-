@@ -1,0 +1,224 @@
+"""P04-P06 source-level proof fixtures. No broker calls; Codex runs tests.
+
+Fixtures are deliberately synthetic and never qualify as real archival
+publisher authenticity or an observed trading performance sample.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from india_trader.gemini_point3_provenance import clock, digest
+from india_trader.gemini_point3_signal_research import Point3Dataset
+from india_trader.gemini_stage5_replay import Evidence, _digest
+from india_trader.gemini_historical_sell_gate_audit import (
+    SellGateAuditError, check_exit_trace)
+from india_trader.gemini_historical_archive_coverage import coverage_report
+from india_trader.gemini_historical_shared_capital_audit import (
+    CapitalTraceError, audit_shared_capital)
+
+
+class ArchiveStub:
+    identity = "f"*64
+
+    def __init__(self, kind, payload):
+        self.documents = {kind: [{"issuer_raw_sha256": "a"*64}]}
+        self.kind = kind
+        self.payload = payload
+
+    def content(self, kind):
+        assert kind == self.kind
+        return deepcopy(self.payload)
+
+
+class TapeStub(Evidence):
+    def __init__(self, buys, sells):
+        self.capture = clock("2026-11-13T18:00:00+05:30")
+        self.sleeves = {
+            "intraday": Decimal("30000"),
+            "swing": Decimal("35000"),
+            "positional": Decimal("35000"),
+        }
+        self.fills = {"baseline": buys+sells, "gemini": []}
+
+    def validated_fills(self, label):
+        return self.fills[label]
+
+
+def fill(ticker, *, side, timestamp, fill_id, order_id, quantity=2):
+    return {
+        "fill_id": fill_id, "order_id": order_id,
+        "ticker": ticker, "horizon": "swing", "sector": "AUTOMOTIVE",
+        "timestamp": timestamp, "side": side, "product": "D",
+        "quantity": quantity, "price_inr": "100",
+    }
+
+
+def source_event(seq, prev, kind, time, order_id, **fields):
+    record = {
+        "seq": seq, "event_id": "evt-"+str(seq),
+        "kind": kind, "at": time, "profile": "baseline",
+        "horizon": "swing", "ticker": "MOCK.NS",
+        "order_id": order_id, "original_packet_sha256": "a"*64,
+        "previous_event_sha256": prev,
+        **fields,
+    }
+    return record
+
+
+def capital_fixture():
+    at = "2026-11-12T09:20:00+05:30"
+    sold = "2026-11-13T10:20:00+05:30"
+    order = "baseline|swing|B1"
+    buy = fill("MOCK.NS", side="BUY", timestamp=at,
+               fill_id="fb", order_id=order)
+    snap = {
+        "as_of": at, "order_id": order,
+        "source": "PAPER_LEDGER_ATOMIC_PRE_FILL",
+        "cash_before_inr": "35000",
+        "own_reserved_before_fill_inr": "250",
+        "own_remaining_after_fill_inr": "0",
+        "other_orders_reserved_inr": "0",
+        "other_pending_buys": [],
+    }
+    buy["reservation_at_fill"] = snap
+    buy["reservation_original_order_id"] = order
+    buy["reservation_source_sha256"] = _digest(snap)
+    sell = fill("MOCK.NS", side="SELL", timestamp=sold,
+                fill_id="fs", order_id="baseline|swing|S1")
+    entries = []
+    prev = "0"*64
+    for seq, kind, at_time, order_id, fields in (
+        (1, "PLACE", at, order,
+         {"quantity": 2, "limit_price_inr": "100", "reserve_inr": "250",
+          "sector": "AUTOMOTIVE"}),
+        (2, "BUY_FILL", at, order,
+         {"fill_id": "fb", "quantity": 2, "remaining_reserved_inr": "0"}),
+        (3, "SELL_FILL", sold, sell["order_id"],
+         {"fill_id": "fs", "quantity": 2}),
+    ):
+        record = source_event(seq, prev, kind, at_time, order_id, **fields)
+        entries.append(record)
+        prev = digest(record)
+    doc = {"schema":1,"kind":"CAPITAL_EVENT_TRACE","sessions":{
+        "2026-11-12":{"baseline":entries[:2]},
+        "2026-11-13":{"baseline":entries[2:]},
+    }}
+    data = SimpleNamespace(archive=ArchiveStub("CAPITAL_EVENT_TRACE",doc))
+    return data, TapeStub([buy],[sell]), entries
+
+
+def test_signed_capital_journal_reconstructs_place_fill_and_closed_sell():
+    data, tape, _ = capital_fixture()
+    report = audit_shared_capital(data, tape)
+    assert report["fully_reconstructed"]
+    assert report["profiles"]["baseline"]["matched_fills"] == 2
+    assert report["profiles"]["baseline"]["open_pending_buy_orders_at_capture"] == 0
+    assert report["broker_order_delivery_verified"] is False
+
+
+def test_capital_event_forged_order_chain_rejected():
+    data, tape, _ = capital_fixture()
+    data.archive.payload["sessions"]["2026-11-13"]["baseline"][0][
+        "previous_event_sha256"] = "b"*64
+    with pytest.raises(CapitalTraceError, match="SEQUENCE_HASH"):
+        audit_shared_capital(data, tape)
+
+
+def test_missing_capital_archive_never_becomes_a_validated_replay():
+    _, tape, _ = capital_fixture()
+    data = SimpleNamespace(archive=SimpleNamespace(documents={}))
+    assert audit_shared_capital(data, tape)["fully_reconstructed"] is False
+
+
+def exit_fixture():
+    at = "2026-11-12T15:10:00+05:30"
+    packet = {"time": at, "provider": "UPSTOX",
+              "bid_inr": "110", "ask_inr": "111"}
+    quote = {
+        "time":at, "provider":"UPSTOX", "bid":"110", "ask":"111",
+        "source_packet": packet,
+    }
+    row = {
+        "side":"SELL", "fill_id":"exit-1", "order_id":"S-1",
+        "profile":"gemini", "horizon":"intraday", "ticker":"MOCK.NS",
+        "strategy_version":"gemini-intraday-version-for-test",
+        "timestamp":at, "decision_at":"2026-11-12T15:05:00+05:30",
+        "quote_at":at, "bid_inr":"110", "ask_inr":"111",
+        "quote_provider":"UPSTOX","quote_source_sha256":digest(packet),
+        "quantity":2,
+    }
+    position = {
+        "opened_at":"2026-11-12T09:45:00+05:30",
+        "source_buy_signal_session":"2026-11-12", "quantity":2,
+    }
+    policy={"mode":"REGULAR_TIME_FLAT", "reason":"SCHEDULED_FLAT"}
+    trace = {
+        "fill_id":row["fill_id"], "order_id":row["order_id"],
+        "profile":"gemini", "horizon":"intraday","ticker":"MOCK.NS",
+        "strategy_version":row["strategy_version"],
+        "source":"ORIGINAL_PAPER_EXIT_DECISION",
+        "original_packet_sha256":"a"*64,
+        "trigger_at":"2026-11-12T15:05:00+05:30",
+        "decision_at":"2026-11-12T15:05:00+05:30",
+        "position":{
+            "opened_at":position["opened_at"],
+            "quantity_before":2,
+            "source_buy_signal_session":"2026-11-12"},
+        "policy":policy, "observation":{},
+    }
+    for field in ("position", "policy", "observation"):
+        trace[field+"_sha256"] = digest(trace[field])
+    doc={"schema":1,"kind":"EXIT_DECISION_TRACE","sessions":{
+        "2026-11-12":{"MOCK.NS":[trace]},
+    }}
+    data=SimpleNamespace(
+        archive=ArchiveStub("EXIT_DECISION_TRACE",doc),
+        kind={date(2026,11,12):"NORMAL"},
+        archived_quotes=lambda ticker, session:[quote],
+    )
+    return data,row,position
+
+
+def test_exact_original_time_exit_is_reconstructed_but_not_broker_issued():
+    data,row,position=exit_fixture()
+    proof=check_exit_trace(data,row,"gemini",position,[])
+    assert proof["status"]=="SIGNED_ORIGINAL_EXIT_CHAIN_RECONSTRUCTED"
+    assert proof["full_broker_order_execution_independently_verified"] is False
+
+
+def test_signed_exit_for_different_position_quantity_hard_fails():
+    data,row,position=exit_fixture()
+    position["quantity"]=3
+    with pytest.raises(SellGateAuditError,match="POSITION_SOLD"):
+        check_exit_trace(data,row,"gemini",position,[])
+
+
+def test_missing_original_exit_trace_is_incomplete_not_positive():
+    data,row,position=exit_fixture()
+    data.archive.documents.clear()
+    assert check_exit_trace(data,row,"gemini",position,[])["status"] == (
+        "MISSING_SIGNED_ORIGINAL_EXIT_DECISION_TRACE")
+
+
+def test_signed_but_sparse_daily_archives_cannot_claim_full_coverage():
+    data=object.__new__(Point3Dataset)
+    data.archive=SimpleNamespace(identity="f"*64)
+    data.sessions=[date(2026,11,12),date(2026,11,13)]
+    data.membership=[(
+        clock("2026-11-11T18:00:00+05:30"),date(2026,11,11),
+        tuple("MOCK%03d.NS"%i for i in range(500)))]
+    data.source={"NSE_CALENDAR":{"sessions":[]}}
+    data.daily={"^NIFTY500":[], "^NSEI":[], "^INDIAVIX":[]}
+    data.eligibility={}
+    data.adjustments={}
+    data.five_min={}
+    data.level1={}
+    report=coverage_report(data)
+    assert report["status"]=="INCOMPLETE_SIGNED_HISTORICAL_COVERAGE"
+    assert report["missing_counts"]["NIFTY500_CONSTITUENT_DAILY_OHLCV"]==1000
+    assert report["historical_publisher_authenticity_certified"] is False
