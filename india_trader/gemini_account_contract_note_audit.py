@@ -209,10 +209,10 @@ def main(argv=None):
     p.add_argument("--output",required=True)
     args=p.parse_args(argv)
     output=Path(args.output).expanduser().absolute()
-    if output.exists() or output.is_symlink() or any(
+    if (output.exists() or output.is_symlink() or any(
             parent.is_symlink() for parent in output.parents) or
             output in (Path(args.original_note).expanduser().absolute(),
-                       Path(args.itemized_receipt).expanduser().absolute()):
+                       Path(args.itemized_receipt).expanduser().absolute())):
         reject("REFUSE_OVERWRITE_OR_SYMLINK_AUDIT_OUTPUT")
     report=audit(args.original_note,args.itemized_receipt)
     fd=os.open(output,os.O_EXCL|os.O_CREAT|os.O_WRONLY,0o600)

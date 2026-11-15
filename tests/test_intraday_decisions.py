@@ -52,6 +52,31 @@ class DecisionAuditTests(unittest.TestCase):
                                     "RISK_PASSED", "PAPER_BUY_SUBMITTED", "BUY_FILLED"])
         self.assertEqual(self.rows()[-1]["order_id"],
                          json.loads(self.state.read_text())["orders"][0]["id"])
+        self.assertEqual(self.rows()[0]["strategy_version"],
+                         "intra-orb-legacy-v1")
+        self.assertEqual(self.rows()[0]["contract_schema_version"], 1)
+
+    def test_append_rejects_incomplete_or_tampered_contract_metadata(self):
+        signal_row = signal()
+        with self.assertRaises(ValueError):
+            append(path_for(self.state), {
+                "signal_id": signal_row["id"], "ticker": signal_row["ticker"],
+                "processed_at": DAY.isoformat(), "stage": "RISK",
+                "status": "BLOCKED", "reason": "test",
+                "strategy_version": "intra-orb-legacy-v1",
+            })
+        with self.assertRaises(ValueError):
+            append(path_for(self.state), {
+                "signal_id": signal_row["id"], "ticker": signal_row["ticker"],
+                "processed_at": DAY.isoformat(), "stage": "RISK",
+                "status": "BLOCKED", "reason": "test",
+                "strategy_id": "INTRA_ORB", "strategy_version": "intra-orb-legacy-v1",
+                "risk_policy_version": "intra-risk-legacy-v1",
+                "cost_policy_version": "intra-cost-legacy-v1",
+                "exit_policy_version": "tampered",
+                "contract_schema_version": 1,
+            })
+        self.assertFalse(path_for(self.state).exists())
 
     def test_missing_sector_is_explicit_and_blocks_retries(self):
         class Missing(FakeSectors):

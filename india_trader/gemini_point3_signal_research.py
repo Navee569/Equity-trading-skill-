@@ -847,7 +847,7 @@ def audit_replayed_buy_signals(data, generated, evidence):
             if (horizon=="intraday" and (
                     at < clock(candidate["signal_at"]) or
                     ("valid_until" in candidate and
-                     at > clock(candidate["valid_until"]))):
+                     at > clock(candidate["valid_until"]))) ):
                 fail("HISTORICAL_ORB_FILL_PRECEDES_QUALIFIED_BREAKOUT")
             if horizon in ("swing","positional"):
                 decision=clock(row["decision_at"])

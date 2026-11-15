@@ -131,8 +131,15 @@ def _load(path, strategy):
     if not path.is_file() or path.is_symlink():
         raise OvernightError("OVERNIGHT_PORTFOLIO_NOT_INITIALIZED")
     try:
-        initial = _read(path, "overnight paper portfolio")["initial_capital_inr"]
+        raw_state = _read(path, "overnight paper portfolio")
+        # Check the immutable overnight assumptions before generic contract
+        # migration. Otherwise a changed risk/cost schedule is reported as a
+        # malformed ledger, hiding the actionable policy-pin violation.
+        _policy(raw_state)
+        initial = raw_state["initial_capital_inr"]
         state = _state(path, {"initial_capital_inr": initial})
+    except OvernightError:
+        raise
     except (KeyError, ValueError, TypeError, OSError) as exc:
         raise OvernightError("INVALID_OVERNIGHT_LEDGER") from exc
     if state.get("overnight_strategy") != strategy or (

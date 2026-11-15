@@ -43,7 +43,9 @@ def _copy(root, target, relative):
     source = root / relative
     if not source.exists():
         return {"path": relative.as_posix(), "status": "ABSENT"}
-    if (source.is_symlink() or not source.is_file() or
+    ancestors = [source, *source.parents]
+    if (any(item.is_symlink() for item in ancestors if item != root) or
+            not source.is_file() or
             not source.resolve().is_relative_to(root) or
             source.stat().st_size > MAX_FILE_BYTES):
         raise SnapshotError("UNSAFE_SNAPSHOT_SOURCE: " + relative.as_posix())
@@ -70,8 +72,15 @@ def _copy(root, target, relative):
 
 def snapshot(root, destination, *, expected_revision=None):
     """Copy only bounded paper ledger/settings JSON into a new private folder."""
-    root = Path(root).expanduser().resolve(strict=True)
-    destination = Path(destination).expanduser().resolve()
+    requested_root = Path(root).expanduser().absolute()
+    if any(parent.is_symlink() for parent in
+           (requested_root, *requested_root.parents)):
+        raise SnapshotError("SNAPSHOT_ROOT_MUST_NOT_USE_SYMLINKS")
+    root = requested_root.resolve(strict=True)
+    destination = Path(destination).expanduser().absolute()
+    if any(parent.is_symlink() for parent in (destination, *destination.parents)):
+        raise SnapshotError("SNAPSHOT_DESTINATION_MUST_NOT_USE_SYMLINKS")
+    destination = destination.resolve()
     if destination == root or destination.is_relative_to(root):
         raise SnapshotError("SNAPSHOT_MUST_BE_OUTSIDE_REPOSITORY")
     if destination.exists():

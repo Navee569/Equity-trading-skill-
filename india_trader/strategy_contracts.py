@@ -132,8 +132,12 @@ def _selected(row: Mapping, horizon: str) -> dict:
         raise ContractError("INVALID_VERSIONED_RECORD")
     version = row.get("strategy_version")
     if version is None:
-        if any(field in row for field in FIELDS if field != "strategy_version"):
+        if (any(field in row for field in FIELDS if field != "strategy_version") or
+                FEE_MARKER in row):
             raise ContractError("INCOMPLETE_STRATEGY_VERSION")
+        schema = row.get("contract_schema_version", SCHEMA_VERSION)
+        if type(schema) is not int or schema != SCHEMA_VERSION:
+            raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
         return contract(horizon)
     base = contract(horizon, version)
     schema = row.get("contract_schema_version", SCHEMA_VERSION)
@@ -176,7 +180,8 @@ def stamp(row: dict, horizon: str, *, source: Mapping | None = None) -> dict:
             raise ContractError("CONFLICTING_STRATEGY_POLICY_VERSION")
         row.setdefault(key, value)
     row.setdefault("contract_schema_version", schema)
-    if row["contract_schema_version"] != schema:
+    if (type(row["contract_schema_version"]) is not int or
+            row["contract_schema_version"] != schema):
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
     return row
 
@@ -199,8 +204,9 @@ def align_uncommitted_exit_plan(order: dict, position: Mapping | None,
     if version != CANDIDATES.get(horizon):
         return order
     old=contract(horizon,version)
+    plan_schema=order.get("contract_schema_version",SCHEMA_VERSION)
     if (order.get("strategy_version") == version and
-            order.get("contract_schema_version",SCHEMA_VERSION)==SCHEMA_VERSION and
+            type(plan_schema) is int and plan_schema==SCHEMA_VERSION and
             order.get("cost_policy_version")==old["cost_policy_version"] and
             order.get(FEE_MARKER) is None):
         # Only a NEW order is normalized; historical saved order IDs are
@@ -224,10 +230,13 @@ def promote_new_order_cost_identity(order: dict, horizon: str) -> dict:
         return order
     if order.get("strategy_version") != CANDIDATES.get(horizon):
         raise ContractError("NEW_COST_POLICY_REQUIRES_GEMINI_ORDER")
-    if order.get("contract_schema_version") == NEW_CONTRACT_SCHEMA:
+    schema=order.get("contract_schema_version")
+    if type(schema) is not int:
+        raise ContractError("UNSUPPORTED_ORDER_CONTRACT_SCHEMA")
+    if schema == NEW_CONTRACT_SCHEMA:
         _selected(order, horizon)
         return order
-    if order.get("contract_schema_version") != SCHEMA_VERSION:
+    if schema != SCHEMA_VERSION:
         raise ContractError("UNSUPPORTED_ORDER_CONTRACT_SCHEMA")
     old = _selected(order, horizon)
     if order.get("side") == "SELL":
@@ -239,12 +248,15 @@ def promote_new_order_cost_identity(order: dict, horizon: str) -> dict:
 
 
 def horizon_for_ledger(state: Mapping) -> str:
-    if state.get("account_kind") == "OVERNIGHT_PAPER":
+    account_kind = state.get("account_kind")
+    if account_kind == "OVERNIGHT_PAPER":
         horizon = state.get("overnight_strategy")
         if horizon in ("swing", "positional"):
             return horizon
         raise ContractError("UNKNOWN_OVERNIGHT_STRATEGY")
-    return "intraday"
+    if account_kind in (None, "INTRADAY_PAPER"):
+        return "intraday"
+    raise ContractError("UNKNOWN_PAPER_ACCOUNT_KIND")
 
 
 def _hash_policy(policy: dict) -> str:
@@ -263,10 +275,14 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     """
     if not isinstance(state, dict):
         raise ContractError("INVALID_VERSIONED_LEDGER")
-    horizon = horizon or horizon_for_ledger(state)
+    if horizon is None:
+        horizon = horizon_for_ledger(state)
+    elif (state.get("account_kind") is not None and
+          horizon_for_ledger(state) != horizon):
+        raise ContractError("STRATEGY_HORIZON_ACCOUNT_MISMATCH")
     contract(horizon)  # validate horizon before attempting any migration
     schema = state.setdefault("contract_schema_version", SCHEMA_VERSION)
-    if schema != SCHEMA_VERSION:
+    if type(schema) is not int or schema != SCHEMA_VERSION:
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
     active = state.setdefault("active_strategy_version", LEGACY[horizon])
     contract(horizon, active)  # identify separately from held-position rules
@@ -276,6 +292,9 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     versioned_account = state.get("paper_policy_schema_version", 1)
     if type(versioned_account) is not int or versioned_account not in (1, 2):
         raise ContractError("UNSUPPORTED_PAPER_POLICY_SCHEMA")
+    if versioned_account == 2:
+        from .policy_migration_f02 import validate_registry
+        validate_registry(state, horizon)
     expected_active = contract(
         horizon, active,
         execution_fee_policy=(STAGE5_COST_POLICY
@@ -284,9 +303,6 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     policy_versions = state.setdefault("active_policy_versions", expected_active)
     if policy_versions != expected_active:
         raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
-    if versioned_account == 2:
-        from .policy_migration_f02 import validate_registry
-        validate_registry(state, horizon)
 
     if state.get("mode") != "PAPER_ONLY" or state.get("orders_possible") is not False:
         raise ContractError("UNSAFE_NONPAPER_LEDGER")
@@ -340,12 +356,19 @@ def summary(state: Mapping) -> dict:
     """Provenance exposed to reports/UI without changing execution policies."""
     horizon = horizon_for_ledger(state)
     versioned_account = state.get("paper_policy_schema_version", 1)
+    if type(versioned_account) is not int or versioned_account not in (1, 2):
+        raise ContractError("UNSUPPORTED_PAPER_POLICY_SCHEMA")
+    if versioned_account == 2:
+        from .policy_migration_f02 import validate_registry
+        validate_registry(state, horizon)
     active_version = state.get("active_strategy_version", LEGACY[horizon])
     active = contract(
         horizon, active_version,
         execution_fee_policy=(STAGE5_COST_POLICY if
             versioned_account == 2 and active_version == CANDIDATES[horizon]
             else None))
+    if state.get("active_policy_versions", active) != active:
+        raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
     versions = sorted({row.get("strategy_version", LEGACY[horizon])
                        for key in ("positions", "orders", "trades")
                        for row in state.get(key, ()) if isinstance(row, dict)})
