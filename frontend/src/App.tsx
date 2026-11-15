@@ -10,17 +10,19 @@ import OvernightDesk from './OvernightDesk';
 import OvernightSettings from './OvernightSettings';
 import NextNseSession from './NextNseSession';
 import DailyPulseChart from './DailyPulseChart';
+import StrategyComparison from './StrategyComparison';
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_TIME__: string;
 
-type Tab = 'dashboard' | 'debate' | 'trading' | 'swing' | 'positional' | 'settings';
+type Tab = 'dashboard' | 'debate' | 'trading' | 'swing' | 'positional' | 'comparison' | 'settings';
 const tabs: { id: Tab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: '◫' },
   { id: 'debate', label: 'AI Studio', icon: '✦' },
   { id: 'trading', label: 'Trading', icon: '▣' },
   { id: 'swing', label: 'Swing', icon: '↗' },
   { id: 'positional', label: 'Positional', icon: '◈' },
+  { id: 'comparison', label: 'Compare', icon: '≋' },
   { id: 'settings', label: 'Settings', icon: '⚙' },
 ];
 
@@ -376,6 +378,13 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
         <DailyPulseChart daily={data.trading.daily} />
       </section>
     </div>
+    <section className="card panel comparison-home-card" aria-label="Paper strategy comparison and audit readiness">
+      <div className="section-heading"><div><span className="eyebrow">PAPER STRATEGY AUDIT</span>
+        <h2>Version, risk &amp; comparison</h2></div><span className="pill muted">Read-only</span></div>
+      <p className="hint">Compare baseline and Gemini strategy identities, inspect protective-monitor risk, and review real six-account paper observation milestones. Performance remains unverified until independent source and execution QA.</p>
+      <button type="button" className="button comparison-home-open" onClick={() => onNavigate('comparison')}>
+        View strategy comparison and risk evidence</button>
+    </section>
     <StreamLatencyPanel data={data} />
     <section className="card panel"><SectionTitle eyebrow="MARKET WATCH" title="Latest candidates" right={`${data.scanner.coverage.candidate_pool ?? data.scanner.candidates.length} in pool`} />
       {data.scanner.candidates.length ? data.scanner.candidates.slice(0, 4).map((row) =>
@@ -1109,6 +1118,7 @@ export default function App() {
         {activeTab === 'trading' && <Trading data={data} />}
         {activeTab === 'swing' && <OvernightDesk data={data} strategy="swing" token={token} />}
         {activeTab === 'positional' && <OvernightDesk data={data} strategy="positional" token={token} />}
+        {activeTab === 'comparison' && <StrategyComparison data={data} token={token} />}
         {activeTab === 'settings' && <SettingsScreen data={data} token={token} onTokenChange={setToken} />}
         <footer className="page-foot">Paper research and simulation only. No live broker orders. Data and AI decisions can be unavailable or stale.</footer>
       </main></div>
@@ -1119,7 +1129,7 @@ export default function App() {
           onClick={() => { setTab(item.id); setMoreOpen(false); }}>
           <span aria-hidden="true">{item.icon}</span><small>{item.label}</small>
         </button>)}
-      <button type="button" className={moreOpen || activeTab === 'settings' || activeTab === 'debate' ? 'active' : ''}
+      <button type="button" className={moreOpen || activeTab === 'settings' || activeTab === 'debate' || activeTab === 'comparison' ? 'active' : ''}
         aria-label="More workspaces" aria-expanded={moreOpen} aria-controls="mobile-more-menu"
         onClick={() => setMoreOpen((value) => !value)}>
         <span aria-hidden="true">☷</span><small>More</small>
@@ -1135,13 +1145,15 @@ export default function App() {
             onClick={() => setMoreOpen(false)}>×</button>
         </div>
         <nav aria-label="Additional workspaces">
-          {visibleTabs.filter((item) => ['settings', 'debate'].includes(item.id)).map((item) =>
+          {visibleTabs.filter((item) => ['settings', 'debate', 'comparison'].includes(item.id)).map((item) =>
             <button type="button" key={item.id}
               className={activeTab === item.id ? 'selected' : ''}
               aria-current={activeTab === item.id ? 'page' : undefined}
               onClick={() => { setTab(item.id); setMoreOpen(false); }}>
               <span aria-hidden="true">{item.icon}</span>
-              <span>{item.label}<small>{item.id === 'settings' ? 'Accounts, sources and preferences' : 'Optional AI research controls'}</small></span>
+              <span>{item.label}<small>{item.id === 'settings' ? 'Accounts, sources and preferences' :
+                  item.id === 'comparison' ? 'Source versions, risks and paper evidence' :
+                  'Optional AI research controls'}</small></span>
               <span className="mobile-more-arrow" aria-hidden="true">↗</span>
             </button>)}
         </nav>
