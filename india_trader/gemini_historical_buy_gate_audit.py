@@ -50,7 +50,7 @@ def _packet(packet,hashed,*,required=None):
     return packet
 
 
-def _one_minute(data,row,candidate,packet,quote,decision):
+def _one_minute(data,row,candidate,packet,quote,decision,*,label):
     if not isinstance(packet,dict):
         fail("ORIGINAL_COMPLETED_ONE_MINUTE_BAR_NOT_ARCHIVED")
     raw=_packet(packet.get("original_packet"),
@@ -61,12 +61,17 @@ def _one_minute(data,row,candidate,packet,quote,decision):
             raw.get("provider") not in BROKERS):
         fail("INDEPENDENT_ONE_MINUTE_SOURCE_IDENTITY_MISMATCH")
     at=clock(raw["timestamp"])
+    bar_end=at+timedelta(minutes=1)
+    # Legacy demands the NEXT completed 1m bar after signal. Gemini
+    # deliberately retains one-minute freshness without the legacy
+    # above-breakout reconfirmation constraint (Stage4 F03 audit).
     if (at.second or at.microsecond or
-            at.minute<0 or at.date()!=decision.date() or
-            not clock(candidate["signal_at"])<at+timedelta(minutes=1)
-            <=decision or
-            decision-(at+timedelta(minutes=1))>timedelta(minutes=3)):
-        fail("ONE_MINUTE_CONFIRMATION_NOT_COMPLETED_AFTER_ORB_SIGNAL")
+            at.date()!=decision.date() or
+            bar_end>decision or
+            decision-bar_end>timedelta(minutes=3) or
+            (label=="baseline" and
+             not clock(candidate["signal_at"])<bar_end)):
+        fail("ONE_MINUTE_SOURCE_FRESHNESS_OR_LEGACY_RECONFIRMATION_FAILED")
     lo=_numeric(raw["low"]); hi=_numeric(raw["high"])
     close=_numeric(raw["close"])
     if (not 0<lo<=min(_numeric(raw["open"]),close) or
@@ -79,7 +84,8 @@ def _one_minute(data,row,candidate,packet,quote,decision):
         if clock(x["timestamp"])+timedelta(minutes=5)<=decision]
     if not five:
         fail("ARCHIVED_FIVE_MINUTE_CONFIRMATION_ABSENT")
-    if (close<=or_high or _numeric(five[-1]["close"])<=or_high or
+    if label=="baseline" and (
+            close<=or_high or _numeric(five[-1]["close"])<=or_high or
             _numeric(row["price_inr"])<=or_high or
             abs(_numeric(row["price_inr"])/close-1)>Decimal(".005")):
         fail("ORIGINAL_ONE_MINUTE_BREAKOUT_NOT_INDEPENDENTLY_RECONFIRMED")
@@ -299,7 +305,8 @@ def check_entry_trace(data,row,candidate,quote,*,label):
         except (ValueError,KeyError) as exc:
             raise BuyGateAuditError(
                 "INDEPENDENT_GEMINI_BROKER_PRICE_OR_SPREAD_GATE_FAILED") from exc
-    _one_minute(data,row,candidate,trace.get("one_minute"),quote,decision)
+    _one_minute(data,row,candidate,trace.get("one_minute"),quote,
+                decision,label=label)
     if label=="baseline":
         _ai4(trace,candidate,decision)
     else:
