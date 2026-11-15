@@ -31,8 +31,12 @@ KINDS = frozenset((
     # Optional eighth source: independently reviewed contemporaneous AI,
     # 1m candle, macro, and final pre-fill risk decision receipts.
     "ENTRY_DECISION_TRACE",
+    # Signed original decision packets for per-fill SELL provenance and
+    # chronological cross-sleeve order/reservation journal receipts.
+    "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE",
 ))
-OPTIONAL_KINDS = frozenset(("ENTRY_DECISION_TRACE",))
+OPTIONAL_KINDS = frozenset((
+    "ENTRY_DECISION_TRACE", "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE"))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
 MAX_DOC_BYTES = 300 * 1024 * 1024
@@ -293,7 +297,9 @@ class AuditedArchive:
                         combined[field][key] = deepcopy(value)
                     elif kind in ("NSE_ELIGIBILITY","CORPORATE_ADJUSTMENTS",
                                   "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1",
-                                  "ENTRY_DECISION_TRACE"):
+                                  "ENTRY_DECISION_TRACE",
+                                  "EXIT_DECISION_TRACE",
+                                  "CAPITAL_EVENT_TRACE"):
                         if not isinstance(value, dict):
                             raise SourceAuditError("MALFORMED_DATED_SOURCE_PARTITION")
                         dest=combined[field].setdefault(key,{})
