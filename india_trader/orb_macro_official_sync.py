@@ -102,17 +102,30 @@ class Plain(HTMLParser):
         self.anchors=[]
         self.href=None
         self.link=[]
+        self.ignored=0
     def handle_starttag(self,tag,attrs):
+        if tag in ("script","style","noscript"):
+            self.ignored+=1
+            return
+        if self.ignored:
+            return
         if tag=="a":
             self.href=dict(attrs).get("href")
             self.link=[]
         if tag in ("p","div","tr","li","br","h1","h2","h3"):
             self.parts.append("\n")
     def handle_data(self,text):
+        if self.ignored:
+            return
         self.parts.append(text)
         if self.href is not None:
             self.link.append(text)
     def handle_endtag(self,tag):
+        if tag in ("script","style","noscript"):
+            self.ignored=max(0,self.ignored-1)
+            return
+        if self.ignored:
+            return
         if tag=="a" and self.href is not None:
             self.anchors.append((self.href," ".join(self.link)))
             self.href=None
