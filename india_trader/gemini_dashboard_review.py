@@ -199,6 +199,8 @@ def _project(summary, capture, now):
                 raise DashboardReviewError("PAPER_SOURCE_MARK_PROOF_INCOMPLETE") from exc
             if _amount(float(from_source)) != equity:
                 raise DashboardReviewError("PAPER_MARKED_EQUITY_NOT_DERIVED_FROM_SOURCE")
+            if any(not isinstance(trade,dict) for trade in trades):
+                raise DashboardReviewError("MALFORMED_PAPER_SELL_SOURCE_ROW")
             visible_trades = [
                 trade for trade in trades
                 if trade.get("strategy_version",LEGACY[horizon]) ==
@@ -360,7 +362,8 @@ def latest_review(now=None, reports_dir=None):
                 sha256(capture_bytes).hexdigest()):
             raise DashboardReviewError("PAPER_SNAPSHOT_SHA256_MISMATCH")
         return _project(summary, _json_bytes(capture_bytes), now)
-    except (DashboardReviewError, OSError, ValueError, TypeError, KeyError):
+    except (DashboardReviewError, OSError, ValueError, TypeError,
+            KeyError, IndexError, AttributeError, ArithmeticError):
         return _unavailable(
             "SOURCE_UNAVAILABLE",
             reason="Comparison observation is missing, inconsistent or unreadable")
