@@ -39,32 +39,43 @@ def coverage_report(data, *, start=None, end=None, require_all_level1=True):
         if len(gaps.setdefault(kind, [])) < sample_limit:
             gaps[kind].append(key)
 
-    source_calendar = data.source["NSE_CALENDAR"]
-    holidays = source_calendar.get("holidays")
+    # The signed cash-session calendar has an immutable sessions-only schema.
+    # Holidays/exceptional weekday closures must have their OWN retained raw
+    # NSE source, independently reviewed and signed under the same F10 key.
+    # Never read an unsigned "holidays" field that the archive rejects.
     closure_map = {}
-    if not isinstance(holidays, list):
+    if "NSE_CLOSURES" not in data.archive.documents:
         missing("OFFICIAL_NON_TRADING_DAY_REGISTER", begin.isoformat())
     else:
-        for item in holidays:
+        closures = data.archive.content("NSE_CLOSURES")
+        if (set(closures) != {"schema", "kind", "sessions"} or
+                closures["schema"] != 1 or
+                closures["kind"] != "NSE_CLOSURES" or
+                not isinstance(closures["sessions"], dict)):
+            raise HistoricalCoverageError("INVALID_SIGNED_NSE_CLOSURES_SCHEMA")
+        for date_text, item in closures["sessions"].items():
+            d = day(date_text)
             if (not isinstance(item, dict) or
-                    set(item) != {"date", "published_at"}):
-                raise HistoricalCoverageError("INVALID_SIGNED_NSE_HOLIDAY_DOCUMENT")
-            d = day(item["date"])
-            if d in closure_map:
-                raise HistoricalCoverageError("DUPLICATE_OFFICIAL_CLOSED_SESSION")
-            if clock(item["published_at"]).date() > d:
-                raise HistoricalCoverageError("LOOKAHEAD_OR_RETROSPECTIVE_HOLIDAY")
+                    set(item) != {"published_at", "source_packet_sha256",
+                                  "reason"} or
+                    not isinstance(item["reason"], str) or
+                    not item["reason"].strip() or
+                    not isinstance(item["source_packet_sha256"], str) or
+                    len(item["source_packet_sha256"]) != 64):
+                raise HistoricalCoverageError("INVALID_SIGNED_OFFICIAL_CLOSURE")
+            if clock(item["published_at"]) > _at(d, 9, 15):
+                raise HistoricalCoverageError("POST_SESSION_NSE_CLOSURE_LOOKAHEAD")
             closure_map[d] = item
         cursor = begin
         signed_sessions = set(dates)
         while cursor <= finish:
-            if cursor.weekday() < 5 and cursor not in signed_sessions and (
-                    cursor not in closure_map):
-                missing("UNACCOUNTED_WEEKDAY_NSE_SESSION", cursor.isoformat())
             if cursor in signed_sessions and cursor in closure_map:
                 raise HistoricalCoverageError("NSE_SESSION_MARKED_OPEN_AND_CLOSED")
+            if (cursor.weekday() < 5 and cursor not in signed_sessions
+                    and cursor not in closure_map):
+                missing("UNACCOUNTED_WEEKDAY_NSE_SESSION", cursor.isoformat())
             cursor += timedelta(days=1)
-    if not scoped or begin < dates[0] or finish > dates[-1]:
+    if not scoped or begin > dates[-1] or finish < dates[0]:
         missing("REQUESTED_SESSION_ENDPOINTS_NOT_COVERED",
                 begin.isoformat() + ".." + finish.isoformat())
     daily_dates = {
