@@ -2,7 +2,7 @@
 
 Official RBI Monetary Policy Committee 2026-27 dates: RBI's 23 March 2026
 release "Meeting Schedule of the Monetary Policy Committee for 2026-2027"
-https://www.rbi.org.in/scripts/FS_PressRelease.aspx?prid=62422
+https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422
 This is source-pinned schedule data, NOT a provider-guaranteed calendar of
 extraordinary unscheduled RBI meetings. The user must update the calendar
 when a new fiscal year is published. Until then, source scope fails closed.
@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from .core import IST
 from .market_scanner import trading_day
 
-RBI_SOURCE = "https://www.rbi.org.in/scripts/FS_PressRelease.aspx?prid=62422"
+RBI_SOURCE = "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"
 RBI_MPC = frozenset(
     date(y, m, d)
     for y, m, a, b in (
