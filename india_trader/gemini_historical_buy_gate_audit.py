@@ -80,8 +80,8 @@ def _one_minute(data,row,candidate,packet,quote,decision):
     if not five:
         fail("ARCHIVED_FIVE_MINUTE_CONFIRMATION_ABSENT")
     if (close<=or_high or _numeric(five[-1]["close"])<=or_high or
-            _numeric(quote["price_inr"])<=or_high or
-            abs(_numeric(quote["price_inr"])/close-1)>Decimal(".005")):
+            _numeric(row["price_inr"])<=or_high or
+            abs(_numeric(row["price_inr"])/close-1)>Decimal(".005")):
         fail("ORIGINAL_ONE_MINUTE_BREAKOUT_NOT_INDEPENDENTLY_RECONFIRMED")
     return at
 
@@ -153,7 +153,12 @@ def _macro(trace,row,decision):
         if abs((today-bday).days)<=1:
             fail("GEMINI_BUDGET_ADJACENT_DAY_BLACKOUT")
     neighbors=raw["nse_holiday_neighbors"]
-    if (not isinstance(neighbors,list) or len(neighbors)!=2 or
+    if not isinstance(neighbors,list):
+        fail("GEMINI_EXCHANGE_ADJACENT_DAY_NOT_PROVEN_CLEAR")
+    expected={d.isoformat() for d in (
+        today-timedelta(days=1),today+timedelta(days=1))
+        if d.weekday()<5}
+    if ({x.get("date") for x in neighbors if isinstance(x,dict)}!=expected or
             any(not isinstance(x,dict) or x.get("source")!=
                 "SIGNED_NSE_CASH_SESSION_CALENDAR" or
                 x.get("verified") is not True or
@@ -229,13 +234,15 @@ def _risk(trace,row,quote,decision):
     return True
 
 
-def check_entry_trace(data,row,candidate,quote):
+def check_entry_trace(data,row,candidate,quote,*,label):
     """Prove signed decision-source consistency, not broker trade delivery.
 
     A matching signed packet is still a REVIEWER attestation, not an exchange
     signature. Absence of the optional source is a strict NOT_VERIFIED result.
     """
     originals=data.archive.documents.get("ENTRY_DECISION_TRACE")
+    if label not in ("baseline","gemini"):
+        fail("UNKNOWN_REPLAY_ENTRY_AUDIT_PROFILE")
     if not originals:
         return {
             "status":"MISSING_INDEPENDENTLY_SIGNED_ORIGINAL_BUY_GATE_TRACE",
@@ -256,22 +263,24 @@ def check_entry_trace(data,row,candidate,quote):
     trace=matches[0]
     decision=clock(trace.get("decision_at"))
     fill_at=clock(row["timestamp"])
+    issuer_hashes={src["issuer_raw_sha256"] for src in originals}
     if (not isinstance(trace.get("original_source_packet_sha256"),str) or
-            not HASH.fullmatch(trace["original_source_packet_sha256"]) or
-            trace.get("profile")!=row["profile"] or
+            trace["original_source_packet_sha256"] not in issuer_hashes or
+            trace.get("profile")!=label or
             trace.get("horizon")!="intraday" or
             trace.get("ticker")!=row["ticker"] or
             trace.get("strategy_version")!=candidate["strategy_version"] or
             trace.get("order_id")!=row["order_id"] or
             trace.get("quote_source_sha256")!=row["quote_source_sha256"] or
             trace.get("candidate_sha256")!=digest(candidate) or
+            clock(trace["decision_at"])!=clock(row["decision_at"]) or
             clock(trace["signal_at"])!=clock(candidate["signal_at"]) or
             clock(trace["fill_at"])!=fill_at or
             not clock(candidate["signal_at"])<=decision<=fill_at or
             (fill_at-decision)>timedelta(minutes=5)):
         fail("ARCHIVED_ENTRY_GATE_BUY_SOURCE_OR_CHRONOLOGY_MISMATCH")
     _one_minute(data,row,candidate,trace.get("one_minute"),quote,decision)
-    if row["profile"]=="baseline":
+    if label=="baseline":
         _ai4(trace,candidate,decision)
     else:
         _macro(trace,row,decision)
