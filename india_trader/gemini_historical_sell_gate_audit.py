@@ -53,7 +53,8 @@ def _original_trace(data, row, label):
     return found[0] if found else None
 
 
-def check_exit_trace(data, row, label, position, source_candidates,\n                     entry_signal=None):
+def check_exit_trace(data, row, label, position, source_candidates,
+                     entry_signal=None):
     """Check original signed decision, as-of position and independent trigger.
 
     Returns an explicit INCOMPLETE status if the external signed evidence is
