@@ -6,6 +6,7 @@ Clenow adapter remains available to positions opened under its own profile.
 from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
+from hashlib import sha256
 
 from .core import IST
 from .market_data_manager import MarketDataManager
@@ -124,6 +125,18 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         raise MomentumError("POS_MOMENTUM_NOT_ACTIVE")
     if not symbols or not isinstance(symbols, (tuple, list)):
         raise MomentumError("NIFTY500_CONSTITUENTS_REQUIRED")
+    # A 400-member survivor subset is not a legitimate monthly Nifty500
+    # cross-sectional ranking. The *whole current published* official EQ
+    # master must be the source of the requested universe, even if all its
+    # members later fail a stock-specific trading eligibility restriction.
+    from .nifty500_universe import current_nifty500_master
+    official = current_nifty500_master(root, now=clock)
+    if (len(symbols) != len(official) or
+            len(symbols) != len(set(symbols)) or
+            set(symbols) != set(official)):
+        raise MomentumError("FULL_OFFICIAL_NIFTY500_MEMBER_SET_REQUIRED")
+    universe_sha256 = sha256(
+        "\\n".join(sorted(official)).encode("utf8")).hexdigest()
     feeder = manager if manager is not None else MarketDataManager(now=clock, root=root)
     fetch = history_fetcher if history_fetcher is not None else feeder.fetch_daily_history
     flags = load_eligibility(root, as_of, symbols, now=clock)
@@ -184,6 +197,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         "total": len(symbols), "valid": len(symbols) - len(invalid_members),
         "excluded": len(invalid_members), "complete": not invalid_members,
         "paper_staging_eligible": not invalid_members,
+        "universe_sha256": universe_sha256,
     }
     # New orders require full member coverage; missing observations never
     # become a positive score or quiet eligibility pass.
