@@ -95,3 +95,55 @@ python -m pytest -q
 Codex should separately simulate same-timestamp multi-sleeve pending BUYs, out-of-order cancellation, partial BUY and SELL, missing historical trading days, false signed decision traces, stale/forged original quote packets, T1 before T2, intraday peak-dependent trailing, special-session exits, and original source bytes that omit one unfilled or rejected order.
 
 **Acceptance line:** source pathways and regression fixtures have been authored. Runtime tests, complete original source-history ingestion, genuinely independent fee reconciliation, publisher authenticity, deployed behavior, and statistical profitability have not been verified here. No merge or deployment was performed.
+
+## Unsigned source export: six original journals → reviewer-ready partitions
+
+The optional `gemini_historical_capital_archive_export.py` provides a
+strict read-only conversion of six **actual original** paper journal
+snapshots to the above `CAPITAL_EVENT_TRACE` normalized partitions.
+Unlike a manually prepared history, every normalized row includes the
+exact source event index and SHA and the original file SHA256. It refuses
+uncaptured placements, releases, fills and pre-SELL policy states, duplicate
+account source paths, backdated event order, and equal-time events from
+different account sleeves whose actual causal order is unknowable.
+
+Private operator input manifest (paths are examples, NOT observed accounts):
+
+```json
+{
+  "schema": 1,
+  "mode": "PAPER_ONLY",
+  "accounts": {
+    "baseline": {
+      "intraday": "source/baseline-intraday.json",
+      "swing": "source/baseline-swing.json",
+      "positional": "source/baseline-positional.json"
+    },
+    "gemini": {
+      "intraday": "source/gemini-intraday.json",
+      "swing": "source/gemini-swing.json",
+      "positional": "source/gemini-positional.json"
+    }
+  }
+}
+```
+
+```bash
+python -m india_trader.gemini_historical_capital_archive_export \
+  --root /private/original-journal-archive \
+  --spec /private/six-original-ledgers.json \
+  --output-dir /private/reviewer-ready-capital
+```
+
+The output directory **must not exist yet**, is created private,
+and must be reviewed before inclusion in an independently signed
+F10 manifest. The exporter deliberately **does not** issue a signature,
+pretend to authenticate the original paper feed, regenerate past fill
+proofs, or change historical cash. Its output is still unsigned until
+the independent reviewer finishes the original bytes and issuer review.
+Historical journal runs from before the new source telemetry have
+unrecoverable evidence gaps and must remain incomplete.
+
+Codex should also run `tests/test_partial_04_06_exit_provenance_capital.py`
+to exercise the new six-original-journal exporter and original source
+crosschecks, then verify the exporter against real saved paper ledgers.
