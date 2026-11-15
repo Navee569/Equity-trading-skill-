@@ -328,3 +328,49 @@ def assess(research, *, independent_fee_tariffs_verified=False,
         "modelled_returns_are_not_certified_live_profit":True,
         "no_broker_or_market_network_action":True,
     }
+
+
+def main(argv=None):
+    """Regenerate the compact deterministic after-cost audit, never overwrite."""
+    import argparse
+    import json
+    import os
+    from pathlib import Path
+    from .gemini_point3_provenance import digest
+
+    cli=argparse.ArgumentParser(
+        description="Read-only verified-input paper OOS statistics; no alpha claim")
+    cli.add_argument("--signed-source-research",required=True)
+    cli.add_argument("--output",required=True)
+    args=cli.parse_args(argv)
+    source=Path(args.signed_source_research).expanduser().absolute()
+    target=Path(args.output).expanduser().absolute()
+    if (source==target or target.exists() or target.is_symlink() or
+            not source.is_file() or source.is_symlink() or
+            any(p.is_symlink() for p in (*source.parents,*target.parents)) or
+            source.stat().st_size > 160*1024*1024):
+        fail("REFUSE_MISSING_OR_UNSAFE_OR_REWRITTEN_RESEARCH")
+    research=json.loads(source.read_text(encoding="utf8"))
+    answer=assess(research)
+    original=research.get("independent_net_profitability")
+    if original is not None and digest(original)!=digest(answer):
+        fail("EARLIER_SOURCE_RESEARCH_COMPARISON_DISAGREES_WITH_RECOMPUTATION")
+    # Limited summary, no raw customer notes or original quote book.
+    answer["strategy_specific_regime_evidence"]=research.get(
+        "strategy_specific_regime_evidence")
+    answer["original_source_research_sha256"]=digest(research)
+    fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+    with os.fdopen(fd,"w",encoding="utf8") as writer:
+        json.dump(answer,writer,sort_keys=True,indent=2,allow_nan=False)
+        writer.write("\n")
+    print(json.dumps({
+        "status":answer["status"],
+        "source_research_sha256":answer["original_source_research_sha256"],
+        "output":str(target),
+        "independently_certified":not bool(answer["acceptance_blockers"]),
+    },sort_keys=True))
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
