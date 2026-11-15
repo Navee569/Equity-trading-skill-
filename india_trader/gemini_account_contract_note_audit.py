@@ -22,7 +22,7 @@ import stat
 
 from .core import IST
 from .gemini_costs_stage5 import (
-    POLICY, D, rup, apply_fill, reconcile_contract_note, book_digest,
+    POLICY, SCHEDULE, D, rup, apply_fill, reconcile_contract_note, book_digest,
     CostEvidenceError,
 )
 
@@ -158,8 +158,20 @@ def audit(original_contract_note,evidence_path,*,now=None,tolerance_inr="0.01"):
             reject("NONUNIQUE_BROKER_NOTE_FILL")
     receipt={"total_fees_inr":evidence["reported_total_fees_inr"],
              "components":evidence["charges"]}
+    # Independent fee-rate sensitivity only. NSE cash IPFT has been
+    # described as INR 0.01 per crore of traded value by an Indian broker;
+    # that is 0.00001 basis points. This is NOT proof of Upstox's tariff,
+    # nor authority to change the existing immutable Stage5 policy.
+    indicative_schedule={**SCHEDULE,"ipft_bps":"0.00001"}
+    indicative=[]
+    for fill in sorted(evidence["fills"],key=lambda x:(
+            x["timestamp"],x["order_id"],x["fill_id"])):
+        indicative,_,_=apply_fill(
+            indicative,fill,schedule=indicative_schedule)
     try:
         model=reconcile_contract_note(book,receipt,tolerance_inr=tolerance_inr)
+        sensitivity=reconcile_contract_note(
+            indicative,receipt,tolerance_inr=tolerance_inr)
     except CostEvidenceError as exc:
         raise ContractNoteAuditError("ACCOUNT_NOTE_COMPONENTS_DISAGREE") from exc
     return {
@@ -175,6 +187,12 @@ def audit(original_contract_note,evidence_path,*,now=None,tolerance_inr="0.01"):
         "contract_note_date":evidence["note_date"],
         "charge_model":POLICY,
         "model_comparison":model,
+        "nse_cash_ipft_0_01_rupee_per_crore_sensitivity":{
+            "ipft_bps":"0.00001",
+            "not_an_account_specific_upstox_tariff":True,
+            "published_source_type":"SECONDARY_BROKER_DISCLOSURE",
+            "comparison":sensitivity,
+        },
         "fill_count":len(book),"fee_book_sha256":book_digest(book),
         "original_broker_note_authenticity_independently_confirmed":False,
         "data_transcription_requires_human_or_independent_OCR_review":True,
