@@ -128,3 +128,24 @@
 @media (max-width: 620px) {
   .comparison-risk-budget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Point 8/9: preserve readable source detail and long paired OOS tables. */
+.comparison-cell-detail {
+  display:block;
+  margin-top:5px;
+  color:#a9c6cc;
+  font-size:.69rem;
+  line-height:1.45;
+  font-weight:400;
+  overflow-wrap:anywhere;
+}
+.comparison-table td,
+.comparison-table th { font-variant-numeric: tabular-nums; }
+.comparison-table [scope="row"] > strong { color:#e8fef7; }
+@media (max-width:620px) {
+  .comparison-table[aria-label="Nominal and catastrophe risk by paper position"] {
+    min-width:870px;
+  }
+  .comparison-panel[aria-label="Historical after-cost performance and Nifty 500 market regime"]
+    .comparison-table { min-width:1120px; }
+}
