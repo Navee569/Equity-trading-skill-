@@ -66,13 +66,13 @@ def verified_study(study_root):
     manifest = _read(manifest_file)
     if (set(marker) != {
             "schema", "mode", "study_kind", "study_root",
-            "manifest_sha256", "profile_versions", "workers_started",
+            "manifest_sha256", "profile_versions", "workers_started_during_preparation",
             "worker_activation"} or
             marker["schema"] != 1 or marker["mode"] != "PAPER_ONLY" or
             marker["study_kind"] != KIND or
             marker["study_root"] != str(root.resolve()) or
             marker["profile_versions"] != PROFILES or
-            marker["workers_started"] is not False or
+            marker["workers_started_during_preparation"] is not False or
             marker["worker_activation"] != "REQUIRES_F11_EXPLICIT_COMMAND" or
             marker["manifest_sha256"] !=
             sha256(manifest_file.read_bytes()).hexdigest()):
