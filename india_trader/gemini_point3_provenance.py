@@ -34,10 +34,12 @@ KINDS = frozenset((
     # Signed original decision packets for per-fill SELL provenance and
     # chronological cross-sleeve order/reservation journal receipts.
     "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE", "NSE_CLOSURES",
+    "BROKER_TARIFF_HISTORY",
 ))
 OPTIONAL_KINDS = frozenset((
     "ENTRY_DECISION_TRACE", "EXIT_DECISION_TRACE",
-    "CAPITAL_EVENT_TRACE", "NSE_CLOSURES"))
+    "CAPITAL_EVENT_TRACE", "NSE_CLOSURES",
+    "BROKER_TARIFF_HISTORY"))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
 MAX_DOC_BYTES = 300 * 1024 * 1024
@@ -244,6 +246,9 @@ class AuditedArchive:
         for optional in OPTIONAL_KINDS:
             if not self.documents[optional]:
                 del self.documents[optional]
+        if (self.documents.get("BROKER_TARIFF_HISTORY") and
+                len(self.documents["BROKER_TARIFF_HISTORY"]) != 1):
+            raise SourceAuditError("VERSIONED_BROKER_TARIFF_REQUIRES_SINGLE_SIGNED_ARCHIVE")
         if len(self.documents["NSE_CALENDAR"]) != 1:
             raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
         self.signed_at = signed_at
