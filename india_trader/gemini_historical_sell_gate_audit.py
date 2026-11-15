@@ -53,7 +53,7 @@ def _original_trace(data, row, label):
     return found[0] if found else None
 
 
-def check_exit_trace(data, row, label, position, source_candidates):
+def check_exit_trace(data, row, label, position, source_candidates,\n                     entry_signal=None):
     """Check original signed decision, as-of position and independent trigger.
 
     Returns an explicit INCOMPLETE status if the external signed evidence is
@@ -138,6 +138,38 @@ def check_exit_trace(data, row, label, position, source_candidates):
                 "mode", "reason", "threshold_inr"}:
             reject("ORIGINAL_EXIT_PRICE_POLICY_MALFORMED")
         threshold = money(policy["threshold_inr"])
+        # A threshold typed into the original decision receipt is not an
+        # independent policy reconstruction. Recompute the protected exit
+        # level from the actual opening price and preserved entry formula.
+        if not isinstance(entry_signal, dict):
+            return {"status": "SELL_MISSING_INDEPENDENT_ORIGINAL_ENTRY_POLICY"}
+        original_entry = money(position["initial_fill_inr"])
+        expected = None
+        if label == "gemini" and row["horizon"] == "intraday":
+            from .orb_gemini import actual_bracket
+            try:
+                stop, target, _ = actual_bracket(
+                    original_entry, entry_signal["stop_inr"])
+            except (ValueError, KeyError):
+                return {"status": "GEMINI_INTRADAY_BRACKET_NOT_RECONSTRUCTED"}
+            expected = stop if mode == "QUOTE_STOP" else target
+        elif label == "baseline" and row["horizon"] == "swing":
+            # T2 needs separate proof that T1 was filled and its order
+            # state advanced; do not infer this from today's quote alone.
+            key = ("initial_stop_reference" if mode == "QUOTE_STOP"
+                   else "target_t1_reference")
+            if entry_signal.get(key) is not None:
+                expected = money(entry_signal[key])
+        elif label == "gemini" and row["horizon"] == "swing" and (
+                mode == "QUOTE_STOP"):
+            atr = entry_signal.get("atr14")
+            if atr is not None:
+                expected = original_entry - 2 * money(atr)
+        elif label == "gemini" and row["horizon"] == "positional" and (
+                mode == "QUOTE_STOP"):
+            expected = original_entry * Decimal(".80")
+        if expected is None or abs(expected - threshold) > Decimal(".01"):
+            return {"status": "SELL_POLICY_THRESHOLD_NOT_INDEPENDENTLY_REPRODUCED"}
         bid = money(trace["observation"]["bid_inr"])
         if ((mode == "QUOTE_STOP" and bid > threshold) or
                 (mode == "QUOTE_TARGET" and bid < threshold)):
