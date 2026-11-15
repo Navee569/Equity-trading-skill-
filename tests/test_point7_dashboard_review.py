@@ -219,6 +219,18 @@ def test_forged_marked_equity_delta_rejected(tmp_path):
     assert latest(tmp_path)["status"]=="SOURCE_UNAVAILABLE"
 
 
+def test_malformed_closed_trade_source_fails_closed(tmp_path):
+    capture,summary=fixture(tmp_path)
+    original=json.loads(capture.read_text())
+    original["observations"][0]["profiles"]["gemini"]["swing"][
+        "trades"]=[None]
+    save(capture,original)
+    report=json.loads(summary.read_text())
+    report["source_capture_sha256"]=sha256(capture.read_bytes()).hexdigest()
+    save(summary,report)
+    assert latest(tmp_path)["status"]=="SOURCE_UNAVAILABLE"
+
+
 def test_wrong_starting_capital_rejected(tmp_path):
     _,file=fixture(tmp_path)
     data=json.loads(file.read_text())
