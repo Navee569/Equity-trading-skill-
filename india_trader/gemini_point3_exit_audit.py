@@ -295,53 +295,75 @@ def _intraday_exit_rationale(data, generated, evidence, label, row,
 
 
 def audit_sell_causality(data, generated, evidence):
-    exits=recalculate_exit_signals(data,generated,evidence)
-    matched=[]
-    unexplained=[]
-    intraday_cursors={
-        label:PositionCycleCursor(evidence,label,"intraday")
-        for label in ("baseline","gemini")}
-    for label in ("baseline","gemini"):
+    """Reconstruct SELLs with exact original position and decision provenance.
+
+    A historical EOD exit suggestion or earlier bid crossing is not a proof
+    that an executed SELL was caused by that trigger. Only the signed,
+    individually linked decision chain may enter the fully matched set.
+    """
+    from .gemini_historical_sell_gate_audit import check_exit_trace
+    exits = recalculate_exit_signals(data, generated, evidence)
+    matched = []
+    unexplained = []
+    source_rationales = []
+    cursors = {
+        (label, horizon): PositionCycleCursor(evidence, label, horizon)
+        for label in ("baseline", "gemini")
+        for horizon in ("intraday", "swing", "positional")
+    }
+    for label in ("baseline", "gemini"):
         for row in evidence.validated_fills(label):
-            if row["side"]!="SELL":
+            if row["side"] != "SELL":
                 continue
-            when=clock(row["timestamp"])
-            if row["horizon"]=="intraday":
-                observed=_intraday_exit_rationale(
-                    data,generated,evidence,label,row,
-                    intraday_cursors[label])
-                if observed is not None:
-                    exits[label]["intraday"].append(observed)
-            candidates=[
+            when = clock(row["timestamp"])
+            holding = cursors[(label, row["horizon"])].before(when).get(row["ticker"])
+            if holding is None or holding["quantity"] < row["quantity"]:
+                fail("SELL_HAS_NO_PRE_EXECUTION_POSITION_CYCLE")
+            if row["horizon"] == "intraday":
+                rationale = _intraday_exit_rationale(
+                    data, generated, evidence, label, row,
+                    cursors[(label, "intraday")])
+                if rationale is not None:
+                    exits[label]["intraday"].append(rationale)
+            candidates = [
                 source for source in exits[label][row["horizon"]]
-                if source["ticker"]==row["ticker"] and
-                clock(source["decision_at"])<=when and
-                ((source["earliest_execution_session"] ==
-                  "NEXT_VERIFIED_NSE_CASH_SESSION" and
-                  date.fromisoformat(source["signal_session"])<when.date()) or
-                 (source["earliest_execution_session"] ==
-                  when.date().isoformat()))]
-            if not candidates:
-                unexplained.append({
-                    "profile":label,"horizon":row["horizon"],
-                    "ticker":row["ticker"],"fill_id":row["fill_id"],
-                    "reason":"SELL_WITHOUT_INDEPENDENT_ASOF_EXIT_SIGNAL",
+                if source["ticker"] == row["ticker"]
+                and clock(source["decision_at"]) <= when
+                and (
+                    (source["earliest_execution_session"] ==
+                     "NEXT_VERIFIED_NSE_CASH_SESSION"
+                     and date.fromisoformat(source["signal_session"]) < when.date())
+                    or source["earliest_execution_session"] == when.date().isoformat())
+            ]
+            metadata = {
+                "profile": label, "horizon": row["horizon"],
+                "ticker": row["ticker"], "fill_id": row["fill_id"],
+            }
+            if candidates:
+                latest = max(candidates, key=lambda x: x["decision_at"])
+                source_rationales.append({
+                    **metadata, "source": latest["source"],
+                    "reason": latest["reason"],
+                    "source_signal_date": latest["signal_session"],
                 })
-                continue
-            latest=max(candidates,key=lambda x:x["decision_at"])
-            matched.append({
-                "profile":label,"horizon":row["horizon"],
-                "ticker":row["ticker"],"fill_id":row["fill_id"],
-                "source":latest["source"],
-                "source_signal_date":latest["signal_session"],
-                "strategy_version":latest["strategy_version"],
-            })
+            proof = check_exit_trace(data, row, label, holding, candidates)
+            if proof["status"] == "SIGNED_ORIGINAL_EXIT_CHAIN_RECONSTRUCTED":
+                matched.append({**metadata, "original_exit_proof": proof,
+                                "source_signature_verified": True,
+                                "full_broker_order_execution_independently_verified": False})
+            else:
+                unexplained.append({
+                    **metadata, "reason": proof["status"],
+                    "has_possible_independent_source_rationale": bool(candidates),
+                    "source_signature_verified": False,
+                })
     return {
-        "status":("ALL_SELL_FILLS_HAVE_ASOF_SOURCE_RATIONALE"
-                  if not unexplained else
-                  "INCOMPLETE_INDEPENDENT_SELL_CAUSALITY"),
-        "matched":matched,
-        "unverified":unexplained,
-        "exit_research":exits,
-        "does_not_prove_order_execution":True,
+        "status": ("ALL_SELL_DECISION_CHAINS_RECONSTRUCTED"
+                   if not unexplained else
+                   "INCOMPLETE_INDEPENDENT_SELL_CAUSALITY"),
+        "matched": matched,
+        "unverified": unexplained,
+        "source_rationale_only_not_order_causality": source_rationales,
+        "exit_research": exits,
+        "does_not_prove_order_execution": True,
     }
