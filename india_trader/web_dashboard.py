@@ -385,7 +385,8 @@ def snapshot(root, now=None):
             market_open=market_open,
             initialized=view.get("status") == "ACTIVE")
     from .gemini_operational_review import (
-        position_exit_rows, cancellations as paper_cancellations)
+        position_exit_rows, cancellations as paper_cancellations,
+        intraday_funnel)
     operational_positions = position_exit_rows({
         "trading":{"positions":paper_positions},
         "overnight":overnight_projection,
@@ -426,6 +427,8 @@ def snapshot(root, now=None):
                         "unrealized_status": (account or {}).get("valuation_status", "UNAVAILABLE"),
                         "open_positions": len(paper_positions)},
             "scanner": {"status": engine_last.get("status", "NOT_STARTED"),
+                        "screening_funnel": intraday_funnel(
+                            engine.get("premarket"),now=now),
                         "updated_at": engine_last.get("at"),
                         "coverage": engine_last.get("coverage") or {},
                         "premarket": engine.get("premarket") or
