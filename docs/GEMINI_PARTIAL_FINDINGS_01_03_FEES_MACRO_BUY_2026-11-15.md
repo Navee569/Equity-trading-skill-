@@ -125,9 +125,13 @@ Changes:
   profile, strategy/horizon, ticker, order ID, original source packet SHA,
   regenerated source-signal digest, same-session signal/decision/fill
   chronology and the actual F10-signed Level1 quote source.
-- Validates a signed, original complete one-minute broker bar, exact bar
-  content digest, original timestamp, bar completion after breakout, 5m
-  confirmation, breakout high and quote/1m-close agreement.
+- Validates a signed, original completed one-minute broker bar, exact
+  packet digest, timestamp and freshness. **Baseline only** additionally
+  requires the next completed one-minute bar after AI selection to close
+  above the breakout high with matching 5m and quote confirmation. **Gemini**
+  intentionally keeps fresh one-minute evidence **without** restoring this
+  discarded legacy price-above-breakout filter; its verified five-minute
+  first-qualified signal and broker quote determine breakout entry.
 - For original baseline AI4: checks signed original AI SELECT transcript,
   signal ID, final judge AI4, replay PASS, original source trigger timestamp,
   model decision window and 5-minute TTL.
