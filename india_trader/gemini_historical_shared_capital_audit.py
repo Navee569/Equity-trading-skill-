@@ -117,7 +117,10 @@ def audit_shared_capital(data, evidence):
                 "BUY_FILL": {"fill_id", "quantity", "remaining_reserved_inr"},
                 "SELL_FILL": {"fill_id", "quantity"},
             }
-            if (kind not in by_kind or set(item) != common | by_kind[kind] or
+            source_link = {"source_event_index", "source_event_sha256"}
+            if (kind not in by_kind or set(item) not in (
+                    common | by_kind.get(kind,set()),
+                    common | by_kind.get(kind,set()) | source_link) or
                     item.get("seq") != sequence or
                     not isinstance(item.get("event_id"), str) or
                     not item["event_id"] or
@@ -267,8 +270,12 @@ def audit_shared_capital(data, evidence):
                 refuse("CROSS_SLEEVE_PORTFOLIO_CASH_OVERCOMMITTED")
         if used_fill != set(fill_index):
             refuse("PAPER_FILLS_MISSING_FROM_SIGNED_CAPITAL_EVENT_TRACE")
+        from .gemini_historical_original_journal_crosscheck import (
+            verify_original_journal_events)
+        source_check = verify_original_journal_events(data, rows)
         profiles[profile] = {
             "events": sequence,
+            "independent_original_event_crosscheck": source_check,
             "matched_fills": len(used_fill),
             "cancelled_or_expired_or_rejected": cancelled,
             "partial_buy_fill_events": partial,
@@ -279,9 +286,18 @@ def audit_shared_capital(data, evidence):
                 h: str(cash[h]) for h in HORIZONS},
             "unfilled_buy_reservations_accounted_for": True,
         }
+    original_complete = all(
+        p["independent_original_event_crosscheck"].get(
+            "original_paper_event_completeness_verified") is True
+        for p in profiles.values())
     return {
-        "status": "SIGNED_CHRONOLOGICAL_CROSS_SLEEVE_ORDER_EVENTS_RECONSTRUCTED",
-        "fully_reconstructed": True,
+        "status": (
+            "SIGNED_CHRONOLOGICAL_CROSS_SLEEVE_ORDER_EVENTS_RECONSTRUCTED"
+            if original_complete else
+            "CAPITAL_ARITHMETIC_MATCHED_ORIGINAL_EVENT_COVERAGE_MISSING"),
+        "fully_reconstructed": original_complete,
+        "arithmetic_reconstructed": True,
+        "original_paper_event_completeness_verified": original_complete,
         "profiles": profiles,
         "signed_source_archive_identity_sha256": data.archive.identity,
         "original_issuer_source_authenticity_still_requires_review": True,
