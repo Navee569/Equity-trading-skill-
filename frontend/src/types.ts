@@ -493,7 +493,7 @@ export interface StrategyComparisonReview {
     sample_target: number;
     sample_gate_met: boolean;
     sample_basis: string;
-    risk_evidence_complete: boolean;
+    reported_trade_anomaly_count: number;
   }>> | null;
   comparison: {
     capital_per_profile_inr: number;
