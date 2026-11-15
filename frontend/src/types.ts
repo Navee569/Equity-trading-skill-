@@ -99,6 +99,13 @@ export interface Position {
   stop_inr?: number;
   trailing_stop_inr?: number;
   target_inr?: number;
+  initial_fill_inr?: number;
+  initial_stop_inr?: number;
+  catastrophe_stop_inr?: number;
+  initial_risk_inr?: number;
+  entry_fees_inr?: number;
+  exit_mode?: string;
+  strategy_version?: string;
   mark_price_inr?: number | null;
   mark_at?: string;
   mark_fresh?: boolean;
@@ -466,8 +473,55 @@ export interface Settings {
 export type ComparisonHorizon = 'intraday' | 'swing' | 'positional';
 export type ComparisonProfile = 'baseline' | 'gemini';
 
+export interface HistoricalNetSlice {
+  baseline_net_return_pct: number | null;
+  gemini_net_return_pct: number | null;
+  gemini_minus_baseline_pct_points: number | null;
+  nifty500_tri_return_pct: number | null;
+  gemini_excess_vs_tri_pct_points: number | null;
+  baseline_sharpe_0_cash_rate: number | null;
+  gemini_sharpe_0_cash_rate: number | null;
+  baseline_max_drawdown_pct: number | null;
+  gemini_max_drawdown_pct: number | null;
+  session_count: number;
+  first_session: string | null;
+  last_session: string | null;
+  costs_status: string;
+}
+export interface HistoricalNetFold {
+  base: HistoricalNetSlice;
+  stress30: HistoricalNetSlice;
+  simultaneous_lower_daily_pct_points: number | null;
+  simultaneous_upper_daily_pct_points: number | null;
+  statistical_reference_rule_passed: boolean;
+  full_window_source_coverage: boolean;
+}
+export interface HistoricalRegimeView {
+  state: string;
+  reason: string;
+  benchmark: string;
+  as_of: string | null;
+  independent_broker_issuer_verified: boolean;
+  policy: string;
+}
+export interface HistoricalNetReview {
+  status: string;
+  reason: string;
+  paper_only: true;
+  outperformance_certified: false;
+  reconciliation_status: string;
+  source_archive_identity: string | null;
+  reference_statistical_policy_id?: string;
+  uncertified_acceptance_blockers?: string[];
+  by_horizon: Record<ComparisonHorizon, {
+    periods: Record<string, HistoricalNetFold>;
+    benchmark_and_regime: Record<ComparisonProfile, HistoricalRegimeView>;
+  }> | null;
+}
+
 export interface StrategyComparisonReview {
   mode: 'PAPER_ONLY';
+  historical_net_and_regimes?: HistoricalNetReview;
   paper_only: true;
   status: 'NOT_CONFIGURED' | 'NO_OBSERVATIONS' | 'SOURCE_UNAVAILABLE' |
     'STALE_OBSERVATION' | 'OBSERVATIONS_RECORDED_UNVERIFIED';
