@@ -87,6 +87,17 @@ def derive(state, label, captured_at):
         source_at = clock(batch.get("source_generated_at"))
         staged_at = clock(batch.get("staged_at"))
         settled_at = clock(batch.get("settled_at"))
+        actions = batch.get("actions")
+        if not isinstance(actions, list):
+            raise MonthlyProofError("ORIGINAL_POSITIONAL_REVIEW_ACTIONS_MISSING")
+        settlement_session=None
+        if status=="SETTLED":
+            settlement_session=_date(batch.get("settlement_session"))
+            if (settlement_session<=session or not actions or
+                    settled_at.date()<settlement_session):
+                raise MonthlyProofError("UNSETTLED_OR_SAME_DAY_MONTHLY_REBALANCE")
+        elif actions or batch.get("settlement_session") is not None:
+            raise MonthlyProofError("REVIEWED_WITHOUT_TRUSTWORTHY_NO_ACTION_STATE")
         final_eod = datetime.combine(session, time(18, 0), IST)
         if (session > cutoff.date() or source_at < final_eod or
                 source_at > staged_at or staged_at > settled_at or
@@ -99,6 +110,9 @@ def derive(state, label, captured_at):
             "source_generated_at": source_at.isoformat(),
             "settled_at": settled_at.isoformat(),
             "status": status,
+            "settlement_session": (
+                settlement_session.isoformat() if settlement_session else None),
+            "action_count":len(actions),
             "strategy_version": expected,
             "source_review_type": (
                 "GEMINI_COMPLETED_MONTH_END_MOMENTUM" if label == "gemini"
@@ -128,7 +142,8 @@ def validate(proofs, label, observed_at):
     for proof in proofs:
         if not isinstance(proof, dict) or set(proof) != {
                 "month","batch_id","source_date","source_generated_at",
-                "settled_at","status","strategy_version","source_review_type"}:
+                "settled_at","status","settlement_session","action_count",
+                "strategy_version","source_review_type"}:
             raise MonthlyProofError("MALFORMED_MONTHLY_REVIEW_PROOF")
         session = _date(proof["source_date"])
         month = session.isoformat()[:7]
@@ -146,6 +161,18 @@ def validate(proofs, label, observed_at):
             raise MonthlyProofError("UNVERIFIED_OR_DUPLICATE_MONTHLY_REVIEW")
         source_at = clock(proof["source_generated_at"])
         settled_at = clock(proof["settled_at"])
+        if (type(proof["action_count"]) is not int or
+                proof["action_count"]<0):
+            raise MonthlyProofError("UNVERIFIED_MONTHLY_ACTION_COUNT")
+        if proof["status"]=="SETTLED":
+            settled_session=_date(proof["settlement_session"])
+            if (settled_session<=session or
+                    proof["action_count"]==0 or
+                    settled_at.date()<settled_session):
+                raise MonthlyProofError("MONTHLY_SETTLEMENT_NOT_AFTER_SOURCE")
+        elif (proof["action_count"] != 0 or
+              proof["settlement_session"] is not None):
+            raise MonthlyProofError("REVIEW_ONLY_WITH_NONEMPTY_ACTIONS")
         if (source_at < datetime.combine(session,time(18),IST) or
                 settled_at < source_at or settled_at > observed):
             raise MonthlyProofError("FUTURE_OR_PRE_EOD_MONTHLY_REVIEW")
