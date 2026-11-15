@@ -770,6 +770,25 @@ class LocalPaperBroker:
             if position is None or position["quantity"] < qty:
                 self.cancel(order, now, "HOLDING_UNAVAILABLE")
                 return None
+            # Validate historical entry provenance BEFORE financial
+            # accounting changes. A malformed opening clock cannot leave
+            # a partially mutated paper ledger behind.
+            from .strategy_contracts import horizon_for_ledger, stamp
+            original_open = position.get("opened_at")
+            duration = None
+            if original_open is not None:
+                try:
+                    opened = datetime.fromisoformat(original_open)
+                    if (opened.tzinfo is None or
+                            opened.utcoffset() is None or
+                            now.tzinfo is None or now.utcoffset() is None):
+                        raise ValueError("missing timezone")
+                    duration = (now - opened).total_seconds()
+                    if duration < 0:
+                        raise ValueError("trade exit before original entry")
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("CORRUPT_OR_FUTURE_HOLDING_OPENED_AT") from exc
+            source_horizon = horizon_for_ledger(self.state)
             basis_total = dec(position.get("cost_basis_inr",
                                            dec(position["average_cost_inr"]) *
                                            position["quantity"]))
@@ -798,22 +817,6 @@ class LocalPaperBroker:
             self.state["cash_inr"] = float(money(dec(self.state["cash_inr"]) + gross - fee))
             self.state["realized_pnl_inr"] = float(money(
                 dec(self.state["realized_pnl_inr"]) + pnl))
-            from .strategy_contracts import horizon_for_ledger, stamp
-            original_open = position.get("opened_at")
-            duration = None
-            if original_open is not None:
-                try:
-                    opened = datetime.fromisoformat(original_open)
-                    if (opened.tzinfo is None or
-                            opened.utcoffset() is None or
-                            now.tzinfo is None or now.utcoffset() is None):
-                        raise ValueError("missing timezone")
-                    duration = (now - opened).total_seconds()
-                    if duration < 0:
-                        raise ValueError("trade exit before original entry")
-                except (ValueError, TypeError) as exc:
-                    raise ValueError("CORRUPT_OR_FUTURE_HOLDING_OPENED_AT") from exc
-            source_horizon = horizon_for_ledger(self.state)
             trade = {"ticker": order["ticker"], "signal_id":
                                           position["signal_id"], "quantity": qty,
                                           "entry_price_inr": float(basis),
