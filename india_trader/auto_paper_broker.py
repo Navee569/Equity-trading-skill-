@@ -798,16 +798,42 @@ class LocalPaperBroker:
             self.state["cash_inr"] = float(money(dec(self.state["cash_inr"]) + gross - fee))
             self.state["realized_pnl_inr"] = float(money(
                 dec(self.state["realized_pnl_inr"]) + pnl))
-            trade = {"ticker": order["ticker"], "signal_id":
-                                         position["signal_id"], "quantity": qty,
-                                         "entry_price_inr": float(basis),
-                                         "entry_cost_basis_inr": float(allocated_basis),
-                                         "exit_price_inr": float(px), "entry_fee_inr":
-                                         float(allocated_entry_fee), "exit_fee_inr": float(fee),
-                                         "net_pnl_inr": float(pnl), "reason": order["reason"],
-                                         "closed_at": now.isoformat(), "paper_only": True}
             from .strategy_contracts import horizon_for_ledger, stamp
-            stamp(trade, horizon_for_ledger(self.state), source=position)
+            original_open = position.get("opened_at")
+            duration = None
+            if original_open is not None:
+                try:
+                    opened = datetime.fromisoformat(original_open)
+                    if (opened.tzinfo is None or
+                            opened.utcoffset() is None or
+                            now.tzinfo is None or now.utcoffset() is None):
+                        raise ValueError("missing timezone")
+                    duration = (now - opened).total_seconds()
+                    if duration < 0:
+                        raise ValueError("trade exit before original entry")
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("CORRUPT_OR_FUTURE_HOLDING_OPENED_AT") from exc
+            source_horizon = horizon_for_ledger(self.state)
+            trade = {"ticker": order["ticker"], "signal_id":
+                                          position["signal_id"], "quantity": qty,
+                                          "entry_price_inr": float(basis),
+                                          "entry_cost_basis_inr": float(allocated_basis),
+                                          "exit_price_inr": float(px), "entry_fee_inr":
+                                          float(allocated_entry_fee), "exit_fee_inr": float(fee),
+                                          "net_pnl_inr": float(pnl), "reason": order["reason"],
+                                          "closed_at": now.isoformat(), "paper_only": True,
+                                          # F08: original position identity is
+                                          # frozen before a flat holding is
+                                          # removed. Also applies to partials.
+                                          "opened_at": original_open,
+                                          "source_strategy": source_horizon,
+                                          "exit_order_id": order["id"],
+                                          "holding_duration_seconds": duration,
+                                          "holding_duration_verified":
+                                              duration is not None,
+                                          "remaining_shares_after_exit":
+                                              position["quantity"]}
+            stamp(trade, source_horizon, source=position)
             # Keep the trade's cost_policy_version as its historical BUY
             # acquisition contract. The effective SELL fee identity is a
             # separate field, because a new protective order may close an
