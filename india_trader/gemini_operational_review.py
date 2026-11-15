@@ -382,7 +382,12 @@ def cancellations(state,horizon,*,max_events=100):
             continue
         order=by_order.get(row.get("order_id"))
         if (order is None or row.get("ticker")!=order.get("ticker") or
-                kind=="CANCELLED" and order.get("status")!="CANCELLED"):
+                (kind=="CANCELLED" and
+                 order.get("status")!="CANCELLED") or
+                (kind=="REJECTED" and
+                 order.get("status")!="REJECTED") or
+                (kind=="EXPIRED" and
+                 order.get("status")!="EXPIRED")):
             source_mismatches+=1;continue
         key=(row.get("order_id"),kind)
         if key in seen:
