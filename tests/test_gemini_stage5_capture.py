@@ -88,7 +88,10 @@ def test_f07_real_positional_review_months_are_read_from_completed_batches(tmp_p
                 "status":"SETTLED","source_date":d,
                 "source_generated_at":d+"T18:00:00+05:30",
                 "staged_at":d+"T18:01:00+05:30",
-                "settled_at":d+"T18:02:00+05:30",
+                "settlement_session":month+"-21",
+                "settled_at":month+"-21T10:00:00+05:30",
+                "actions":[{"side":"BUY","ticker":"TEST.NS",
+                            "quantity":1}],
                 "strategy_version":profile["positional"],
                 **({"rebalance_month":month} if label=="gemini" else {}),
             })
