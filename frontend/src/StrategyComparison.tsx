@@ -236,6 +236,47 @@ function validPrice(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+function CurrentMarketRegimes({data}: {data: Snapshot}) {
+  const rows=HORIZONS.map(h=>{
+    const research=h==='intraday' ? null :
+      data.overnight?.[h]?.research ?? null;
+    const dated=research?.as_of;
+    const researchClock=dated ? Date.parse(dated) : NaN;
+    const stale=!Number.isFinite(researchClock) ||
+      Date.now()-researchClock>36*60*60*1000;
+    const state=(research && !stale &&
+      research.regime?.state) || 'NOT_VERIFIED';
+    return {
+      horizon:h,
+      benchmark:'NIFTY 500',
+      state,
+      source:research?.status || (
+        h==='intraday' ? 'NO_SIGNED_INTRADAY_MACRO_REGIME_IN_OVERVIEW' :
+          'NO_EOD_RESEARCH_REPORT'),
+      asof:dated,
+      coverage:research?.universe_coverage?.complete === true ?
+        'Reported complete' : 'Unverified stock coverage',
+    };
+  });
+  return <section className="card panel comparison-panel" aria-label="Latest strategy-specific Nifty 500 benchmark and regime">
+    <div className="section-heading"><div>
+      <span className="eyebrow">DEPLOYED PAPER STRATEGY RESEARCH</span>
+      <h2>Latest market benchmark &amp; regime</h2>
+    </div><span className="pill muted">Observed EOD data only</span></div>
+    <div className="comparison-scroll"><table className="comparison-table">
+      <thead><tr><th scope="col">Strategy</th><th scope="col">Benchmark</th>
+        <th scope="col">Reported regime</th><th scope="col">Research state</th>
+        <th scope="col">Data cutoff</th><th scope="col">Coverage</th></tr></thead>
+      <tbody>{rows.map(r=><tr key={r.horizon}>
+        <th scope="row">{TITLES[r.horizon]}</th>
+        <td>{r.benchmark}</td><td>{statusLabel(r.state)}</td>
+        <td>{statusLabel(r.source)}</td><td>{dateTime(r.asof)}</td>
+        <td>{r.coverage}</td>
+      </tr>)}</tbody></table></div>
+    <p className="hint">The current research panel comes from existing paper-worker output. Missing intraday nightly macro evidence is not RISK-ON, and an old overnight market regime is not a current permission to BUY. The historical comparison below independently uses original signed source dates.</p>
+  </section>;
+}
+
 function PositionRiskPanel({data}: {data: Snapshot}) {
   // Read the *actual current positions* in the authenticated paper overview.
   // Never substitute a hypothetical Gemini stop for a legacy position.
@@ -417,6 +458,7 @@ export default function StrategyComparison({data,token}: {
       }}>Refresh evidence</button>
     </div>
     <CurrentSafety data={data}/>
+    <CurrentMarketRegimes data={data}/>
     <PositionRiskPanel data={data}/>
     {error && <div className="alert-box" role="alert">{error}. No performance figures are available.</div>}
     {loading && <p className="hint" role="status">Checking signed-in paper comparison evidence…</p>}
