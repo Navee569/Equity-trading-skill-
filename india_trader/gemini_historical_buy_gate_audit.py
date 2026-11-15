@@ -279,6 +279,26 @@ def check_entry_trace(data,row,candidate,quote,*,label):
             not clock(candidate["signal_at"])<=decision<=fill_at or
             (fill_at-decision)>timedelta(minutes=5)):
         fail("ARCHIVED_ENTRY_GATE_BUY_SOURCE_OR_CHRONOLOGY_MISMATCH")
+    if (quote.get("provider") not in BROKERS or
+            quote.get("entry_ready") is not True or
+            clock(quote["time"])>fill_at or
+            (fill_at-clock(quote["time"])).total_seconds()>10):
+        fail("ORIGINAL_SIGNED_BROKER_EXECUTABLE_ENTRY_QUOTE_MISSING")
+    if label=="gemini":
+        from .orb_gemini import entry_quote
+        try:
+            entry_quote({
+                "ticker":row["ticker"],"time":quote["time"],
+                "provider":quote["provider"],"entry_ready":True,
+                "bid":quote["bid"],"ask":quote["ask"],
+                "price":row["price_inr"],
+            },now=fill_at,expected=row["ticker"],
+               previous_close=candidate["previous_close"],
+               opening_price=candidate["session_open_price"],
+               verified_normal=True)
+        except (ValueError,KeyError) as exc:
+            raise BuyGateAuditError(
+                "INDEPENDENT_GEMINI_BROKER_PRICE_OR_SPREAD_GATE_FAILED") from exc
     _one_minute(data,row,candidate,trace.get("one_minute"),quote,decision)
     if label=="baseline":
         _ai4(trace,candidate,decision)
