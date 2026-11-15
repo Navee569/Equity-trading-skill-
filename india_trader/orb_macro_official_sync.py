@@ -37,18 +37,18 @@ MONTHS = {name:i for i,name in enumerate((
     "january","february","march","april","may","june","july","august",
     "september","october","november","december"),1)}
 DATE_LINE = re.compile(
-    r"(?i)\\b("+ "|".join(MONTHS) + r")\\s+"
-    r"(\\d{1,2})(?:\\s*(?:,|and|&|through|to|-)\\s*"
-    r"(\\d{1,2}))?(?:\\s*(?:,|and|&|through|to|-)\\s*"
-    r"(\\d{1,2}))?\\s*,?\\s*(20\\d{2})\\b")
+    r"(?i)\b("+ "|".join(MONTHS) + r")\s+"
+    r"(\d{1,2})(?:\s*(?:,|and|&|through|to|-)\s*"
+    r"(\d{1,2}))?(?:\s*(?:,|and|&|through|to|-)\s*"
+    r"(\d{1,2}))?\s*,?\s*(20\d{2})\b")
 TITLE = re.compile(
-    r"(?i)Meeting Schedule of the Monetary Policy Committee for (20\\d{2})[-–](20\\d{2})")
+    r"(?i)Meeting Schedule of the Monetary Policy Committee for (20\d{2})[-–](20\d{2})")
 BUDGET_ANNOUNCEMENT = re.compile(
-    r"(?i)(?:union\\s+budget|budget\\s+presentation|budget\\s+speech)"
-    r"[\\s\\S]{0,220}?(?:"+ "|".join(MONTHS) + r")"
-    r"\\s+\\d{1,2},?\\s*20\\d{2}")
+    r"(?i)(?:union\s+budget|budget\s+presentation|budget\s+speech)"
+    r"[\s\S]{0,220}?(?:"+ "|".join(MONTHS) + r")"
+    r"\s+\d{1,2},?\s*20\d{2}")
 BUDGET_DATE = re.compile(
-    r"(?i)\\b("+ "|".join(MONTHS) + r")\\s+(\\d{1,2}),?\\s*(20\\d{2})")
+    r"(?i)\b("+ "|".join(MONTHS) + r")\s+(\d{1,2}),?\s*(20\d{2})")
 HASH = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -119,7 +119,7 @@ class Plain(HTMLParser):
             self.link=[]
     @property
     def text(self):
-        return re.sub(r"\\s+"," "," ".join(self.parts))
+        return re.sub(r"\s+"," "," ".join(self.parts))
 
 
 def extract_rbi_schedule(raw,source_url,*,now):
