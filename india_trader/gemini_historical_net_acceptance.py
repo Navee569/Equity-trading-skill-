@@ -239,12 +239,18 @@ def assess(research, *, independent_fee_tariffs_verified=False,
                 g_returns=_returns(right,g_init)
                 b_net=(left[-1]["equity_inr"]/b_init-1)*100 if left else None
                 g_net=(right[-1]["equity_inr"]/g_init-1)*100 if right else None
-                benchmark=((right[-1]["nifty500_tri"]/
-                            (profiles["gemini"]["per_horizon"][h]["points"][
-                                max(0,next(i for i,p in enumerate(
-                                    profiles["gemini"]["per_horizon"][h]["points"])
-                                    if p["date"]>=low)-1)]["nifty500_tri"])-1)*100
-                           if right else None)
+                # A partition's benchmark must start from the actual
+                # *preceding completed* index TRI; using the partition's
+                # first close silently drops day-one benchmark returns.
+                all_benchmark=profiles["gemini"]["per_horizon"][h]["points"]
+                previous_index=next(
+                    (i-1 for i,p in enumerate(all_benchmark)
+                     if p["date"]>=low),None)
+                tri_prior=(all_benchmark[previous_index]["nifty500_tri"]
+                           if previous_index is not None and
+                           previous_index>=0 else None)
+                benchmark=((right[-1]["nifty500_tri"]/tri_prior-1)*100
+                           if right and tri_prior is not None else None)
                 confidence=_paired_block_bootstrap(
                     b_returns,g_returns,seed=int(sha256((
                         str(comp["source_sha256"])+":"+h+":"+period+":"+
@@ -275,6 +281,7 @@ def assess(research, *, independent_fee_tariffs_verified=False,
             passed=bool(
                 standard["gemini_net_return_pct"] is not None and
                 standard["gemini_net_return_pct"]>0 and
+                standard["gemini_excess_vs_tri_pct_points"] is not None and
                 standard["gemini_excess_vs_tri_pct_points"]>0 and
                 standard["gemini_sharpe_0_cash_rate"] is not None and
                 standard["baseline_sharpe_0_cash_rate"] is not None and
