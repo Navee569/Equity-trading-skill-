@@ -275,6 +275,7 @@ def screen_positional(symbols=None, *, manager=None, history_fetcher=None,
             for i, (ticker, score, price, sma) in enumerate(sig["ranked"], start=1)
             if all(math.isfinite(float(v)) for v in (score, price, sma))
         ]
+        report["ranked_top25"] = report["ranked"][:25]
         report["regime"] = {"state": "RISK-ON" if sig["regime_ok"] else "RISK-OFF",
                             "nifty_close": float(index["close"].iloc[-1])}
         for proposal in proposals:
