@@ -448,6 +448,57 @@ export interface Settings {
   overnight?: OvernightAutomationConfig | null;
 }
 
+export type ComparisonHorizon = 'intraday' | 'swing' | 'positional';
+export type ComparisonProfile = 'baseline' | 'gemini';
+
+export interface StrategyComparisonReview {
+  mode: 'PAPER_ONLY';
+  paper_only: true;
+  status: 'NOT_CONFIGURED' | 'NO_OBSERVATIONS' | 'SOURCE_UNAVAILABLE' |
+    'STALE_OBSERVATION' | 'OBSERVATIONS_RECORDED_UNVERIFIED';
+  reason: string;
+  last_observed_at: string | null;
+  observations: number;
+  versions: Record<ComparisonProfile, Record<ComparisonHorizon, {
+    expected: string;
+    observed: string | null;
+    matched: boolean | null;
+  }>>;
+  profiles: Record<ComparisonProfile, Record<ComparisonHorizon, {
+    cash_inr: number;
+    marked_equity_inr: number;
+    open_positions: number;
+    completed_trades: number;
+    sell_fills: number;
+    early_exit_count: number;
+    unverified_exit_age_count: number;
+    unverified_completion_count: number;
+    legacy_trades_excluded: number;
+    sample_count: number | null;
+    sample_target: number;
+    sample_gate_met: boolean;
+    sample_basis: string;
+    risk_evidence_complete: boolean;
+  }>> | null;
+  comparison: {
+    capital_per_profile_inr: number;
+    by_horizon: Record<ComparisonHorizon, {
+      baseline_marked_equity_inr: number;
+      gemini_marked_equity_inr: number;
+      gemini_minus_baseline_inr: number;
+    }>;
+    mark_values_are_not_executable_exit_prices: true;
+    outperformance_certified: false;
+    separately_funded_virtual_profiles: true;
+  } | null;
+  provenance: {
+    source_capture_hash_verified: boolean;
+    market_marks_independently_verified: false;
+    broker_executions_independently_verified: false;
+    profitable_edge_certified: false;
+  };
+}
+
 export interface Snapshot {
   as_of: string;
   paper_only: true;
