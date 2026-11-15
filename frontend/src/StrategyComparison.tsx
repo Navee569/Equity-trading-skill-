@@ -57,8 +57,10 @@ function CurrentSafety({ data }: { data: Snapshot }) {
     const protectedAge=protection?.at ? wallClock-Date.parse(protection.at) : NaN;
     const protectionStale=!Number.isFinite(protectedAge) ||
       protectedAge < -30000 || protectedAge > 180000;
+    const readinessVerified = protection?.readiness === 'READY' ||
+      protection?.readiness === 'READY_OFF_SESSION';
     const protectionUnverified = isOvernight && (account?.accounting.open_positions.length ?? 0) > 0 &&
-      (!protection || protectionStale ||
+      (!protection || protectionStale || !readinessVerified ||
         !!protection.pending_exits?.length || !!protection.alerts?.length);
     return {
       horizon, mark, account, unknownMark, protection,
