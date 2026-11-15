@@ -293,7 +293,10 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             report_path = root / 'trader/state/overnight/research' / (strategy + '.json')
             coverage = {'total': len(members), 'valid': len(available),
                         'excluded': len(manifest['excluded']), 'complete': not incomplete,
-                        'paper_staging_eligible': not incomplete or partial_swing_allowed}
+                        'paper_staging_eligible': not incomplete or partial_swing_allowed,
+                        # Bind this staging report to the same official index
+                        # membership used by the resumed cache manifest.
+                        'universe_sha256': fingerprint}
             if incomplete and not partial_swing_allowed and report_path.is_file():
                 try:
                     previous = json.loads(report_path.read_text(encoding='utf-8'))
