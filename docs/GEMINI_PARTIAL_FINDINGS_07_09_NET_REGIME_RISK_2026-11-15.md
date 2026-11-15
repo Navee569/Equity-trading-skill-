@@ -221,3 +221,69 @@ return bounds with adverse slippage.
 Codex regression/deployment validation have not been performed.**
 Do not merge, deploy, claim real broker profitability, reprice real
 accounts or enable live trading from these reports.
+
+## Signed independent-study certification (never self-certified)
+
+`gemini_historical_independent_study_review.py` now requires an original
+external Ed25519-signed reviewer certificate and a previously trusted key
+file **outside** its directory before any after-cost audit may accept the
+external fee/authenticity/holdout conditions. The reviewer binds:
+
+- the SHA256 of the full original signed research JSON and the F10 archive
+  identity hash, including every original source issuer receipt hash map;
+- original, dated Upstox tariff source receipt and a nonempty list of
+  actual broker contract-note SHA256 values (the signer must independently
+  verify genuine account-specific line-item fee reconciliation);
+- all eight original scenario fee-book digests for 0/15/30/50-bps stress
+  across both separately funded baseline/Gemini paper profiles;
+- the exact pre-registered research acceptance policy identity and
+  recorded registration-before-source-review chronology.
+
+```bash
+python -m india_trader.gemini_historical_net_acceptance \
+  --signed-source-research /private/research-2026-source-audit.json \
+  --independent-review-certificate /private/review/acceptance-signed.json \
+  --independent-trust-store /private/external-trusted-keys/reviewers.json \
+  --output /private/research-2026-reviewed-net.json
+```
+
+The signed certificate is
+`{schema:1,mode:"PAPER_ONLY",evidence:{research_sha256,
+archive_identity_sha256,all_original_issuer_publications_reviewer_checked,
+reviewed_raw_issuer_receipt_sha256,
+dated_broker_tariffs_and_account_fee_notes_reconciled,
+original_account_contract_note_sha256,
+full_scenario_fee_book_sha256,
+holdout_protocol_independently_preregistered_before_access,
+reference_policy_id,policy_registered_at,source_reviewed_at},
+attestation:{reviewer,signed_at,signature_base64}}`.
+A certificate is **not** an exchange/broker-issued market-data or trade
+receipt; the independent review process must substantively authenticate
+the issuer and account notes, not merely sign synthetic inputs. No
+certificate and no real account notes were supplied to this task.
+
+## Additional historical overnight BUY-source gate
+
+After inspecting Point 7 acceptance, we found the previous Point 3 BUY
+audit only fully verified signed original **intraday** decisions. Baseline
+and Gemini overnight swing/positional BUYs had only generated signals and
+Level-1 quote matching; this made fully gated multi-horizon comparison
+unattainable. New
+`gemini_historical_overnight_buy_audit.check_overnight_entry_trace`
+requires independently signed source-packet SHA identity, the actual next
+NSE execution session and normal window, original EOD signal digest,
+baseline/Gemini original strategy version, exact final order/fill/ticker,
+original broker bid/ask, ask depth, circuit and original paper order risk
+receipt. The source packet includes the original policy and risk fields
+with independent component hashes. Missing records remain UNVERIFIED;
+tampered prices, lookahead, wrong window, stale quote or infeasible cash
+fail closed.
+
+The historical 7–9 profitability comparison now requires the same
+`SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED` state for all
+three strategy sleeves rather than silently treating overnight price-only
+prequalification as an actual fully reviewed entry.
+
+This is source-level verification, not proof of actual broker order
+delivery or historical alpha. Genuine original historical records are
+still required; they cannot be manufactured from retrospective returns.
