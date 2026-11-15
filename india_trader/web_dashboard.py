@@ -88,6 +88,14 @@ def snapshot(root, now=None):
     except (OSError, ValueError, TypeError, KeyError) as exc:
         paper, account, ledger_started = {}, None, False
         errors.append("paper account: " + type(exc).__name__)
+    # Actual deployed paper contract, not a guessed candidate version.
+    live_intraday_contract = None
+    if ledger_started and isinstance(paper, dict):
+        try:
+            from .strategy_contracts import summary as strategy_summary
+            live_intraday_contract = strategy_summary(paper)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append("paper strategy contract: " + type(exc).__name__)
     settings = {}
     for kind in ("ai", "paper", "market", "notifications", "overnight"):
         try:
@@ -410,7 +418,8 @@ def snapshot(root, now=None):
                           "usage": committee.get("usage") or {}},
             "ai_providers": ai_key_status(root),
             "paper_portfolios": portfolio_list,
-            "trading": {"positions": paper_positions,
+            "trading": {"strategy_contracts": live_intraday_contract,
+                        "positions": paper_positions,
                         "decision_history": decision_history[-100:][::-1],
                         "sector_coverage": sector_coverage,
                         "orders": (paper.get("orders") or [])[-30:],
