@@ -44,7 +44,7 @@ def _num(value):
 
 
 def _rows(raw):
-    if not isinstance(raw, bytes) or not 100 <= len(raw) <= MAX_BYTES:
+    if not isinstance(raw, bytes) or not 20 <= len(raw) <= MAX_BYTES:
         raise CircuitUnavailable("INVALID_NSE_CIRCUIT_REPORT")
     try:
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
