@@ -7,11 +7,14 @@ previous ones. Original accounts and existing observations are READ ONLY.
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import time
 
 from .core import IST
@@ -29,12 +32,35 @@ def fail(reason):
     raise ParallelObservationError(reason)
 
 
+def _restrict_private_file(path):
+    if os.name != "nt":
+        path.chmod(0o600)
+        return
+    try:
+        identity=subprocess.run(
+            ["whoami","/user","/fo","csv","/nh"],
+            check=True,capture_output=True,text=True,
+            encoding="utf-8",errors="replace",timeout=5)
+        sid=next(csv.reader(identity.stdout.splitlines()))[-1]
+        if not re.fullmatch(r"S-1-[0-9-]+",sid):
+            fail("F11_PRIVATE_OUTPUT_ACCOUNT_ID_UNAVAILABLE")
+        subprocess.run(
+            ["icacls",str(path),"/inheritance:r","/grant:r",
+             f"*{sid}:(F)","*S-1-5-18:(F)","*S-1-5-32-544:(F)"],
+            check=True,capture_output=True,text=True,
+            encoding="utf-8",errors="replace",timeout=10)
+    except (OSError,ValueError,subprocess.SubprocessError,StopIteration) as exc:
+        raise ParallelObservationError(
+            "F11_PRIVATE_OUTPUT_ACL_RESTRICTION_FAILED") from exc
+
+
 def _new_file(path, doc):
     content=(json.dumps(doc,sort_keys=True,indent=2,allow_nan=False)+"\n").encode("utf8")
     fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     try:
         with os.fdopen(fd,"wb") as destination:
             destination.write(content)
+        _restrict_private_file(Path(path))
     except Exception:
         Path(path).unlink(missing_ok=True)
         raise

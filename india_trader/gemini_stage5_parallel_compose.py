@@ -22,6 +22,7 @@ from .overnight_settings import load as load_overnight
 HORIZONS = ("intraday", "swing", "positional")
 PROFILES = {"baseline": LEGACY, "gemini": CANDIDATES}
 KIND = "ISOLATED_SIX_LEDGER_BASELINE_GEMINI_STUDY"
+BUILD_ROOT = Path(__file__).resolve().parents[1]
 # Pin the exact reviewed source Compose graph. If new production services
 # appear in that file later, F11 must be reviewed again to ensure NONE
 # can inherit the production image tag or host data volumes.
@@ -236,7 +237,8 @@ def plan(study_root, compose_path):
     profiles = []
     for label, versions in PROFILES.items():
         argv = [
-            "docker", "compose", "--project-name", project(root,label),
+            "docker", "compose", "--project-directory", str(BUILD_ROOT),
+            "--project-name", project(root,label),
             "-f", str(source), "-f", str(override_path(root,label))]
         if label == "gemini":
             argv += ["--profile", "candidate-data"]
@@ -284,7 +286,8 @@ def generate(study_root, compose_path):
 
 def compose_argv(root, source, label, *command):
     argv=[
-        "docker","compose","--project-name",project(root,label),
+        "docker","compose","--project-directory",str(BUILD_ROOT),
+        "--project-name",project(root,label),
         "-f",str(source),"-f",str(override_path(root,label))]
     if label=="gemini":
         argv+=["--profile","candidate-data"]
@@ -295,7 +298,7 @@ def docker(root,source,label,*command):
     return subprocess.run(
         compose_argv(root,source,label,*command),
         cwd=source.parent,check=False,capture_output=True,
-        text=True,timeout=300)
+        text=True,encoding="utf-8",errors="replace",timeout=300)
 
 
 def check_overrides(root):
@@ -327,7 +330,7 @@ def start(study_root,compose_path,*,confirmed=False,quota_accepted=False):
             existing=subprocess.run(
                 ["docker","volume","inspect",volume],
                 cwd=source.parent,check=False,capture_output=True,
-                text=True,timeout=30)
+                text=True,encoding="utf-8",errors="replace",timeout=30)
         except (OSError,subprocess.TimeoutExpired) as exc:
             raise ParallelWorkerError(
                 "F11_DOCKER_VOLUME_OWNERSHIP_CHECK_UNAVAILABLE") from exc
@@ -413,7 +416,26 @@ def status(study_root,compose_path):
         }
         if label=="gemini":
             required.update(("positional_evidence","intraday_orb_preselect"))
-        entries={record.get("Service"):record for record in containers}
+        # A prior .git-free source-copy Compose invocation may have left
+        # containers with the same project/service labels but a hash-prefixed
+        # name. Compose reports both under `ps --all`; choose only containers
+        # created from this exact source Compose file and this exact override.
+        # Names are hash-prefixed when a stale duplicate already owns the
+        # canonical name, so the Compose config-files label is authoritative.
+        project_name=project(root,label)
+        expected_config_label=(
+            "com.docker.compose.project.config_files="+
+            f"{source.resolve()},{override_path(root,label).resolve()}")
+        entries={}
+        for record in containers:
+            service=record.get("Service")
+            if not isinstance(service,str):
+                continue
+            labels=record.get("Labels","")
+            if (record.get("Project")==project_name and
+                    isinstance(labels,str) and
+                    expected_config_label in labels):
+                entries[service]=record
         absent=sorted(required-set(entries))
         unhealthy=sorted(name for name in required&set(entries)
                          if str(entries[name].get("State","")).lower()

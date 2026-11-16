@@ -119,7 +119,14 @@ def test_strict_strategy_source_version_identity():
 
 def test_cash_not_spent_three_times_across_sleeves():
     tape=fixture()
-    tape["profiles"]["gemini"][0]["quantity"]=1000
+    # Keep the source fill reservation internally valid, but allocate less
+    # replay cash to Swing than the fill requires. This reaches the shared
+    # sleeve-cash guard instead of failing the earlier source-proof check.
+    tape["sleeves"].update({"intraday":50000,"swing":20000,"positional":30000})
+    buy=tape["profiles"]["gemini"][0]
+    buy["quantity"]=300
+    buy["reservation_at_fill"]["own_reserved_before_fill_inr"]=35000
+    buy["reservation_source_sha256"]=_digest(buy["reservation_at_fill"])
     with pytest.raises(ReplayError, match="SHARED_CASH"):
         compare(tape)
 

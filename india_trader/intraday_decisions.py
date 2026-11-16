@@ -5,8 +5,9 @@ import json
 import os
 from pathlib import Path
 
+from .strategy_contracts import FIELDS as CONTRACT_FIELDS, FEE_MARKER
 
-FIELDS = frozenset((
+AUDIT_FIELDS = frozenset((
     "signal_id ticker trigger_at recorded_at processed_at age_seconds stage status reason "
     "provider_1m provider_5m quote_provider one_bar_start five_bar_start "
     "one_close five_close quote_price opening_high signal_opening_high "
@@ -15,6 +16,9 @@ FIELDS = frozenset((
     "replay_stop_share sector available_cash_inr risk_reasons order_id "
     "fill_quantity attempts"
 ).split())
+FIELDS = AUDIT_FIELDS | frozenset(CONTRACT_FIELDS) | frozenset((
+    "contract_schema_version", FEE_MARKER,
+))
 TERMINAL = frozenset(("EXPIRED", "REPLAY_REJECTED",
                       "RISK_REJECTED", "ORDER_REJECTED", "ORDER_CANCELLED",
                       "BUY_FILLED"))

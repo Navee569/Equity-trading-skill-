@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,9 @@ def test_f11_compose_projects_volume_roots_and_strategy_versions_are_disjoint(tm
         "command_for_explicit_operator_review"]
     assert "candidate-data" not in baseline[
         "command_for_explicit_operator_review"]
+    for profile in (baseline, candidate):
+        command=profile["command_for_explicit_operator_review"]
+        assert command[command.index("--project-directory") + 1] == str(SOURCE)
     assert not (root/"f11-baseline.override.json").exists()
     assert hashes(root)==before
 
@@ -160,10 +164,13 @@ def test_f11_study_docker_processes_only_approved_isolated_projects(tmp_path,mon
         calls.append(list(command))
         assert kwargs["check"] is False
         assert kwargs["capture_output"] is True
+        assert kwargs["encoding"] == "utf-8"
+        assert kwargs["errors"] == "replace"
         assert "day-trader-india-paper" not in command
-        assert str(COMPOSE) in command
         if command[:3]==["docker","volume","inspect"]:
             return SimpleNamespace(returncode=1,stdout="",stderr="no such volume")
+        assert str(COMPOSE) in command
+        assert command[command.index("--project-directory") + 1] == str(SOURCE)
         assert "--project-name" in command
         return SimpleNamespace(returncode=0,stdout="",stderr="")
     monkeypatch.setattr(runner.subprocess,"run",mocked)
@@ -237,7 +244,16 @@ def test_f11_continuous_paper_observer_never_rewrites_ledger_and_appends_exactly
                    first["summary_file"],second["source_capture_file"],
                    second["summary_file"]):
         assert Path(output).is_file()
-        assert os.stat(output).st_mode & 0o777 == 0o600
+        if os.name=="nt":
+            acl=subprocess.run(
+                ["icacls",output],check=True,capture_output=True,
+                text=True,encoding="utf-8",errors="replace")
+            permissions=acl.stdout.casefold()
+            assert "codexsandboxusers" not in permissions
+            assert "system" in permissions
+            assert "administrators" in permissions
+        else:
+            assert os.stat(output).st_mode & 0o777 == 0o600
 
 
 def test_f11_refuse_previous_history_from_another_study(tmp_path):
@@ -331,6 +347,56 @@ def test_f11_worker_status_distinguishes_liveness_from_trading_readiness(
     assert details["projects"][0]["status"]=="WORKERS_MISSING_OR_STOPPED"
     assert details["projects"][0]["market_and_monitor_ready"] is False
     assert details["projects"][1]["missing_workers"]
+
+
+def test_f11_status_ignores_stale_source_copy_container_duplicates(
+        tmp_path,monkeypatch):
+    root=study(tmp_path)
+    generate(root,COMPOSE)
+    import india_trader.gemini_stage5_parallel_compose as runner
+    required={
+        "baseline":(
+            "database","orchestrator","session_runtime","market_stream",
+            "nifty500_refresh","scanner","paper","overnight","universe",
+            "swing_monitor","positional_monitor","swing_corporate_preopen"),
+        "gemini":(
+            "database","orchestrator","session_runtime","market_stream",
+            "nifty500_refresh","scanner","paper","overnight","universe",
+            "swing_monitor","positional_monitor","swing_corporate_preopen",
+            "positional_evidence","intraday_orb_preselect"),
+    }
+    def mocked(command,**kwargs):
+        project_name=command[command.index("--project-name") + 1]
+        label="gemini" if "-gemini" in project_name else "baseline"
+        config_files=(
+            f"{COMPOSE.resolve()},"
+            f"{(root/f'f11-{label}.override.json').resolve()}")
+        rows=[]
+        for service in required[label]:
+            rows.append({
+                "Project":project_name,"Service":service,
+                "Name":f"{project_name}-{service}-1",
+                "Labels":(
+                    "com.docker.compose.project.config_files="+config_files),
+                "State":"running","Health":"healthy"})
+            # Stale source-copy containers share project/service metadata but
+            # have a hash-prefixed name and must not mask the current worker.
+            rows.append({
+                "Project":project_name,"Service":service,
+                "Name":f"old_{project_name}-{service}-1",
+                "Labels":(
+                    "com.docker.compose.project.config_files="
+                    f"C:/old-source/compose.yaml,{config_files.split(',',1)[1]}"),
+                "State":"exited","Health":""})
+        return SimpleNamespace(
+            returncode=0,
+            stdout="\n".join(json.dumps(row) for row in rows),
+            stderr="")
+    monkeypatch.setattr(runner.subprocess,"run",mocked)
+    details=status(root,COMPOSE)
+    assert [row["status"] for row in details["projects"]]==[
+        "WORKERS_RUNNING_SOURCE_READINESS_UNVERIFIED",
+        "WORKERS_RUNNING_SOURCE_READINESS_UNVERIFIED"]
 
 
 def test_f11_source_compose_new_service_requires_fresh_review(tmp_path):
