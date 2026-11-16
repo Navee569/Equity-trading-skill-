@@ -34,12 +34,13 @@ def event_record(i, *, day="19-Nov-2026", purpose="Fund Raising"):
     }
 
 
-def sources(*, earn_at="18-Nov-2026", event_at="17-Nov-2026"):
-    board = [board_record(i + 40) for i in range(6)]
+def sources(*, earn_at="18-Nov-2026", event_at="17-Nov-2026",
+            other_at="19-Nov-2026"):
+    board = [board_record(i + 40, day=other_at) for i in range(6)]
     board[0] = board_record(
         0, day=earn_at,
         purpose="To consider and approve audited financial results")
-    calendar = [event_record(i + 50) for i in range(6)]
+    calendar = [event_record(i + 50, day=other_at) for i in range(6)]
     calendar[0] = event_record(
         1, day=event_at,
         purpose="Financial Results")
@@ -165,7 +166,8 @@ class VerifiedFutureEvents(TestCase):
         clock = datetime(2026, 11, 20, 9, 20, tzinfo=IST)
         sessions.side_effect = self.dates
         fetch.side_effect = self.fixture(
-            earn_at="23-Nov-2026", event_at="24-Nov-2026")
+            earn_at="23-Nov-2026", event_at="24-Nov-2026",
+            other_at="23-Nov-2026")
         official = actions(ex_date="2026-11-24")
         official["as_of"] = "2026-12-01"
         nse_actions.return_value = official
