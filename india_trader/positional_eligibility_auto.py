@@ -63,8 +63,17 @@ def _write_once(path, document):
             os.fsync(handle.fileno())
         if path.exists() or path.is_symlink():
             raise AutoEligibilityError("ELIGIBILITY_AUDIT_CONCURRENT_WRITE")
-        os.link(temp, path)
-        linked = True
+        if os.name == "nt":
+            # Same-directory rename is atomic on Windows and refuses an
+            # existing target. Hard-link creation can be denied by Windows
+            # filesystem privileges even when ordinary file writes are
+            # allowed, so do not make audit publication depend on it.
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
+            linked = True
+    except FileExistsError as exc:
+        raise AutoEligibilityError("ELIGIBILITY_AUDIT_CONCURRENT_WRITE") from exc
     except Exception:
         if linked:
             path.unlink(missing_ok=True)
