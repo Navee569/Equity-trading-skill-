@@ -141,8 +141,8 @@ Then independently replay:
 
 ## Current acceptance boundary
 
-**Stage 5 source implementation is present on this dedicated branch,
-subject to Codex QA.** The versioned fee calculator, source-journal
+**Stage 5 source implementation is present and passed its local Windows
+code/test gate.** The versioned fee calculator, source-journal
 reconciliation, external quote evidence builder, chronological replay,
 risk metrics, isolated six-ledger paper setup, read-only recorder and
 parallel observer have source modules and authored regression tests.
@@ -155,8 +155,8 @@ study or actual live-observation period can truthfully be certified.
 This is not a missing-code rationale; these are runtime inputs and
 Codex/operator acceptance prerequisites.
 
-No source test pass, live provider integration, profitability, historical
-claim, capital migration, VM deployment, or real observation is implied.
+No live provider integration, profitability, historical performance claim,
+capital migration, VM deployment, or real observation is implied.
 Do not advance beyond Stage 5 without the user's further instruction.
 
 ## Six-ledger capture manifest
@@ -307,7 +307,7 @@ Their original strategy decision/entry/exit clocks remain intentionally
 distinct; comparing their native strategies does NOT mean inventing a
 09:20 price for the legacy next-close policy.
 
-**6. Codex QA commands (intentionally deferred):**
+**6. Codex QA commands (Windows local validation completed):**
 
 ```bash
 python -m compileall -q india_trader tests
@@ -316,11 +316,13 @@ python -m pytest -q
 docker compose config -q
 ```
 
-The Stage 5 source files are committed, but **none of these commands
-have been executed here**. An external brokerage confirmation,
-historical constituent archive and real paper-observation window
-cannot be produced by changing source code alone. Record any missing
-coverage explicitly before evaluating economic attractiveness.
+The focused Stage 5 suite and full repository suite have since run on
+Windows; see `docs/GEMINI_STAGE5_WINDOWS_VALIDATION_2026-11-16.md`.
+Docker Compose validation could not run because Docker is not installed.
+An external brokerage confirmation, historical constituent archive and
+real paper-observation window cannot be produced by changing source code
+alone. Record any missing coverage explicitly before evaluating economic
+attractiveness.
 
 ## Final source review corrections
 
