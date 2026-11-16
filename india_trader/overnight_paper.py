@@ -134,6 +134,12 @@ def _load(path, strategy):
         initial = _read(path, "overnight paper portfolio")["initial_capital_inr"]
         state = _state(path, {"initial_capital_inr": initial})
     except (KeyError, ValueError, TypeError, OSError) as exc:
+        # Contract migration detects a changed legacy policy snapshot before
+        # _policy() runs. Preserve the established operator-facing reason
+        # rather than obscuring an immutable-assumption violation as corrupt
+        # ledger data.
+        if str(exc) == "OVERNIGHT_POLICY_SNAPSHOT_MISMATCH":
+            raise OvernightError("OVERNIGHT_ASSUMPTIONS_CHANGED") from exc
         raise OvernightError("INVALID_OVERNIGHT_LEDGER") from exc
     if state.get("overnight_strategy") != strategy or (
             state.get("account_kind") != "OVERNIGHT_PAPER") or (
