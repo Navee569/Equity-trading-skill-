@@ -64,3 +64,25 @@ No representative local paper ledger, account settings, current official Nifty 5
 | Full repository green status | Failed outside Stage 2; see the full-suite result above |
 
 **Stage 3 has not started.** Strategy activation, deployment and live trading remain out of scope.
+
+## Windows filesystem follow-up — 2026-11-16
+
+The Stage 3 integration run exposed a Windows publication defect in the shared
+immutable eligibility writer: `os.link` returned `WinError 5` in this checkout.
+The writer now uses same-directory `os.rename` on Windows, which atomically
+publishes the complete file and refuses to replace an existing target. POSIX
+continues to use the exclusive hard-link publication path.
+
+After the fix, the exact Stage 2 positional integration matrix above was rerun
+from the Stage 3 descendant branch: **250 tests passed, 1 skipped**. The
+previously failing full audit test now publishes and reloads its complete
+artifact. `python -m compileall -q india_trader tests` and `git diff --check`
+also passed. The fix is included in the Stage 2 follow-up commit on
+`codex/gemini-stage2-positional-monthly-2026-11-15`.
+
+The present checkout's full-suite attempt remains unresolved outside this gate:
+the Stage 5 runtime trace test fails because its paper entry replay raises
+`MachineError`, and the next dashboard test hangs while Windows
+`TestClient` starts an asyncio socket pair. Historical membership, external
+provider evidence, and live operational observation remain unavailable; the
+positional account stays inactive and readiness remains fail-closed.

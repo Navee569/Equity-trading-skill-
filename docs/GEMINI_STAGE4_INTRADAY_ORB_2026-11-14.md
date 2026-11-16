@@ -2,7 +2,8 @@
 
 Branch: feature/gemini-stage4-intraday-orb-2026-11-14
 Base: Stage 3 source commit 676e038a3271272f387596d52ea64567b108e709
-Current: Stage 4 source implementation committed. Codex acceptance NOT executed.
+Current: Stage 4 source implementation committed. Local Windows deterministic
+acceptance has since passed; see `docs/GEMINI_STAGE4_WINDOWS_VALIDATION_2026-11-16.md`.
 All activity remains PAPER_ONLY. No live order routing, deployment, merge or capital reset.
 
 ## Implementation scope
@@ -170,10 +171,12 @@ all 500 were checked but none passed. Missing or unclassified
 sectors on legacy holdings/pending BUYs cannot grant a new
 candidate strategy sector slot.
 
-All three currently reported GitHub Actions jobs failed without
-recorded job execution steps. Therefore do NOT label those runs
-as passed Python tests, or even as executed Python assertions.
-Codex validation and authenticated VM integration remain required.
+Windows validation now covers the local deterministic implementation and
+cross-stage compatibility. Full-repository validation is still incomplete in
+the current execution environment: the Stage 5 runtime trace fails and a
+dashboard TestClient stalls during Windows asyncio startup. Authenticated
+fresh-session integration and actual full-universe coverage remain separate
+evidence requirements.
 
 No historical profitability, positive edge or test pass is implied.
 Stage 5 broker-specific costs and chronological baseline comparisons
