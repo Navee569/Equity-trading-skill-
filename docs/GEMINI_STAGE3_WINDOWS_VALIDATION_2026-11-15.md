@@ -52,3 +52,41 @@ No representative local swing paper ledger, settings, current Nifty 500 artifact
 | Full repository green status | Failed outside Stage 3; see test result above |
 
 **Stage 4 has not started.** Activation, live provider access, paper-account mutation, deployment and profitability claims remain out of scope.
+
+## Follow-up validation — 2026-11-16
+
+Stage 3 integration exposed a Windows filesystem restriction in the shared
+immutable eligibility publisher: `os.link` failed with `WinError 5`. Stage 2
+now publishes the fully flushed same-directory temporary file with atomic
+`os.rename` on Windows, while retaining the exclusive hard-link path on POSIX.
+The Stage 2 fix was committed separately as
+`9429a4cdc1382eed4ca1b90ac1a7394a320d0839` and merged into this branch without
+combining its source change into a Stage 3 commit.
+
+After that fix, the focused Stage 3 and cross-stage regression matrix ran **219
+tests successfully, with 1 symlink test skipped**. It included the Donchian
+signals, source-backed event blackout, corporate-action adjustment and
+reconciliation, partial-fill limits, EOD/protective exits, recovery, legacy
+isolation, broker behavior, and Stage 2 eligibility integration. The
+authenticated execution-status API test was excluded because its Starlette
+`TestClient` hangs during Windows asyncio socket-pair startup in this local
+execution environment. Separately, the complete Stage 2 positional matrix ran
+**250 tests successfully, with 1 skipped** after the publisher fix.
+
+`python -m compileall -q india_trader tests`, the `swing-scan`,
+`overnight-universe`, and `swing_corporate_adjust` help smoke checks, and
+`git diff --check` passed.
+
+The latest full-suite attempt did not complete. `test_a2_runtime_trace` failed
+because its Stage 5 paper entry replay returned `MachineError`, so no test BUY
+fill was produced. The following `test_a4_full_day` stalled at `TestClient`
+startup in Windows asyncio socket-pair creation. These failures are outside
+the Stage 3 code paths. No Stage 3 tests failed in the focused matrix.
+
+No authentic Stage 3 market or account artifacts were found in the preserved
+source copy: the current official Nifty 500 list, dated 120-session circuit
+evidence, authenticated provider payloads, and a representative swing ledger
+remain unavailable. This follow-up establishes the local implementation and
+fixture gate; it does not establish live source compatibility, operational
+observation, or profitability. The Stage 3 profile remains inactive and
+paper-only.

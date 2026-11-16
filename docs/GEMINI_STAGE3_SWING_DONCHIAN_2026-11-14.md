@@ -147,18 +147,19 @@ Additional deterministic regressions authored (not executed here):
 
 ## Final Codex validation and operational release boundary
 
-Stage 3 strategy and its missing **source-level** eligibility, execution,
-corporate-adjustment, EOD and protective-SELL paths have been implemented on
-this feature branch. **No full regression suite, compile check, live provider
-integration or backtest was executed in this GitHub-connector session.**
-Codex must run them, including the 120-day circuit historical audit, full
-Nifty500+VIX provider feeds, both NSE meeting/event APIs, Upstox action
-event details and split/bonus raw-history normalization, sampled holiday
-sessions, resume-after-crash replay, immutable Clenow ledger positions,
-partial fills, rejected exits, chronology and charge reconciliation.
+Stage 3 strategy and source-level eligibility, execution,
+corporate-adjustment, EOD and protective-SELL paths have since been validated
+in the local Windows checkout; see
+`docs/GEMINI_STAGE3_WINDOWS_VALIDATION_2026-11-15.md`. The focused deterministic
+matrix passed after the shared Windows audit-publisher fix. The full repository
+suite remains incomplete in the current Windows execution environment because
+an unrelated Stage 5 runtime test fails and a dashboard `TestClient` hangs
+during asyncio socket-pair startup. No Stage 3 failure remained in the focused
+matrix.
 
-GitHub Actions presently reports failing workflow attempts without
-confirmed passing test jobs; CI failure cannot be assumed to mean a code
-test failed until job logs explain the cause. No merge into `main`, operator
-profile activation, live broker connection or VM deployment was performed.
-Stage 4 remains untouched.
+Actual 120-session NSE circuit evidence, full Nifty 500 and VIX provider
+history, both NSE event-feed responses, authenticated Upstox action details,
+split/bonus raw-history proof, an original swing ledger, and live session
+behavior still require genuine external/account evidence. Deterministic
+fixtures do not certify exchange coverage or profitability. The profile remains
+inactive; no deployment, live broker connection or order placement occurred.
