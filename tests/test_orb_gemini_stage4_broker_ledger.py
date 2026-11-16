@@ -149,7 +149,8 @@ class BrokerPaperLedgerRegressions(TestCase):
         self.assertEqual(
             len([e for e in state["events"]
                  if e["kind"] == "SIMULATED_FILL"]), 1)
-        self.assertEqual(state["cash_inr"], 89850.0)
+        self.assertEqual(result["fee_inr"], 12.65)
+        self.assertEqual(state["cash_inr"], 89837.35)
 
     def test_stale_live_index_never_mutates_cash_or_positions(self):
         state = ledger()

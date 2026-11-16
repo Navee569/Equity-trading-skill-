@@ -266,6 +266,28 @@ class LocalPaperBroker:
     def fill(self, order, now, quote, bar_volume, bar_start):
         if order["status"] not in ("PENDING", "PARTIAL"):
             raise ValueError("paper order is not pending")
+        from .strategy_contracts import CANDIDATES
+        if (order["side"] == "BUY" and
+                order.get("strategy_version") == CANDIDATES["intraday"]):
+            # An expired signal is terminal even when the supplied quote is
+            # stale or absent. Resolve order validity before requiring market
+            # data so an old BUY is cancelled instead of left pending or
+            # failing the worker's cycle.
+            from .core import IST
+            now_local = now.astimezone(IST)
+            try:
+                expires_at = datetime.fromisoformat(order["expires_at"])
+                submitted_at = datetime.fromisoformat(order["submitted_at"])
+                if (expires_at.tzinfo is None or
+                        submitted_at.tzinfo is None or
+                        expires_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST) > now_local or
+                        now_local >= expires_at.astimezone(IST)):
+                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
+            except (ValueError, TypeError, KeyError):
+                self.cancel(order, now_local, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
+                return None
         if order["side"] == "BUY" and self.entry_invalidated(
                 order.get("signal_id"), order.get("id")):
             self.cancel(order, now, "INVALIDATED_OVERNIGHT_ENTRY_REJECTED")
@@ -346,7 +368,6 @@ class LocalPaperBroker:
             return None
         # Stage 4: candidate intraday ORB needs fresh session, current quote,
         # Nifty 500 -1.5% guard, per-ticker/day proof and marked risk caps.
-        from .strategy_contracts import CANDIDATES
         gemini_orb = (
             order["side"] == "BUY" and
             self.state.get("account_kind") != "OVERNIGHT_PAPER" and
@@ -358,19 +379,6 @@ class LocalPaperBroker:
             from .market_scanner import session as nse_session
             root = self.settings.get("session_root", ".")
             now_local = now.astimezone(IST)
-            try:
-                expires_at = datetime.fromisoformat(order["expires_at"])
-                submitted_at = datetime.fromisoformat(order["submitted_at"])
-                if (expires_at.tzinfo is None or
-                        submitted_at.tzinfo is None or
-                        expires_at.astimezone(IST).date() != now_local.date() or
-                        submitted_at.astimezone(IST).date() != now_local.date() or
-                        submitted_at.astimezone(IST) > now_local or
-                        now_local >= expires_at.astimezone(IST)):
-                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
-            except (ValueError, TypeError, KeyError) as exc:
-                self.cancel(order, now_local, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
-                return None
             proof = current_window(now_local.date(), root=root, now=now_local)
             if not isinstance(proof, dict) or proof.get("kind") != "NORMAL":
                 order["pending_reason"] = "ORB_NORMAL_NSE_PROOF_REQUIRED"

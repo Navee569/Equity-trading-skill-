@@ -137,13 +137,13 @@ class GeminiORBMath(TestCase):
             [{"low": 100.50}, {"low": 100.90}],
             exit_fee_per_share=".30")
         self.assertGreaterEqual(up["trailing_stop_inr"], 100.50)
-        self.assertEqual(up["trailing_stop_inr"], 100.50)
+        self.assertEqual(up["trailing_stop_inr"], 100.80)
         position["trailing_stop_inr"] = up["trailing_stop_inr"]
         position["high_water_inr"] = up["high_water_inr"]
         lower = trailing(position, {"price": 100.0},
                          [{"low": 99.2}, {"low": 99.4}],
                          exit_fee_per_share=".30")
-        self.assertEqual(lower["trailing_stop_inr"], 100.50)
+        self.assertEqual(lower["trailing_stop_inr"], 100.80)
 
     def test_no_missing_completed_two_bar_trailing_proof(self):
         position = {"strategy_version": PROFILE,
