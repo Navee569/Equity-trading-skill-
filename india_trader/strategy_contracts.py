@@ -281,12 +281,12 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
         execution_fee_policy=(STAGE5_COST_POLICY
                               if versioned_account == 2 and
                               active == CANDIDATES[horizon] else None))
-    policy_versions = state.setdefault("active_policy_versions", expected_active)
-    if policy_versions != expected_active:
-        raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
     if versioned_account == 2:
         from .policy_migration_f02 import validate_registry
         validate_registry(state, horizon)
+    policy_versions = state.setdefault("active_policy_versions", expected_active)
+    if policy_versions != expected_active:
+        raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
 
     if state.get("mode") != "PAPER_ONLY" or state.get("orders_possible") is not False:
         raise ContractError("UNSAFE_NONPAPER_LEDGER")

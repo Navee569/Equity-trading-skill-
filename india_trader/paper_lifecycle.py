@@ -213,9 +213,10 @@ def _state(path, cfg):
     return doc
 
 
-def _save(path, doc):
-    from .strategy_contracts import migrate_ledger
-    migrate_ledger(doc)
+def _save(path, doc, *, migrate=True):
+    if migrate:
+        from .strategy_contracts import migrate_ledger
+        migrate_ledger(doc)
     reconcile(doc)
     path = Path(path)
     if path.is_symlink():

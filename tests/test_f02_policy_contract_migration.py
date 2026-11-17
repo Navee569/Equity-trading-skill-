@@ -338,7 +338,12 @@ def test_migration_output_path_symlink_parent_refused(tmp_path):
     real.mkdir()
     initialize(real,"swing",100000,now=AT)
     alias=tmp_path/"alias"
-    alias.symlink_to(real,target_is_directory=True)
+    try:
+        alias.symlink_to(real,target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc,"winerror",None)==1314:
+            pytest.skip("Windows symlink privilege is not enabled")
+        raise
     with pytest.raises(PolicyMigrationError,match="SYMLINK"):
         migrate_file(alias,"swing",apply=True,now=AT)
 

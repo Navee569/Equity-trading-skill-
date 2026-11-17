@@ -199,7 +199,11 @@ def migrate_file(root,horizon,*,apply=False,now=None):
         if horizon!="intraday":
             _policy(proposed)
         if changed and apply:
-            _save(path,proposed)
+            # F02 updates only the account-level policy registry. The ordinary
+            # save path also backfills Stage-1 contract labels onto historical
+            # rows, which this explicit migration must leave byte-for-byte
+            # unchanged.
+            _save(path,proposed,migrate=False)
         return {
             "status": ("APPLIED" if changed and apply else
                        "ALREADY_MIGRATED" if not changed else "DRY_RUN"),
