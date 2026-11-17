@@ -7,11 +7,13 @@ Keep the destination private and outside the Git checkout.
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -37,6 +39,31 @@ def _git(root, *arguments):
     if proc.returncode:
         return None
     return proc.stdout.strip()
+
+
+def _restrict_windows_acl(path):
+    try:
+        identity = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"], check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5)
+        sid = next(csv.reader(identity.stdout.splitlines()))[-1]
+        if not re.fullmatch(r"S-1-[0-9-]+", sid):
+            raise SnapshotError("WINDOWS_ACCOUNT_ID_UNAVAILABLE")
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r",
+             f"*{sid}:(OI)(CI)(F)", "*S-1-5-18:(OI)(CI)(F)",
+             "*S-1-5-32-544:(OI)(CI)(F)"], check=True, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError, StopIteration) as exc:
+        raise SnapshotError("SNAPSHOT_PRIVATE_ACL_RESTRICTION_FAILED") from exc
+
+
+def _restrict_private_directory(path):
+    if os.name == "nt":
+        _restrict_windows_acl(path)
+    else:
+        path.chmod(0o700)
 
 
 def _copy(root, target, relative):
@@ -94,6 +121,7 @@ def snapshot(root, destination, *, expected_revision=None):
     entries.append(Path("examples/paper_lifecycle_config.json"))
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
+        _restrict_private_directory(destination)
         items = [_copy(root, destination, relative)
                  for relative in sorted(set(entries))]
         manifest = {
