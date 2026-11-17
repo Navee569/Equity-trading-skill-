@@ -195,7 +195,8 @@ def screen(as_of, members, histories, index_history, vix_history, eligibility,
         "benchmark": "^NIFTY500", "regime": regime,
         "requested": len(members), "eligible": len(selection),
         "ranked": len(selection), "signals": signals,
-        "watchlist": selected[max_signals:max_signals + 50],
+        "watchlist": (selected[:50] if blocked else
+                      selected[max_signals:max_signals + 50]),
         "skipped": [{"ticker": ticker, "reason": reason}
                     for ticker, reason in sorted(excluded.items())],
         "source_quality": {ticker: {

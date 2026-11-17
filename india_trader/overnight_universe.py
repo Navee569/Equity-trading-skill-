@@ -33,6 +33,7 @@ RETRYABLE_STAGING = frozenset({
     'SCREEN_STALE_BENCHMARK_NO_NEW_BUYS',
     'SCREEN_BLOCKED',
     'SCREEN_NO_ELIGIBLE_HISTORY',
+    'SCREEN_INCOMPLETE_UNIVERSE_RESEARCH_ONLY',
     # A saved history pass does not mean a subsequent eligible staging
     # attempt happened. Reuse cache and reconsider without rescanning.
     'RESEARCH_ONLY_NO_PAPER_ORDERS',
@@ -131,6 +132,37 @@ class CachedManager:
                                     if bar['date'] <= end_day.isoformat()]}
 
 
+def _usable_history_cache(path, ticker, day, *, verified_only=False):
+    """A research fallback must be retried after broker data recovers."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+            return False
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if row.get("ticker") != ticker or row.get("date") != day.isoformat():
+            return False
+        history = row.get("history")
+        if verified_only and (not isinstance(history, dict) or
+                history.get("provider") not in ("UPSTOX", "FYERS", "NSE")):
+            return False
+        bars = history.get("bars") if isinstance(history, dict) else history
+        return (isinstance(bars, list) and bool(bars) and
+                isinstance(bars[-1], dict) and bars[-1].get("date") == day.isoformat())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _combined_coverage(collection, screen):
+    """Preserve source-validation gaps discovered by the strategy scanner."""
+    if not isinstance(screen, dict):
+        return collection
+    valid = min(collection["valid"], screen.get("valid", 0))
+    return {**collection, "valid": valid,
+            "excluded": collection["total"] - valid,
+            "complete": collection["complete"] and screen.get("complete") is True,
+            "paper_staging_eligible": (collection["paper_staging_eligible"] and
+                                       screen.get("paper_staging_eligible") is True)}
+
+
 def _positional_due(root, day, now, cfg):
     from .strategy_contracts import CANDIDATES
     from .positional_momentum_scan import recoverable_completed_month_end
@@ -166,6 +198,11 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         from functools import partial
         fetch = partial(source.fetch_daily_history, allow_short_history=True)
     with _state_lock(root / STATE / 'worker.json'):
+        requested = ('swing',) if swing_only else ('swing', 'positional')
+        verified_only = any(
+            cfg[strategy]['enabled'] and _path(root, strategy).is_file() and
+            snapshot(root, strategy).get('active_strategy_version') == CANDIDATES[strategy]
+            for strategy in requested)
         if manifest_path.is_symlink():
             raise ValueError('UNIVERSE_CHECKPOINT_SYMLINK')
         if manifest_path.is_file():
@@ -185,8 +222,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             # ticker. Crash recovery should refetch only lost cache files.
             manifest['completed'] = [
                 ticker for ticker in saved
-                if (not (folder / (ticker.replace('.', '_') + '.json')).is_symlink()
-                    and (folder / (ticker.replace('.', '_') + '.json')).is_file())]
+                if _usable_history_cache(folder / (ticker.replace('.', '_') + '.json'),
+                                         ticker, day, verified_only=verified_only)]
             # A previously completed scan may predate account initialization,
             # a newly enabled strategy or an earlier --swing-only pass.
             # Reuse the completed symbol cache rather than silently skipping
@@ -330,6 +367,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 report = positional_scan.screen_positional(available,
                     capital=held['initial_capital_inr'], paper_snapshot=held,
                     root=root, **common)
+            coverage = _combined_coverage(coverage, report.get('universe_coverage'))
             report['universe_coverage'] = coverage
             if incomplete and not partial_swing_allowed:
                 report['screen_status'] = report['status']

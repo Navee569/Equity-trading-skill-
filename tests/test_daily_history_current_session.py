@@ -120,3 +120,20 @@ class FundamentalHeadersTests(unittest.TestCase):
                 response.__enter__.return_value.geturl.return_value = request.full_url
                 return response
             fn("INE002A01018", "test-token", opener=open_request)
+
+
+class BlockedResearchVisibilityTests(unittest.TestCase):
+    def test_risk_off_keeps_qualified_research_visible_without_buy_signals(self):
+        members = [f"TEST{i}.NS" for i in range(495)]
+        histories = {name: bars(sudden_breakout=False) for name in members}
+        histories[members[0]] = bars()
+        eligibility = {name: flags() for name in members}
+        index = [{**row, "open":200-i*.1, "high":201-i*.1,
+                  "low":199-i*.1, "close":200-i*.1} for i,row in enumerate(bars())]
+        vix = [{**row, "open":20, "high":21, "low":19, "close":20} for row in index]
+        report = screen(DAY, members, histories, index, vix, eligibility,
+                        [], 35000, datetime(2026,11,13,18,tzinfo=IST))
+        self.assertEqual(report['status'], 'RISK_OFF')
+        self.assertEqual(report['signals'], [])
+        self.assertEqual(report['eligible'], 1)
+        self.assertEqual([row['ticker'] for row in report['watchlist']], [members[0]])

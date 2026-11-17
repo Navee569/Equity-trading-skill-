@@ -69,6 +69,44 @@ class UniversePassTests(unittest.TestCase):
     def setUp(self):
         allow_synthetic_nifty500(self, overnight_members=True)
 
+    def test_gemini_resume_replaces_fallback_and_preserves_screen_coverage(self):
+        from india_trader.overnight_paper import activate_swing_donchian
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            root = Path(folder)
+            (root / 'trader/settings').mkdir(parents=True)
+            (root / 'trader/universe.txt').write_text('TEST.NS\n')
+            (root / 'trader/settings/overnight_automation.json').write_text(json.dumps({
+                **DEFAULT, 'universe_enabled': True, 'automation_enabled': True,
+                'ai_veto_enabled': False,
+                'swing': {**DEFAULT['swing'], 'enabled': True}}))
+            now = datetime(2026, 11, 4, 0, 30, tzinfo=IST)
+            initialize(root, 'swing', 500000, now=now)
+            activate_swing_donchian(root, now=now)
+            row = {'date': '2026-11-03', 'open':100, 'high':102,
+                   'low':99, 'close':101, 'volume':100000}
+            providers = iter(('NSE+YAHOO', 'UPSTOX'))
+            fetched = []
+            def history(ticker, day):
+                provider = next(providers)
+                fetched.append(provider)
+                return {'provider':provider, 'bars':[row]}
+            def screen(*args, **kwargs):
+                provider = kwargs['history_fetcher']('TEST.NS', now.date().replace(day=3))['provider']
+                valid = int(provider == 'UPSTOX')
+                return {'status':'SCANNED' if valid else 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY',
+                        'as_of':'2026-11-03', 'signals':[],
+                        'universe_coverage':{'total':1,'valid':valid,'excluded':1-valid,
+                                             'complete':bool(valid),'paper_staging_eligible':bool(valid)}}
+            with patch('india_trader.overnight_universe.swing_scan.screen_swing', side_effect=screen):
+                for expected in (False, True, True):
+                    once(root, now=now, manager=Provider(), history_fetcher=history,
+                         research_only=True, swing_only=True)
+                    report = json.loads((root / 'trader/state/overnight/research/swing.json').read_text())
+                    self.assertEqual(report['universe_coverage']['complete'], expected)
+                    self.assertEqual(report['universe_coverage']['paper_staging_eligible'], expected)
+            self.assertEqual(fetched, ['NSE+YAHOO', 'UPSTOX'])
+            self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())['overnight_batches'], [])
+
     def test_research_only_swing_pass_writes_report_without_paper_batch(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
             root = Path(folder)
