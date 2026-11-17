@@ -523,6 +523,38 @@ def _daily_rows(rows):
     return [result[day] for day in sorted(result)]
 
 
+def _upstox_completed_today(rows, key, token, end_day):
+    """Append the broker's current daily candle only after the verified close.
+
+    V3 historical data ends at the previous session. Current-day data has
+    its own endpoint, including for indices. Never aggregate quotes into OHLC.
+    """
+    now = datetime.now(IST)
+    if end_day != now.date() or any(row["date"] == end_day.isoformat() for row in rows):
+        return rows
+    from .market_scanner import session
+    bounds = session(end_day, now=now)
+    if bounds is None or now.time() < max(bounds[1], time(15, 30)):
+        return rows
+    url = f"{UPSTOX}/intraday/{key}/days/1"
+    request = urllib.request.Request(url, headers={
+        **UPSTOX_HEADERS, "Authorization": "Bearer " + token})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        raw = response.read(MAX_RESPONSE + 1)
+    if len(raw) > MAX_RESPONSE:
+        raise DataError("Upstox current daily response exceeds size limit")
+    try:
+        doc = json.loads(raw)
+        if doc.get("status") != "success":
+            raise ValueError("current daily API failed")
+        current = _daily_rows(doc["data"]["candles"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise DataError("unusable Upstox current daily candle") from exc
+    if len(current) != 1 or current[0]["date"] != end_day.isoformat():
+        raise DataError("UPSTOX_CURRENT_DAILY_SESSION_MISMATCH")
+    return sorted(rows + current, key=lambda row: row["date"])
+
+
 def upstox_daily_bars(ticker, isin, token, end_day=None, start_day=None):
     """Read completed daily V3 bars; default to the scanner's 105-day window."""
     if not ticker.endswith((".NS", ".BO")) or not token or \
@@ -562,7 +594,7 @@ def upstox_daily_bars(ticker, isin, token, end_day=None, start_day=None):
         raise DataError("unusable Upstox daily candles") from exc
     if any(not start <= date.fromisoformat(row["date"]) <= end for row in rows):
         raise DataError("Upstox returned a daily candle outside the requested range")
-    return rows
+    return _upstox_completed_today(rows, key, token, end)
 
 
 def upstox_index_daily_bars(token, end_day, start_day, *, index_name="Nifty 50"):
@@ -592,7 +624,7 @@ def upstox_index_daily_bars(token, end_day, start_day, *, index_name="Nifty 50")
         raise DataError("unusable Upstox index history") from exc
     if any(not start_day <= date.fromisoformat(row["date"]) <= end_day for row in rows):
         raise DataError("Upstox index returned an out-of-range candle")
-    return rows
+    return _upstox_completed_today(rows, key, token, end_day)
 
 
 def fyers_daily_bars(ticker, app_id, token, end_day=None, start_day=None):

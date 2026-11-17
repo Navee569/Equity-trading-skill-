@@ -25,6 +25,9 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         raise DonchianError("INVALID_NIFTY500_SOURCE_MEMBERS")
     feed = manager if manager is not None else MarketDataManager(now=at, root=root)
     fetch = history_fetcher or feed.fetch_daily_history
+    if history_fetcher is None and isinstance(feed, MarketDataManager):
+        from functools import partial
+        fetch = partial(feed.fetch_daily_history, allow_short_history=True)
     eligibility = load_eligibility(root, as_of, symbols, now=at)
     from .swing_entry_session import first_session
     from .swing_nse_events import collect as collect_scheduled
@@ -52,7 +55,7 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
             if not isinstance(doc, dict) or doc.get("provider") not in (
                     "UPSTOX", "FYERS", "NSE"):
                 raise DonchianError("VERIFIED_BROKER_OR_EXCHANGE_HISTORY_REQUIRED")
-            _bars(doc["bars"], as_of, minimum=260)
+            _bars(doc["bars"], as_of, minimum=1)
             histories[ticker] = doc["bars"]
             providers[ticker] = doc["provider"]
         except (ValueError, TypeError, OSError, KeyError, IndexError) as exc:

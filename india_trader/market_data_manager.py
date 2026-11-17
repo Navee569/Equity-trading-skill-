@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 import json
 import math
+import re
 from pathlib import Path
 import urllib.error
 
@@ -82,7 +83,8 @@ class FeedUnavailable(DataError):
 
     def __init__(self, attempts):
         self.attempts = attempts
-        super().__init__("No validated intraday candle provider is available")
+        super().__init__("No validated market-data provider is available: " +
+                         json.dumps(attempts, sort_keys=True))
 
 
 def _category(exc):
@@ -543,7 +545,7 @@ class MarketDataManager:
             self._nse_daily_index[end_day] = index
         return sorted(self._nse_daily_index[end_day].get(ticker, []), key=lambda row: row["date"])
 
-    def fetch_daily_history(self, ticker, end_day):
+    def fetch_daily_history(self, ticker, end_day, *, allow_short_history=False):
         """Get strategy-length daily history in broker, NSE, Yahoo order."""
         from . import intraday_sources as source, swing_scan
         from .market_scanner import ScanError
@@ -563,8 +565,10 @@ class MarketDataManager:
                 _bars(rows, end, minimum=minimum, require_volume=False)
             else:
                 frame = swing_scan._validated_rows(rows, end)
-                if len(frame) < minimum or frame.index[-1].date() != end:
-                    raise DataError("completed strategy history is insufficient or stale")
+                if frame.index[-1].date() != end:
+                    raise DataError("LATEST_COMPLETED_SESSION_MISMATCH")
+                if len(frame) < minimum and not allow_short_history:
+                    raise DataError("INSUFFICIENT_DAILY_HISTORY")
             return rows
 
         for provider in ("UPSTOX", "FYERS"):
@@ -597,7 +601,9 @@ class MarketDataManager:
                         "orders_possible": False}
             except (OSError, ValueError, TypeError, KeyError, DataError,
                     urllib.error.HTTPError, urllib.error.URLError) as exc:
-                attempts.append({"source": provider, "status": "FAILED", "reason": _category(exc)})
+                attempts.append({"source": provider, "status": "FAILED", "reason": _category(exc),
+                                 "validation_code": (str(exc) if re.fullmatch(
+                                     r"[A-Z][A-Z0-9_]{1,100}", str(exc)) else None)})
 
         nse_rows = []
         if ticker in ("^NSEI", "^NIFTY500", "^INDIAVIX"):

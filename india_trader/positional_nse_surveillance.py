@@ -17,7 +17,7 @@ import urllib.request
 from .core import IST
 
 MAX_BYTES = 2_000_000
-BASE = "https://nsearchives.nseindia.com/archives/equities/mkt/"
+BASE = "https://nsearchives.nseindia.com/content/cm/"
 SCHEMA_URL = "https://www.nseindia.com/static/regulations/exchange-market-surveillance-actions"
 
 

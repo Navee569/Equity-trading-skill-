@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_FLOOR
 from statistics import median, pstdev
 import math
 
-from .positional_momentum import _bars, _number
+from .positional_momentum import _bars, _number, MomentumError
 from .strategy_contracts import CANDIDATES, stamp
 
 PROFILE = CANDIDATES["swing"]
@@ -173,7 +173,7 @@ def screen(as_of, members, histories, index_history, vix_history, eligibility,
             selection.append(row)
         except (DonchianError, KeyError, ValueError, TypeError,
                 IndexError, OverflowError) as exc:
-            excluded[ticker] = (str(exc) if isinstance(exc, DonchianError)
+            excluded[ticker] = (str(exc) if isinstance(exc, (DonchianError, MomentumError))
                                 else "INVALID_COMPLETED_HISTORY")
     selection.sort(key=lambda r: (-r["rank_score"], r["ticker"]))
     for idx, row in enumerate(selection, 1):

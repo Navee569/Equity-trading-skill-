@@ -162,6 +162,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         _refresh_credentials(root, now)
     source = manager if manager is not None else MarketDataManager(now=now, root=root)
     fetch = history_fetcher or getattr(source, 'fetch_daily_history', swing_scan.yahoo_daily_history)
+    if history_fetcher is None and isinstance(source, MarketDataManager):
+        from functools import partial
+        fetch = partial(source.fetch_daily_history, allow_short_history=True)
     with _state_lock(root / STATE / 'worker.json'):
         if manifest_path.is_symlink():
             raise ValueError('UNIVERSE_CHECKPOINT_SYMLINK')
@@ -244,12 +247,12 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                     last_error = None
                     break
                 except Exception as exc:
-                    last_error = type(exc).__name__
+                    last_error = {'reason': type(exc).__name__,
+                                  'provider_attempts': getattr(exc, 'attempts', [])}
                     if attempt < 4:
                         clock_time.sleep(attempt)
             if last_error is not None:
-                manifest['excluded'][ticker] = {'reason': last_error, 'attempts': 4,
-                                                'retries': 3}
+                manifest['excluded'][ticker] = {**last_error, 'attempts': 4, 'retries': 3}
             _save(manifest_path, manifest)
         if len(manifest['completed']) + len(manifest['excluded']) != len(members):
             return {'status': 'SCANNING', 'date': day.isoformat(), 'total': len(members),

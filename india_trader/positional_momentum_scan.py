@@ -126,6 +126,9 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         raise MomentumError("NIFTY500_CONSTITUENTS_REQUIRED")
     feeder = manager if manager is not None else MarketDataManager(now=clock, root=root)
     fetch = history_fetcher if history_fetcher is not None else feeder.fetch_daily_history
+    if history_fetcher is None and isinstance(feeder, MarketDataManager):
+        from functools import partial
+        fetch = partial(feeder.fetch_daily_history, allow_short_history=True)
     flags = load_eligibility(root, as_of, symbols, now=clock)
     index_doc = fetch("^NIFTY500", as_of)
     if not isinstance(index_doc, dict) or index_doc.get("provider") != "UPSTOX":
