@@ -174,13 +174,13 @@ def test_f10_duplicate_source_partition_rejected(tmp_path):
         AuditedArchive(root,manifest,trust)
 
 
-def test_f03_missing_asof_completed_stock_history_is_not_fabricated(tmp_path):
+def test_f03_missing_stock_series_is_not_fabricated(tmp_path):
     root,manifest,trust,_=signed_fixture(tmp_path)
     data=Point3Dataset(AuditedArchive(root,manifest,trust))
     assert data.members_at(datetime.fromisoformat(
         "2026-11-12T09:15:00+05:30"))==tuple(NAMES)
     with pytest.raises(HistoricalSignalError,
-                       match="MISSING_COMPLETED_ASOF_BAR"):
+                       match="MISSING_HISTORICAL_STOCK_OR_INDEX_SERIES"):
         independently_generate(
             data,sleeves={"intraday":30000,"swing":35000,
                           "positional":35000})
