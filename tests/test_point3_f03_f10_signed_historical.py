@@ -175,7 +175,13 @@ def test_f10_duplicate_source_partition_rejected(tmp_path):
 
 
 def test_f03_missing_stock_series_is_not_fabricated(tmp_path):
-    root,manifest,trust,_=signed_fixture(tmp_path)
+    docs=synthetic_documents()
+    docs["DAILY_OHLCV"]["series"]["MOCK000.NS"]=[{
+        "date":DAY1,"open":100,"high":101,"low":99,"close":100,
+        "volume":1000,"available_at":"2026-11-12T15:30:00+05:30",
+        "adjustment_known_at":"2026-11-12T15:30:00+05:30",
+    }]
+    root,manifest,trust,_=signed_fixture(tmp_path,docs=docs)
     data=Point3Dataset(AuditedArchive(root,manifest,trust))
     assert data.members_at(datetime.fromisoformat(
         "2026-11-12T09:15:00+05:30"))==tuple(NAMES)
@@ -184,6 +190,11 @@ def test_f03_missing_stock_series_is_not_fabricated(tmp_path):
         independently_generate(
             data,sleeves={"intraday":30000,"swing":35000,
                           "positional":35000})
+    with pytest.raises(HistoricalSignalError,
+                       match="MISSING_COMPLETED_ASOF_BAR_FOR_RESEARCH_DECISION"):
+        data.bars("MOCK000.NS",datetime.fromisoformat(
+            DAY2+"T00:00:00").date(),datetime.fromisoformat(
+                DAY2+"T18:30:00+05:30"))
 
 
 def test_f03_future_split_adjustment_cannot_leak_into_prior_signals():
