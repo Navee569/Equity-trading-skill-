@@ -65,7 +65,7 @@ def fetch(first, last, *, opener=None):
             target = response.geturl()
     except (OSError, ValueError, TimeoutError) as exc:
         raise NSEActionError("NSE_CORPORATE_ACTION_API_NOT_ACCESSIBLE") from exc
-    if (not target.startswith(BASE + PATH + "?") or
+    if (target not in (url, url.replace(BASE, "https://www.nseindia.in", 1)) or
             not 2 <= len(data) <= MAX_BYTES):
         raise NSEActionError("NSE_CORPORATE_ACTION_UNTRUSTED_SOURCE")
     try:

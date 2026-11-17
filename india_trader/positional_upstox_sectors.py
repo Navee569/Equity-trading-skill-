@@ -18,6 +18,7 @@ import urllib.request
 from uuid import uuid4
 
 from .provider_credentials import get_credential
+from .intraday_sources import UPSTOX_HEADERS
 
 API = "https://api.upstox.com/v2/fundamentals/"
 CACHE = Path("trader/state/overnight/sector-evidence")
@@ -35,7 +36,7 @@ def _profile(isin, token, *, opener=None):
         raise SectorUnavailable("UPSTOX_SECTOR_TOKEN_MISSING")
     endpoint = API + isin + "/profile"
     req = urllib.request.Request(
-        endpoint, headers={"Accept": "application/json",
+        endpoint, headers={**UPSTOX_HEADERS,
                            "Authorization": "Bearer " + token})
     connect = opener or urllib.request.urlopen
     try:

@@ -93,7 +93,7 @@ def _fetch(route, first, last, *, opener=None):
             resolved = response.geturl()
     except (OSError, TimeoutError, ValueError) as exc:
         raise EventEvidenceError("NSE_EVENT_FEED_UNAVAILABLE") from exc
-    if resolved != url or not 2 <= len(raw) <= MAX_BYTES or (
+    if resolved not in (url, url.replace(BASE, "https://www.nseindia.in", 1)) or not 2 <= len(raw) <= MAX_BYTES or (
             raw[:100].lstrip().lower().startswith((b"<html", b"<!doctype"))):
         raise EventEvidenceError("NSE_EVENT_SOURCE_OR_SIZE_UNVERIFIED")
     try:

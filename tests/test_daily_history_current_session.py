@@ -75,3 +75,48 @@ class CurrentDailyTests(unittest.TestCase):
         self.assertEqual(report["status"], "SCANNED")
         self.assertIn({"ticker":members[0], "reason":"INSUFFICIENT_DAILY_HISTORY"}, report["skipped"])
         self.assertNotIn(members[0], [row["ticker"] for row in report["signals"]])
+
+
+class OfficialNseRedirectTests(unittest.TestCase):
+    def test_exact_official_domain_redirect_preserves_range(self):
+        from india_trader import positional_nse_actions as actions
+        first, last = date(2026,11,1), date(2026,11,17)
+        requested = actions._url(first, last)
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"[]"
+        response.__enter__.return_value.geturl.return_value = requested.replace(
+            "www.nseindia.com", "www.nseindia.in")
+        self.assertEqual(actions.fetch(first, last, opener=lambda *a, **k: response)[1], [])
+        for invalid in (requested.replace("www.nseindia.com", "attacker.example"),
+                        requested.replace("17-11-2026", "16-11-2026")):
+            response.__enter__.return_value.geturl.return_value = invalid
+            with self.assertRaises(actions.NSEActionError):
+                actions.fetch(first, last, opener=lambda *a, **k: response)
+
+    def test_swing_event_redirect_also_preserves_route_and_dates(self):
+        from india_trader import swing_nse_events as events
+        first, last = date(2026,11,1), date(2026,11,17)
+        requested = events._url("board", first, last)
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"[]"
+        response.__enter__.return_value.geturl.return_value = requested.replace(
+            "www.nseindia.com", "www.nseindia.in")
+        self.assertEqual(events._fetch("board", first, last, opener=lambda *a, **k: response)[1], [])
+        response.__enter__.return_value.geturl.return_value = requested.replace("board-meetings", "other")
+        with self.assertRaises(events.EventEvidenceError):
+            events._fetch("board", first, last, opener=lambda *a, **k: response)
+
+
+class FundamentalHeadersTests(unittest.TestCase):
+    def test_fundamental_adapters_use_standard_provider_headers(self):
+        from india_trader.positional_upstox_actions import _download
+        from india_trader.positional_upstox_sectors import _profile
+        for fn, data in ((_download, []), (_profile, {"sector":"Energy"})):
+            def open_request(request, **kwargs):
+                self.assertEqual(request.get_header("User-agent"), "IndiaTraderPaperResearch/0.2.1")
+                response = unittest.mock.MagicMock()
+                response.__enter__.return_value.read.return_value = json.dumps({
+                    "status":"success", "data":data}).encode()
+                response.__enter__.return_value.geturl.return_value = request.full_url
+                return response
+            fn("INE002A01018", "test-token", opener=open_request)

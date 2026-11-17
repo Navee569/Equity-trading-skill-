@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from .core import IST
 from .provider_credentials import get_credential
+from .intraday_sources import UPSTOX_HEADERS
 
 API_ROOT = "https://api.upstox.com/v2/fundamentals/"
 CACHE = Path("trader/state/overnight/actions-evidence")
@@ -114,7 +115,7 @@ def _download(isin, token, *, opener=None):
         raise ActionUnavailable("UPSTOX_ACTION_TOKEN_UNAVAILABLE")
     url = API_ROOT + isin + "/corporate-actions"
     request = urllib.request.Request(
-        url, headers={"Accept": "application/json",
+        url, headers={**UPSTOX_HEADERS,
                       "Authorization": "Bearer " + token})
     fetch = opener or urllib.request.urlopen
     try:
