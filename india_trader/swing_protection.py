@@ -507,9 +507,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             try:
                 previous_high = max(previous_high, dec(persisted_high_water(
                     root / "trader/state", strategy, position, stamp)))
-            except (JournalError, ValueError, TypeError, KeyError, OSError):
+            except (JournalError, ValueError, TypeError, KeyError, OSError) as exc:
                 result["alerts"].append({
-                    "ticker": ticker, "status": "TRAILING_PEAK_UNAVAILABLE"})
+                    "ticker": ticker, "status": "TRAILING_PEAK_UNAVAILABLE",
+                    "error_type": type(exc).__name__,
+                    "errno": getattr(exc, "errno", None),
+                    "reason": str(exc)[:120] if isinstance(exc, JournalError) else "PEAK_READ_OR_VALIDATION_FAILURE"})
                 metric["outcome"] = "QUOTE_UNUSABLE"
                 _complete_latency(metric, position_started)
                 continue

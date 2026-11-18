@@ -342,3 +342,22 @@ def test_f03_pre_fill_cash_reservation_recomputed_no_overspend():
     risk["original_packet_sha256"]=digest(risk["original_packet"])
     with pytest.raises(BuyGateAuditError,match="FINANCIALLY_POSSIBLE"):
         check_entry_trace(data,row,candidate,quote,label="baseline")
+
+
+def test_official_rbi_index_inline_table_is_discovered_without_release_anchor(monkeypatch):
+    from india_trader import orb_macro_official_sync as module
+    from hashlib import sha256
+    html=_rbi_html(2026).decode() if isinstance(_rbi_html(2026),bytes) else _rbi_html(2026)
+    # Match the genuine publisher structure: title row then its own table.
+    body=html.split('</h1>',1)[1].replace('</html>','')
+    raw=("<html><p>Unrelated resolution: March 1, 2 and 3, 2026</p>"
+         "<tr><td><b>Meeting Schedule of the Monetary Policy Committee for 2026-2027</b></td></tr>"
+         "<tr><td><table>"+body+"</table></td></tr>"
+         "<p>Unrelated resolution: July 1, 2 and 3, 2026</p></html>").encode()
+    monkeypatch.setattr(module,'fetch',lambda *a,**k:(raw,module.RBI_INDEX))
+    result=module.discover_rbi(now=datetime(2026,11,18,11,0,tzinfo=IST))
+    assert result['fiscal_year']==2026
+    assert len(result['meeting_dates'])==18
+    assert result['source_url']==module.RBI_INDEX
+    assert result['source_sha256']==sha256(raw).hexdigest()
+    assert '2026-07-01' not in result['meeting_dates']

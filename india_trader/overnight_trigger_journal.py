@@ -6,14 +6,18 @@ This module contains no broker/trading API calls or executable order logic.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from contextlib import contextmanager, ExitStack
+import errno
+import time
 import hashlib
 import json
 import math
 import os
+import stat
 from pathlib import Path
 from threading import Lock
 
-from .paper_lifecycle import _state_lock
+from .paper_lifecycle import _state_lock, LifecycleError
 
 from .core import IST
 
@@ -32,6 +36,33 @@ class JournalError(ValueError):
     pass
 
 
+@contextmanager
+def _journal_lock(path):
+    """Retry short shared journal/peak contention, never a financial cycle.
+
+    Streams and both protection monitors share these files. The financial
+    ledger lock intentionally stays nonblocking; these tiny source updates
+    can wait briefly for each other without inventing a missing crossing.
+    """
+    deadline = time.monotonic() + 0.5
+    delay = 0.01
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(_state_lock(path))
+                break
+            except LifecycleError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, OSError) or cause.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise JournalError('durable journal state lock busy') from exc
+                time.sleep(min(delay, remaining))
+                delay = min(0.08, delay * 2)
+        yield
+
+
 def _event_path(state_dir, day):
     return Path(state_dir) / ('overnight-trigger-' + day.isoformat() + '.jsonl')
 
@@ -43,18 +74,31 @@ def _instant(text):
     return value.astimezone(IST)
 
 
-def _read_ledger(state_dir, strategy):
+def _source_document(path, limit):
+    # One open handle avoids exists/is_file/stat races with atomic replacement
+    # on the Windows-backed volume. Bound reads and reject non-regular files.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError('source is not a bounded regular JSON file')
+        raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError('source JSON exceeds size limit')
+    return json.loads(raw)
+
+
+def _read_ledger_once(state_dir, strategy):
     path = Path(state_dir) / 'overnight' / strategy / 'ledger.json'
     # An absent ledger means no initialized portfolio. A present damaged
     # ledger must NOT silently masquerade as a portfolio without holdings.
     if path.is_symlink():
         raise JournalError('overnight ledger path is a symlink')
-    if not path.exists():
-        return None
-    if not path.is_file() or path.stat().st_size > 5_000_000:
-        raise JournalError('overnight ledger is unavailable or oversized')
     try:
-        doc = json.loads(path.read_text(encoding='utf-8'))
+        doc = _source_document(path, 5_000_000)
+    except FileNotFoundError:
+        return None
     except (OSError, TypeError, ValueError, UnicodeError) as exc:
         raise JournalError('overnight ledger cannot be read') from exc
     if (not isinstance(doc, dict) or
@@ -71,6 +115,24 @@ def _read_ledger(state_dir, strategy):
     return doc
 
 
+def _coherent_read(reader, *args):
+    # Atomic replacement on the Windows bind mount can briefly expose an
+    # unreadable or incomplete old handle. Re-read, but never accept malformed
+    # state or ignore a persistent failure/identity mismatch.
+    for attempt in range(3):
+        try:
+            return reader(*args)
+        except (JournalError, OSError) as exc:
+            cause = exc if isinstance(exc, OSError) else exc.__cause__
+            if attempt == 2 or not isinstance(cause, (OSError, json.JSONDecodeError, UnicodeError)):
+                raise
+            time.sleep((0.01, 0.03)[attempt])
+
+
+def _read_ledger(state_dir, strategy):
+    return _coherent_read(_read_ledger_once, state_dir, strategy)
+
+
 def _peak_file(state_dir):
     return Path(state_dir) / 'overnight-stream-peaks.json'
 
@@ -82,15 +144,14 @@ def _peak_id(strategy, position):
     ], separators=(',', ':')).encode()).hexdigest()
 
 
-def _read_peaks(path):
+def _read_peaks_once(path):
     if path.is_symlink():
         raise JournalError('durable trailing peak path is a symlink')
-    if not path.exists():
-        return {'version': 1, 'positions': {}}
-    if not path.is_file() or path.stat().st_size > PEAK_STATE_BYTES:
-        raise JournalError('durable trailing peak file unavailable or oversized')
     try:
-        doc = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            doc = _source_document(path, PEAK_STATE_BYTES)
+        except FileNotFoundError:
+            return {'version': 1, 'positions': {}}
         if (not isinstance(doc, dict) or doc.get('version') != 1 or
                 not isinstance(doc.get('positions'), dict) or
                 len(doc['positions']) > MAX_PEAK_ITEMS):
@@ -98,6 +159,10 @@ def _read_peaks(path):
         return doc
     except (OSError, ValueError, TypeError, UnicodeError) as exc:
         raise JournalError('unverifiable durable trailing peaks') from exc
+
+
+def _read_peaks(path):
+    return _coherent_read(_read_peaks_once, path)
 
 
 def _write_peaks(path, doc):
@@ -129,7 +194,7 @@ def persisted_high_water(state_dir, strategy, position, quote_at=None):
     if not math.isfinite(base) or base <= 0:
         raise JournalError('invalid position high')
     path = _peak_file(state_dir)
-    with _state_lock(path):
+    with _journal_lock(path):
         doc = _read_peaks(path)
     row = doc['positions'].get(_peak_id(strategy, position))
     if row is None:
@@ -229,7 +294,7 @@ def capture_crossings(state_dir, quote, received):
     # The previous RAM-only peak cache lost high-water evidence on restart.
     # Keep one bounded durable snapshot for both isolated strategy ledgers.
     peak_path = _peak_file(state_dir)
-    with _state_lock(peak_path):
+    with _journal_lock(peak_path):
         peaks = _read_peaks(peak_path)
         stored = peaks['positions']
         changed = False
@@ -300,7 +365,7 @@ def capture_crossings(state_dir, quote, received):
     origin = str(journal.resolve())
     candidates = [(event, (origin, day, event['strategy'], event['signal_id'],
                             event['opened_at'], event['reason'])) for event in events]
-    with _LOCK, _state_lock(journal):
+    with _LOCK, _journal_lock(journal):
         if journal.is_symlink():
             raise JournalError('journal path was replaced with a symlink')
         if journal.exists() and journal.stat().st_size > MAX_EVENT_BYTES:

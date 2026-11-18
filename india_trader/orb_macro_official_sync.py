@@ -196,6 +196,26 @@ def discover_rbi(*,now):
             url=urljoin(actual,href)
             if urlsplit(url).hostname in RBI_HOSTS:
                 options.append((int(match[1]),url))
+    # The official AnnualPolicy page can publish the complete schedule inline
+    # under a title row, without an anchor to an annual release. Parse only
+    # the immediately following table; unrelated resolutions elsewhere on
+    # this index must never contribute dates to the six-meeting proof.
+    text=raw.decode("utf8",errors="replace")
+    inline=[]
+    for title in TITLE.finditer(text):
+        following=re.match(
+            r"\s*</b>\s*</td>\s*</tr>\s*<tr>\s*<td[^>]*>\s*(<table\b[\s\S]*?</table>)",
+            text[title.end():],re.I)
+        if following is None:
+            continue
+        scoped=(title.group(0)+following[1]).encode("utf8")
+        candidate=extract_rbi_schedule(scoped,actual,now=now)
+        candidate["source_sha256"]=sha256(raw).hexdigest()
+        inline.append(candidate)
+    if inline:
+        newest=max(inline,key=lambda row:row["fiscal_year"])
+        if not options or newest["fiscal_year"]>=max(options)[0]:
+            return newest
     if not options:
         refuse("RBI_OFFICIAL_NEW_ANNUAL_SCHEDULE_NOT_PUBLISHED")
     _,url=max(options)

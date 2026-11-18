@@ -40,6 +40,71 @@ class R01DurableTrailingHighTests(TestCase):
                 "time": at.isoformat(), "bid": bid, "ask": bid + .1,
                 "price": bid + .05}
 
+    def test_transient_bind_mount_ledger_read_keeps_original_peak_observation(self):
+        from unittest.mock import patch
+        from india_trader import overnight_trigger_journal as journal
+        original = journal._source_document
+        failed = False
+        def flaky(path, *args, **kwargs):
+            nonlocal failed
+            if path == self.ledger and not failed:
+                failed = True
+                raise PermissionError(13, 'replacement in progress')
+            return original(path, *args, **kwargs)
+        at = START + timedelta(seconds=2)
+        with patch.object(journal, '_source_document', flaky):
+            self.assertEqual(capture_crossings(self.state, self.quote(at, 119.95), at), 0)
+        self.assertTrue(failed)
+        self.assertEqual(persisted_high_water(self.state, 'positional', self.position, at), 120.0)
+
+    def test_transient_incomplete_peak_read_retries_without_resetting_high_water(self):
+        from unittest.mock import patch
+        at = START + timedelta(seconds=2)
+        capture_crossings(self.state, self.quote(at, 119.95), at)
+        path = self.state / 'overnight-stream-peaks.json'
+        raw = path.read_text(encoding='utf-8')
+        from india_trader import overnight_trigger_journal as journal
+        with patch.object(journal, '_source_document', side_effect=[json.JSONDecodeError('incomplete', '{', 0), json.loads(raw)]):
+            self.assertEqual(persisted_high_water(self.state, 'positional', self.position, at), 120.0)
+        self.assertEqual(path.read_text(encoding='utf-8'), raw)
+
+    def test_shared_peak_lock_waits_for_short_monitor_read(self):
+        from threading import Thread, Event
+        import time
+        from india_trader.paper_lifecycle import _state_lock
+        locked = Event()
+        def reader():
+            with _state_lock(self.state / 'overnight-stream-peaks.json'):
+                locked.set()
+                time.sleep(0.08)
+        thread = Thread(target=reader)
+        thread.start()
+        self.assertTrue(locked.wait(1))
+        at = START + timedelta(seconds=2)
+        try:
+            self.assertEqual(capture_crossings(self.state, self.quote(at, 119.95), at), 0)
+        finally:
+            thread.join(1)
+        self.assertEqual(persisted_high_water(self.state, 'positional', self.position, at), 120.0)
+
+    def test_persistently_busy_peak_lock_is_still_a_visible_failure(self):
+        from threading import Thread, Event
+        from india_trader.paper_lifecycle import _state_lock
+        locked, release = Event(), Event()
+        def reader():
+            with _state_lock(self.state / 'overnight-stream-peaks.json'):
+                locked.set()
+                release.wait(2)
+        thread = Thread(target=reader)
+        thread.start()
+        self.assertTrue(locked.wait(1))
+        try:
+            with self.assertRaisesRegex(JournalError, 'state lock busy'):
+                persisted_high_water(self.state, 'positional', self.position, START)
+        finally:
+            release.set()
+            thread.join(1)
+
     def test_peak_saved_without_crossing_and_reused_after_process_restarts(self):
         peak_at = START + timedelta(seconds=2)
         low_at = START + timedelta(seconds=7)

@@ -88,6 +88,18 @@ class Nifty500NightlyORBFixtures(TestCase):
                 memberships=SYMBOLS, eligibility=audit(),
                 events=official_events(), fetcher=fetcher)
 
+    def test_default_provider_preserves_short_verified_histories_for_orb_rules(self):
+        class Manager:
+            def fetch_daily_history(self, ticker, as_of, *, allow_short_history=False):
+                if not allow_short_history:
+                    raise ValueError('generic 260-session requirement must not override ORB 51')
+                return daily(ticker, as_of)
+        with TemporaryDirectory() as folder, patch('india_trader.intraday_orb_universe.trading_day', return_value=(True, 'fixture')), patch('india_trader.intraday_orb_universe.first_session', return_value=MORNING.date()):
+            report = research(folder, TODAY, now=EOD, manager=Manager(), memberships=SYMBOLS, eligibility=audit(), events=official_events())
+            self.assertEqual(report['status'], 'READY')
+            self.assertEqual(report['coverage']['checked'], 500)
+            self.assertEqual(report['coverage']['source_failures'], 0)
+
     def test_full_500_rank_by_previous_day_relative_volume_and_load(self):
         with TemporaryDirectory() as folder:
             report = self.run_report(folder)

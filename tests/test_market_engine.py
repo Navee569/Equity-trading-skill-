@@ -1,3 +1,4 @@
+import json
 """Deterministic offline checks for the Stage 3 paper-market controller."""
 from datetime import datetime, timedelta
 import tempfile
@@ -57,6 +58,47 @@ class FakeManager:
 
 
 class MarketEngineTests(unittest.TestCase):
+    def test_verified_gemini_no_breakout_is_not_a_feed_outage(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        from india_trader.orb_gemini import ORBGeminiError
+        for reason, expected in [('ORB_NO_QUALIFIED_FRESH_BREAKOUT', 'MONITORING'), ('ORB_MALFORMED_DAILY_BAR', 'DATA_UNAVAILABLE')]:
+            with self.subTest(reason=reason):
+                engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
+                engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS'}
+                engine.state['premarket'] = {'status': 'READY', 'watchlist': [{'ticker': 'RELIANCE.NS'}]}
+                report = {'market': {}, 'watchlist': [{'ticker': 'RELIANCE.NS'}]}
+                with patch('india_trader.intraday_orb_universe.load', return_value=report), patch('india_trader.nifty500_universe.current_nifty500_master', return_value={}), patch('india_trader.market_session_runtime.current_window', return_value={'kind': 'NORMAL'}), patch('india_trader.orb_macro_blackout.entry_clear', return_value={'status': 'CLEAR_FOR_ENTRY_RESEARCH'}), patch('india_trader.orb_gemini.validate_nightly'), patch('india_trader.orb_gemini.first_signal', side_effect=ORBGeminiError(reason)):
+                    self.assertIsNone(engine._detail_one('RELIANCE.NS', NOW))
+                candidate = engine.state['candidates']['RELIANCE.NS']
+                self.assertEqual(candidate['status'], expected)
+                if expected == 'MONITORING':
+                    self.assertEqual(candidate['checks'], [reason])
+                    self.assertEqual(candidate['quote_provider'], 'UPSTOX')
+                    self.assertEqual(engine.state['signals'], [])
+
+    def test_gemini_ready_premarket_report_is_a_mapping_not_a_tuple(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        report = {'research_date': '2026-10-27', 'entry_date': NOW.date().isoformat(),
+                  'index_sha256': 'a' * 64, 'coverage': {'universe': 495},
+                  'watchlist': [{'ticker': 'RELIANCE.NS', 'prior_day_relative_volume': 2.0}]}
+        engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
+        with patch('india_trader.intraday_orb_universe.load', return_value=report), patch('india_trader.nifty500_universe.current_nifty500_master', return_value={'RELIANCE.NS': {}}):
+            selected = engine._premarket(NOW)
+        self.assertIsInstance(selected, dict)
+        self.assertEqual(selected['status'], 'READY')
+        self.assertEqual(engine.state['premarket']['watchlist'][0]['ticker'], 'RELIANCE.NS')
+
+    def test_saved_single_report_tuple_recovers_without_rewriting_source_file(self):
+        from india_trader.market_engine import _read_state, _empty
+        state = _empty(NOW.date().isoformat())
+        report = {'status': 'READY', 'watchlist': [], 'index_sha256': 'b' * 64}
+        state['premarket'] = [report]
+        self.state.write_text(json.dumps(state), encoding='utf-8')
+        before = self.state.read_bytes()
+        recovered = _read_state(self.state)
+        self.assertEqual(recovered['premarket'], report)
+        self.assertEqual(self.state.read_bytes(), before)
+
     def test_old_first_break_is_skipped_before_detail_requests(self):
         def broad(batch, now):
             series = _series()

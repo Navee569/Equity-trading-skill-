@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import errno
 import math
 import os
 import time
@@ -182,14 +183,41 @@ class StreamQuoteCache:
             # Store validated threshold crossings DURABLY before a later
             # 15s monitor poll can overwrite the latest-quote snapshot.
             from .overnight_trigger_journal import capture_crossings, JournalError
-            try:
-                capture_crossings(self.path.parent, row, self.now())
-                # A prior failed durable append cannot be silently cleared
-                # just because a later quote required no journal write.
-                if self.doc.get("trigger_journal_status") != "DEGRADED":
-                    self.doc["trigger_journal_status"] = "OK"
-            except (JournalError, OSError, ValueError):
-                self.doc["trigger_journal_status"] = "DEGRADED"
+            received = _time(row["received_at"])
+            eligible = fresh_quote(self.path, quote["ticker"], received, 30,
+                                   snapshot={**self.doc, "updated_at": row["received_at"]})
+            if eligible is None:
+                # Partial LTPC/depth packets and stale trades are not durable
+                # write failures. Keep them unusable for fills, and never let
+                # them erase a prior real journal failure.
+                self.doc["trigger_source_status"] = "UNUSABLE_QUOTE"
+            else:
+                self.doc["trigger_source_status"] = "VERIFIED_QUOTE"
+                try:
+                    for attempt in range(3):
+                        try:
+                            capture_crossings(self.path.parent, row, received)
+                            break
+                        except (OSError, JournalError) as exc:
+                            cause = exc if isinstance(exc, OSError) else exc.__cause__
+                            if attempt == 2 or not isinstance(cause, OSError) or cause.errno not in (errno.ENOENT, errno.EACCES, errno.EAGAIN):
+                                raise
+                            # Bind-backed Windows files can briefly disappear
+                            # from a concurrent atomic replacement. Retry the
+                            # same observed quote; never synthesize a new tick.
+                            time.sleep((0.01, 0.03)[attempt])
+                    # A prior failed durable append cannot be silently cleared
+                    # just because a later quote required no journal write.
+                    if self.doc.get("trigger_journal_status") != "DEGRADED":
+                        self.doc["trigger_journal_status"] = "OK"
+                except (JournalError, OSError, ValueError) as exc:
+                    self.doc["trigger_journal_status"] = "DEGRADED"
+                    self.doc["trigger_journal_error"] = {
+                        "type": type(exc).__name__, "errno": getattr(exc, "errno", getattr(exc.__cause__, "errno", None)),
+                        "cause_type": type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
+                        "reason": str(exc)[:120] if isinstance(exc, JournalError) else "DURABLE_JOURNAL_IO_OR_VALIDATION_FAILURE",
+                        "at": row["received_at"],
+                    }
             clock = time.monotonic()
             if (first or clock - self._last_quote_write >= 0.5 or
                     self.doc.get("trigger_journal_status") == "DEGRADED"):

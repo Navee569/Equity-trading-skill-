@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, time, timedelta
+from functools import partial
 import hashlib
 import json
 import os
@@ -67,9 +68,11 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
             not 495 <= len(members) <= 510 or
             any(not t.endswith(".NS") for t in members)):
         raise ORBGeminiError("ORB_REQUIRES_FULL_OFFICIAL_NIFTY500")
-    day = first_session(as_of, now=clock, root=root)
+    day = first_session(as_of, now=(datetime.now(IST) if now is None else clock), root=root)
     source = manager or MarketDataManager(now=clock, root=root)
-    daily = fetcher or source.fetch_daily_history
+    # Obtain genuine shorter histories too; the ORB-specific validator still
+    # requires all 51 aligned sessions and all independent eligibility proof.
+    daily = fetcher or partial(source.fetch_daily_history, allow_short_history=True)
     verified = eligibility if eligibility is not None else (
         load_eligibility(root, as_of, members, now=clock))
     scheduled = events if events is not None else (
@@ -201,7 +204,7 @@ def main(argv=None):
                 break
             cursor -= timedelta(days=1)
         try:
-            result = research(args.root, cursor, now=at)
+            result = research(args.root, cursor)
             print(json.dumps({
                 "status": result["status"], "entry_date": result["entry_date"],
                 "coverage": result["coverage"], "paper_only": True,

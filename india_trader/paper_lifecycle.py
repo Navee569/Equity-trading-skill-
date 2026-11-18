@@ -1232,6 +1232,12 @@ class PaperLifecycle:
             report["unrealized_pnl_inr"] = None
             report["marked_equity_inr"] = None
             report["valuation_status"] = "FRESH_BROKER_MARK_UNAVAILABLE"
+        # This is a NEW cycle under the configured account profile. Stamp it
+        # before legacy migration backfills otherwise-unversioned history.
+        report.update(active_contract_for_ledger(state, "intraday", active))
+        report["contract_schema_version"] = (
+            2 if state.get("paper_policy_schema_version", 1) == 2 and
+            active == CANDIDATES["intraday"] else 1)
         state["last_cycle"] = report
         _save(self.state_path, state)
         return report

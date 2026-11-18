@@ -564,6 +564,22 @@ class LifecycleTests(unittest.TestCase):
         self.assertIsNone(result["unrealized_pnl_inr"])
         self.assertEqual(len(self.read()["positions"]), 1)
 
+    def test_new_gemini_cycle_summary_uses_active_contract_without_relabeling_legacy(self):
+        from india_trader.strategy_contracts import CANDIDATES, LEGACY
+        self.cfg['ai_debate_enabled'] = False
+        self.cfg['intraday_strategy_version'] = CANDIDATES['intraday']
+        manager = FakeManager()
+        result = self.cycle(manager, datetime(2026, 11, 1, 10, tzinfo=IST))
+        saved = self.read()
+        self.assertEqual(result['strategy_version'], CANDIDATES['intraday'])
+        self.assertEqual(saved['last_cycle']['strategy_version'], saved['active_strategy_version'])
+        self.assertEqual(saved['orders'], [])
+        self.assertEqual(saved['cash_inr'], self.cfg['initial_capital_inr'])
+        self.assertEqual(manager.calls, [])
+        self.cfg['intraday_strategy_version'] = LEGACY['intraday']
+        result = self.cycle(manager, datetime(2026, 11, 1, 10, tzinfo=IST))
+        self.assertEqual(result['strategy_version'], LEGACY['intraday'])
+
     def test_closed_market_does_not_fetch_or_fill(self):
         manager = FakeManager()
         result = self.cycle(manager, datetime(2026, 11, 1, 10, tzinfo=IST))

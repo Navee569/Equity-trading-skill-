@@ -113,6 +113,13 @@ def _read_state(path):
             any(not isinstance(signal, dict) for signal in doc["signals"]) or \
             doc.get("last_broad") is not None and not isinstance(doc["last_broad"], dict):
         raise EngineError("market-engine state has malformed candidate or coverage records")
+    premarket = doc.get("premarket")
+    if isinstance(premarket, list) and len(premarket) == 1 and isinstance(premarket[0], dict):
+        # Recover the exact report saved by the former trailing-comma tuple
+        # bug; preserve its source fields rather than inventing a selection.
+        doc["premarket"] = premarket[0]
+    elif premarket is not None and not isinstance(premarket, dict):
+        raise EngineError("market-engine premarket report has an unexpected schema")
     from .strategy_contracts import stamp
     for signal in doc["signals"]:
         stamp(signal, "intraday")
@@ -251,7 +258,7 @@ class ContinuousMarketEngine:
                     "index_sha256": report["index_sha256"],
                     "research_date": report["research_date"],
                     "entry_date": report["entry_date"],
-                    "source": "VERIFIED_NIFTY500_UPSTOX_EOD"},
+                    "source": "VERIFIED_NIFTY500_UPSTOX_EOD"}
                 return self.state["premarket"]
             except (ValueError, TypeError, OSError, KeyError) as exc:
                 self.state["premarket"] = {
@@ -405,6 +412,7 @@ class ContinuousMarketEngine:
         return counts
 
     def _detail_one(self, ticker, now):
+        from .orb_gemini import ORBGeminiError
         candidate = self.state["candidates"][ticker]
         try:
             self._pace()
@@ -559,6 +567,13 @@ class ContinuousMarketEngine:
             return event
         except (FeedUnavailable, DataError, EngineError, OSError, ValueError, TypeError,
                 KeyError, IndexError) as exc:
+            if isinstance(exc, ORBGeminiError) and str(exc) == "ORB_NO_QUALIFIED_FRESH_BREAKOUT":
+                candidate.update(status="MONITORING", trigger_at=None,
+                                 five_minute_status="NOT_TRIGGERED",
+                                 five_minute_reason=str(exc), checks=[str(exc)])
+                candidate.pop("last_error_type", None)
+                candidate.pop("feed_details", None)
+                return None
             candidate["status"] = "DATA_UNAVAILABLE"
             candidate["five_minute_status"] = None
             candidate["five_minute_reason"] = None

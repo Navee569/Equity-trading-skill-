@@ -56,6 +56,49 @@ class StrictUpstoxNormalizationTests(unittest.TestCase):
 
 
 class ProtectiveJournalFailClosedTests(unittest.TestCase):
+    def test_partial_depth_is_unusable_source_not_a_durable_journal_failure(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'stream.json'
+            cache = StreamQuoteCache(path, now=lambda: NOW)
+            cache.reset([TICKER], status='CONNECTING')
+            cache.on_status({'provider': 'UPSTOX', 'status': 'CONNECTED'})
+            cache.on_quote({**tick(), 'bid': None, 'ask': None})
+            doc = read_snapshot(path)
+            self.assertEqual(doc['trigger_source_status'], 'UNUSABLE_QUOTE')
+            self.assertNotEqual(doc.get('trigger_journal_status'), 'DEGRADED')
+            self.assertIsNone(fresh_quote(path, TICKER, NOW, snapshot=doc))
+            cache.on_quote(tick())
+            self.assertEqual(cache.doc['trigger_journal_status'], 'OK')
+
+    def test_transient_journal_io_retries_identical_observation(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'stream.json'
+            cache = StreamQuoteCache(path, now=lambda: NOW)
+            cache.reset([TICKER], status='CONNECTING')
+            cache.on_status({'provider': 'UPSTOX', 'status': 'CONNECTED'})
+            with patch('india_trader.overnight_trigger_journal.capture_crossings', side_effect=[FileNotFoundError(2, 'atomic replacement race'), 0]) as capture:
+                cache.on_quote(tick())
+            self.assertEqual(cache.doc['trigger_journal_status'], 'OK')
+            self.assertEqual(capture.call_count, 2)
+            self.assertEqual(capture.call_args_list[0], capture.call_args_list[1])
+
+    def test_real_journal_failure_is_diagnostic_and_stays_latched(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'stream.json'
+            cache = StreamQuoteCache(path, now=lambda: NOW)
+            cache.reset([TICKER], status='CONNECTING')
+            cache.on_status({'provider': 'UPSTOX', 'status': 'CONNECTED'})
+            with patch('india_trader.overnight_trigger_journal.capture_crossings', side_effect=OSError(13, 'private details')):
+                cache.on_quote(tick())
+            cache.on_quote({**tick(), 'bid': None, 'ask': None})
+            cache.on_quote(tick())
+            doc = read_snapshot(path)
+            self.assertEqual(doc['trigger_journal_status'], 'DEGRADED')
+            self.assertEqual(doc['trigger_journal_error']['errno'], 13)
+            self.assertNotIn('private details', json.dumps(doc))
+
     def test_absent_accounts_are_different_from_corrupt_accounts(self):
         with TemporaryDirectory() as folder:
             state = Path(folder) / "trader/state"
