@@ -332,11 +332,8 @@ def _read(fetch, row, portfolio=(), xml_dir=None):
 
 
 def _save(path, doc):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    from .paper_portfolios import _atomic_bytes
+    _atomic_bytes(Path(path), (json.dumps(doc, indent=2, allow_nan=False) + "\n").encode("utf-8"))
 
 
 def _render(rows, errors):

@@ -24,9 +24,10 @@ def _count(value, name):
         raise RiskError(f"{name} must be a nonnegative whole number")
     try:
         n = int(value)
-    except (TypeError, ValueError) as exc:
+        representations = (str(n), str(float(n)))
+    except (TypeError, ValueError, OverflowError) as exc:
         raise RiskError(f"{name} must be a nonnegative whole number") from exc
-    if n < 0 or str(value).strip() not in (str(n), str(float(n))):
+    if n < 0 or str(value).strip() not in representations:
         raise RiskError(f"{name} must be a nonnegative whole number")
     return n
 

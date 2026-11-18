@@ -119,6 +119,34 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(values["UPSTOX_ANALYTICS_TOKEN"], "read-only-example")
         self.assertNotIn("read-only-example", json.dumps(status(self.root)))
 
+    def test_backup_restores_all_horizons_and_settings_into_fresh_data_root(self):
+        from india_trader.overnight_paper import initialize, snapshot, activate_swing_donchian
+        from india_trader.overnight_settings import DEFAULT
+        config = self.root / 'examples/paper_lifecycle_config.json'
+        self._state('paper-lifecycle.json', _blank(load_config(config)))
+        for strategy in ('swing', 'positional'):
+            initialize(self.root, strategy, 35000)
+        activate_swing_donchian(self.root)
+        settings = self.root / 'trader/settings'
+        settings.mkdir(parents=True)
+        (settings / 'overnight_automation.json').write_text(json.dumps(DEFAULT))
+        self._state('overnight-stream-peaks.json', {'version':1, 'positions':{}})
+        database_check(self.root)
+        archive = self.root / 'all-horizons.tar.gz'
+        backup_archive(self.root, archive)
+        with tempfile.TemporaryDirectory(prefix='restore-all-', dir=Path.cwd()) as target:
+            restored = Path(target)
+            restore_archive(restored, archive)
+            self.assertFalse((restored / 'examples').exists())
+            self.assertEqual((restored / 'trader/settings/paper_lifecycle.json').read_bytes(), config.read_bytes())
+            for strategy in ('swing', 'positional'):
+                relative = f'trader/state/overnight/{strategy}/ledger.json'
+                self.assertEqual((restored / relative).read_bytes(), (self.root / relative).read_bytes())
+                self.assertEqual(snapshot(restored, strategy)['cash'], 35000)
+            self.assertEqual((restored / 'trader/settings/overnight_automation.json').read_bytes(),
+                             (settings / 'overnight_automation.json').read_bytes())
+            self.assertTrue((restored / 'trader/state/overnight-stream-peaks.json').is_file())
+
     def test_backup_restore_preserves_paper_and_database_and_rejects_tampering(self):
         from india_trader.entry_control import set_control, read_control
         self._state("market-engine.json", _empty("2026-11-01"))

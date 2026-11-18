@@ -110,12 +110,11 @@ class SectorResolver:
                     raise SectorError("SECTOR_CLASSIFICATION_UNAVAILABLE") from exc
                 self.mapping, self.checked_at = mapping, now
                 try:
-                    self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = self.cache_path.with_name(self.cache_path.name + ".tmp")
-                    temporary.write_text(json.dumps({"version": 1, "source": SOURCE,
+                    from .paper_portfolios import _atomic_bytes
+                    payload = json.dumps({"version": 1, "source": SOURCE,
                         "checked_at": now.isoformat(), "industries": self.mapping,
-                        "orders_possible": False}, sort_keys=True) + "\n", encoding="utf-8")
-                    temporary.replace(self.cache_path)
+                        "orders_possible": False}, sort_keys=True) + "\n"
+                    _atomic_bytes(self.cache_path, payload.encode("utf-8"))
                 except OSError:
                     # A current verified response can still be used this cycle.
                     pass

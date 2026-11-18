@@ -1,3 +1,4 @@
+import { statusTone as tone } from './statusTone';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { credentialStatus, overview, pushPublicKey, pushStatus, registerPush, removeCredential,
@@ -36,12 +37,7 @@ const when = (value?: string | null) => {
   }).format(date);
 };
 const signed = (value: number | null | undefined) => value == null ? '—' : `${value > 0 ? '+' : ''}${inr(value)}`;
-const tone = (value?: string | null) => {
-  if (!value) return 'muted';
-  if (/REJECT|BLOCK|ERROR|UNAVAILABLE|STALE|CANCELLED|CLOSED|DISCONNECTED/.test(value)) return 'negative';
-  if (/SELECT|FILLED|BALANCED|RUNNING|OPEN|TRIGGERED|VERIFIED|PASS|CONNECTED/.test(value)) return 'positive';
-  return 'warning';
-};
+
 
 function Pill({ value, label }: { value?: string | null; label?: string }) {
   return <span className={`pill ${tone(value)}`}>{label || value || 'Unknown'}</span>;

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 import re
 import uuid
@@ -35,7 +36,14 @@ def _atomic_bytes(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        for attempt in range(4):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 3:
+                    raise
+                time.sleep((0.01, 0.03, 0.06)[attempt])
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -36,6 +36,37 @@ def verdict(order, at=NOW, portfolio=None, state=None):
 
 
 class PaperBrokerTests(unittest.TestCase):
+    def test_invalid_realized_pnl_cannot_partially_apply_a_sell(self):
+        from copy import deepcopy
+        for invalid in ('invalid', 'NaN', 'Infinity'):
+            with self.subTest(realized_pnl=invalid):
+                order, state = entry(), b._today_state({}, NOW)
+                portfolio = b._portfolio('nonexistent-paper-portfolio.json', setup())
+                risk = verdict(order)
+                b.decide(order, risk, state, NOW, 1, 'yes')
+                b.simulate_fill(order, risk, state, portfolio, setup(), NOW, 100)
+                sell = b.flatten_ticket('RELIANCE', None, portfolio, NOW)
+                sell_risk = verdict(sell, NOW, portfolio, state)
+                b.decide(sell, sell_risk, state, NOW, 1, 'yes')
+                portfolio['realized_pnl_inr'] = invalid
+                before = deepcopy((state, portfolio))
+                with self.assertRaises(b.BrokerError):
+                    b.simulate_fill(sell, sell_risk, state, portfolio, setup(), NOW, 98)
+                self.assertEqual((state, portfolio), before)
+
+    def test_fractional_or_boolean_fill_quantity_is_rejected_without_mutation(self):
+        from copy import deepcopy
+        for quantity in (1.5, True, "1.5"):
+            with self.subTest(quantity=quantity):
+                order, state = entry(), b._today_state({}, NOW)
+                risk = verdict(order)
+                portfolio = b._portfolio("nonexistent-paper-portfolio.json", setup())
+                b.decide(order, risk, state, NOW, 1, "yes")
+                before = deepcopy((state, portfolio))
+                with self.assertRaises(b.BrokerError):
+                    b.simulate_fill(order, risk, state, portfolio, setup(), NOW, 100, quantity=quantity)
+                self.assertEqual((state, portfolio), before)
+
     def test_broker_rebuilds_daily_limits_from_fill_log(self):
         order = entry()
         state = {"orders": [{"date": NOW.date().isoformat(), "status": "simulated_fill",

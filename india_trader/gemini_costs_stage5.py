@@ -158,10 +158,17 @@ def apply_fill(history, fill, schedule=None, *, counterfactual=False):
     Never rewrite earlier ledger events or a historical contract-note version.
     """
     schedule = _checked_schedule(SCHEDULE if schedule is None else schedule)
-    _checked_fill(fill, counterfactual=counterfactual)
+    fill_at = _checked_fill(fill, counterfactual=counterfactual)
     if not isinstance(history, list):
         raise CostEvidenceError("INVALID_FEE_HISTORY")
+    previous_at = None
     for item in history:
+        if not isinstance(item, dict) or not REQUIRED <= set(item):
+            raise CostEvidenceError("INVALID_FEE_HISTORY_ROW")
+        original_at = _time(item["timestamp"])
+        if previous_at is not None and original_at < previous_at:
+            raise CostEvidenceError("NONCHRONOLOGICAL_FEE_HISTORY")
+        previous_at = original_at
         # Each fill keeps its own historically dated tariff scenario.
         # A study spanning March 2026 must not reprice or reject earlier
         # counterfactual records because the next fill is post-effective.
@@ -177,9 +184,11 @@ def apply_fill(history, fill, schedule=None, *, counterfactual=False):
     if kind == "DUPLICATE":
         existing = next(r for r in history if r["fill_id"] == fill["fill_id"])
         return deepcopy(history), deepcopy(existing["charges"]), False
+    if previous_at is not None and fill_at < previous_at:
+        raise CostEvidenceError("NONCHRONOLOGICAL_FEE_FILL")
     charges = _calc(fill, previous, dp_paid, schedule)
     doc = {**deepcopy(fill), "cost_policy_version": POLICY,
-           "cost_scenario": ("RETROSPECTIVE_2026_TARIFF" if counterfactual
+           "cost_scenario": ("RETROSPECTIVE_2026_TARIFF" if fill_at.date() < date(2026, 3, 1)
                              else "2026_PUBLIC_TARIFF_ESTIMATE"), "charges": charges}
     return deepcopy(history) + [doc], charges, True
 

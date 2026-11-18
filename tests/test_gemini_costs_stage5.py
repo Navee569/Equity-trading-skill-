@@ -96,3 +96,26 @@ def test_crossing_tariff_boundary_preserves_historical_counterfactual():
     assert crossed[1]["cost_scenario"]=="2026_PUBLIC_TARIFF_ESTIMATE"
     assert crossed[0]["charges"] == older
     assert crossed[1]["charges"] == recent
+
+
+def test_earlier_fill_cannot_use_a_future_delivery_dp_charge():
+    later = {**fill("late", "sell-late", "SELL"), "timestamp":"2026-11-13T11:00:00+05:30"}
+    earlier = {**fill("early", "sell-early", "SELL"), "timestamp":"2026-11-13T10:00:00+05:30"}
+    history, _, _ = apply_fill([], later)
+    original = deepcopy(history)
+    with pytest.raises(CostEvidenceError, match="NONCHRONOLOGICAL_FEE_FILL"):
+        apply_fill(history, earlier)
+    assert history == original
+    # Idempotent replay of an earlier, already-booked ID remains supported.
+    history, _, _ = apply_fill([], earlier)
+    history, _, _ = apply_fill(history, later)
+    unchanged, _, created = apply_fill(history, earlier)
+    assert not created and unchanged == history
+
+
+def test_post_effective_counterfactual_option_is_retryable():
+    source = fill("a", "buy", "BUY")
+    history, charges, _ = apply_fill([], source, counterfactual=True)
+    assert history[0]["cost_scenario"] == "2026_PUBLIC_TARIFF_ESTIMATE"
+    repeated, repeated_charges, created = apply_fill(history, source, counterfactual=True)
+    assert repeated == history and repeated_charges == charges and not created

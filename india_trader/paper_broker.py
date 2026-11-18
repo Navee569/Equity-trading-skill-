@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import re
@@ -11,7 +11,7 @@ import sys
 
 from .budget_manager import BudgetError, amount, clock, config, money, read_object, ticker
 from .paper_orders import _fingerprint
-from .risk_manager import RiskError, limits
+from .risk_manager import RiskError, limits, _count
 from .core import IST
 
 
@@ -180,6 +180,11 @@ def _holding(portfolio, sym):
 
 def simulate_fill(order, risk, state, portfolio, cfg, now, price, quantity=None):
     """Record an explicitly priced local fill after this ticket's exact approval."""
+    if quantity is not None:
+        try:
+            quantity = _count(quantity, "simulated fill quantity")
+        except RiskError as exc:
+            raise BrokerError(str(exc)) from exc
     _verdict(risk, order, now, fresh=False)
     fp, date = order["fingerprint"], now.date().isoformat()
     events = [x for x in state.get("orders", []) if x.get("fingerprint") == fp and x.get("date") == date]
@@ -246,14 +251,15 @@ def simulate_fill(order, risk, state, portfolio, cfg, now, price, quantity=None)
         if not holding or int(holding["quantity"]) < qty:
             raise BrokerError("simulated exit exceeds paper holding")
         basis = amount(holding["average_cost_inr"], "average cost")
-        portfolio["cash_inr"] = float(money(cash + cost))
         try:
             realized = Decimal(str(portfolio.get("realized_pnl_inr", 0)))
             if not realized.is_finite():
                 raise ValueError("nonfinite realized P&L")
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, InvalidOperation) as exc:
             raise BrokerError("portfolio has invalid realized P&L") from exc
-        portfolio["realized_pnl_inr"] = float(money(realized + (px - basis) * qty))
+        realized_after = float(money(realized + (px - basis) * qty))
+        portfolio["cash_inr"] = float(money(cash + cost))
+        portfolio["realized_pnl_inr"] = realized_after
         holding["quantity"] -= qty
         if holding["quantity"] == 0:
             portfolio["positions"].remove(holding)
@@ -276,7 +282,10 @@ def flatten_ticket(sym, qty, portfolio, now):
     if not holding:
         raise BrokerError("no paper holding to flatten")
     available = int(holding["quantity"])
-    count = available if qty is None else int(qty)
+    try:
+        count = available if qty is None else _count(qty, "flatten quantity")
+    except RiskError as exc:
+        raise BrokerError(str(exc)) from exc
     if count < 1 or count > available:
         raise BrokerError("flatten quantity must be within the paper holding")
     order = {"mode": "PAPER_EXIT_ONLY", "status": "PROPOSED_EXIT", "orders_possible": False,

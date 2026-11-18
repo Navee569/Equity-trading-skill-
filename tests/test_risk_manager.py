@@ -37,6 +37,11 @@ def proposal(ticker="RELIANCE.NS"):
 
 
 class RiskManagerTests(unittest.TestCase):
+    def test_nonfinite_or_unrepresentable_counts_raise_domain_error(self):
+        for value in (float('inf'), float('-inf'), float('nan'), 10 ** 400):
+            with self.subTest(value=repr(value)), self.assertRaises(r.RiskError):
+                r._count(value, 'quantity')
+
     def test_flat_paper_account_uses_current_cash_for_position_cap(self):
         order = dict(proposal(), quantity=51)
         order["fingerprint"] = _fingerprint(order)

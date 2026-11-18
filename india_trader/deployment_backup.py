@@ -25,11 +25,16 @@ FILES = (
     "trader/state/market-engine.json",
     "trader/state/ai-committee.json",
     "trader/state/paper-lifecycle.json",
+    "trader/state/overnight/swing/ledger.json",
+    "trader/state/overnight/positional/ledger.json",
+    "trader/state/overnight-automation.json",
+    "trader/state/overnight-stream-peaks.json",
     "trader/state/entry-control.json",
     "trader/settings/market_engine.json",
     "trader/settings/ai_committee.json",
     "trader/settings/paper_lifecycle.json",
     "trader/settings/notifications.json",
+    "trader/settings/overnight_automation.json",
     "trader/state/operations.sqlite3",
 )
 LIMIT = 20_000_000
@@ -60,8 +65,9 @@ def _verify_data(root, files):
                 raise DeploymentError("backup contains invalid JSON") from exc
             if not isinstance(doc, dict):
                 raise DeploymentError("backup JSON must be an object")
-            if (name.startswith("trader/state/") or name.endswith("/ledger.json") or
-                    name.endswith("/report.json")) and doc.get("orders_possible") is not False:
+            if (name != "trader/state/overnight-stream-peaks.json" and
+                    (name.startswith("trader/state/") or name.endswith("/ledger.json") or
+                     name.endswith("/report.json")) and doc.get("orders_possible") is not False):
                 raise DeploymentError("backup state is not paper-only")
             if name == "trader/settings/paper_lifecycle.json" and doc.get("mode") != "PAPER_ONLY":
                 raise DeploymentError("backup paper settings are not paper-only")
@@ -81,6 +87,23 @@ def _verify_data(root, files):
                                 raise DeploymentError("backup has an invalid state snapshot")
                 except sqlite3.DatabaseError as exc:
                     raise DeploymentError("backup database is invalid") from exc
+    for strategy in ("swing", "positional"):
+        name = f"trader/state/overnight/{strategy}/ledger.json"
+        if name in files:
+            from .overnight_paper import _load
+            with tempfile.TemporaryDirectory(prefix="overnight-verify-", dir=scratch) as folder:
+                path = Path(folder) / "ledger.json"
+                path.write_bytes(files[name])
+                _load(path, strategy)
+    if "trader/settings/overnight_automation.json" in files:
+        from .overnight_settings import validate
+        validate(json.loads(files["trader/settings/overnight_automation.json"]))
+    if "trader/state/overnight-stream-peaks.json" in files:
+        from .overnight_trigger_journal import _read_peaks
+        with tempfile.TemporaryDirectory(prefix="peaks-verify-", dir=scratch) as folder:
+            path = Path(folder) / "peaks.json"
+            path.write_bytes(files["trader/state/overnight-stream-peaks.json"])
+            _read_peaks(path)
     if "trader/settings/market_engine.json" in files:
         from .market_engine import _settings
         settings = json.loads(files["trader/settings/market_engine.json"])
@@ -130,8 +153,10 @@ def _verify_data(root, files):
             state = folder / "paper-lifecycle.json"
             state.write_bytes(files["trader/state/paper-lifecycle.json"])
             config = folder / "paper_lifecycle.json"
-            config.write_bytes(files.get("trader/settings/paper_lifecycle.json",
-                                         (root / "examples/paper_lifecycle_config.json").read_bytes()))
+            config_bytes = files.get("trader/settings/paper_lifecycle.json")
+            if config_bytes is None:
+                config_bytes = (root / "examples/paper_lifecycle_config.json").read_bytes()
+            config.write_bytes(config_bytes)
             from .paper_lifecycle import _state, load_config
             _state(state, load_config(config))  # Reconcile fills, cash and positions.
     archived = {}
@@ -173,6 +198,23 @@ def backup_archive(root, output):
         if path.is_symlink() or path.stat().st_size > LIMIT:
             raise DeploymentError("backup source is a link or exceeds size limit")
         files[name] = path.read_bytes()
+    # Freeze the actual defaults as well as custom files. A later checkout's
+    # templates must not silently change the restored account's settings.
+    for state_name, settings_name, template in (
+            ("paper-lifecycle.json", "paper_lifecycle.json", "paper_lifecycle_config.json"),
+            ("ai-committee.json", "ai_committee.json", "ai_committee_config.json")):
+        destination = "trader/settings/" + settings_name
+        if "trader/state/" + state_name in files and destination not in files:
+            files[destination] = (root / "examples" / template).read_bytes()
+    if ("trader/state/market-engine.json" in files and
+            "trader/settings/market_engine.json" not in files):
+        from .market_engine import _settings
+        files["trader/settings/market_engine.json"] = json.dumps(_settings(), allow_nan=False).encode()
+    if (any(f"trader/state/overnight/{strategy}/ledger.json" in files
+            for strategy in ("swing", "positional")) and
+            "trader/settings/overnight_automation.json" not in files):
+        from .overnight_settings import load
+        files["trader/settings/overnight_automation.json"] = json.dumps(load(root), allow_nan=False).encode()
     archive_root = root / "trader/archive/paper-portfolios"
     if archive_root.is_dir():
         for folder in archive_root.iterdir():

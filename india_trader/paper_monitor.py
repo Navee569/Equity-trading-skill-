@@ -81,11 +81,8 @@ def _read_state(path):
 
 
 def _save(path, doc):
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    tmp.replace(target)
+    from .paper_portfolios import _atomic_bytes
+    _atomic_bytes(Path(path), (json.dumps(doc, indent=2, allow_nan=False) + "\n").encode("utf-8"))
 
 
 def _event(log, event):

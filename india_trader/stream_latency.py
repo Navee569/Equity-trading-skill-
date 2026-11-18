@@ -11,7 +11,6 @@ from collections import deque
 from datetime import datetime
 import json
 import math
-import os
 from pathlib import Path
 from threading import RLock
 import time
@@ -126,12 +125,8 @@ class StreamLatencyTelemetry:
         temporary = self.path.with_name(self.path.name + ".tmp")
         if temporary.is_symlink():
             raise OSError("latency telemetry temporary path is a symlink")
-        try:
-            with temporary.open("wb") as handle:
-                handle.write(payload)
-            os.replace(temporary, self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        from .paper_portfolios import _atomic_bytes
+        _atomic_bytes(self.path, payload)
         self._last_write = self.monotonic()
 
     def _maybe_write(self):
