@@ -2,6 +2,7 @@
 from __future__ import annotations
 from datetime import datetime, time
 from decimal import Decimal
+from hashlib import sha256
 
 from .core import IST, symbol
 from .positional_momentum import PROFILE
@@ -36,12 +37,32 @@ def admit(report, state, clock, *, root):
             (report["regime"]["state"] == "RISK-OFF")):
         raise MonthlyStageError("INCONSISTENT_POS_MOMENTUM_REGIME")
     coverage = report.get("universe_coverage", {})
-    if (coverage.get("complete") is not True or
+    from .nifty500_universe import (
+        MIN_CONSTITUENTS, MAX_CONSTITUENTS, current_nifty500_master)
+    if (not isinstance(coverage, dict) or
+            coverage.get("complete") is not True or
             coverage.get("paper_staging_eligible") is not True or
             type(coverage.get("total")) is not int or
-            coverage["total"] < 400 or
-            coverage.get("valid") != coverage["total"]):
+            not MIN_CONSTITUENTS <= coverage["total"] <= MAX_CONSTITUENTS or
+            type(coverage.get("valid")) is not int or
+            coverage["valid"] != coverage["total"] or
+            type(coverage.get("excluded")) is not int or
+            coverage["excluded"] != 0):
         raise MonthlyStageError("FULL_NIFTY500_HISTORY_REQUIRED")
+    # A caller can claim complete=True with only 400 historically surviving
+    # stocks, or even 500 unrelated NSE symbols. Revalidate the *original*
+    # official source membership at staging time, not the asserted count.
+    try:
+        master = current_nifty500_master(root, now=clock)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise MonthlyStageError(
+            "OFFICIAL_NIFTY500_MEMBERSHIP_UNAVAILABLE_FOR_MONTHLY_ENTRY") from exc
+    actual_digest = sha256(
+        chr(10).join(sorted(master)).encode("utf8")).hexdigest()
+    if (coverage["total"] != len(master) or
+            coverage.get("universe_sha256") != actual_digest):
+        raise MonthlyStageError(
+            "MONTHLY_REPORT_MEMBERSHIP_NOT_CURRENT_OFFICIAL_NIFTY500")
     from .positional_momentum_scan import is_month_end
     if not is_month_end(day, root=root, now=clock):
         raise MonthlyStageError("NOT_LAST_ELIGIBLE_MONTH_SESSION")

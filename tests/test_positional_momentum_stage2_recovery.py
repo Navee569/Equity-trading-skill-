@@ -86,11 +86,13 @@ class MonthlyHolidayReplayTests(TestCase):
             now=datetime(2026, 11, 6, 1, 0, tzinfo=IST)))
 
     @patch("india_trader.positional_momentum_scan.is_month_end", return_value=True)
+    @patch("india_trader.nifty500_universe.current_nifty500_master")
     @patch("india_trader.positional_momentum_scan.load_eligibility")
     @patch("india_trader.positional_momentum_scan.momentum_report")
     def test_research_after_midnight_is_a_completed_source_day(
-            self, report, audit, month_end):
+            self, report, audit, current_master, month_end):
         ticker = "TEST1.NS"
+        current_master.return_value = [ticker]
         source = date(2026, 10, 30)
         audit.return_value = {ticker: {
             "as_of": source.isoformat(), "adjusted_prices_verified": True}}
@@ -262,6 +264,8 @@ class RiskIntentReplayTests(TestCase):
         now = datetime(2026, 11, 13, 18, 30, tzinfo=IST)
         first = terminal_exit(ledger, pos, now, broker, "EOD_REGIME_TRIM",
                               quantity=30, evidence_date="2026-11-13")
+        self.assertEqual(first["source_strategy"], "positional")
+        self.assertEqual(first["strategy_version"], PROFILE)
         same = terminal_exit(ledger, pos, now, broker, "EOD_REGIME_TRIM",
                              quantity=30, evidence_date="2026-11-13")
         self.assertEqual(first["id"], same["id"])

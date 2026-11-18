@@ -18,6 +18,7 @@ from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_costs_stage5 import D, rup
 from .gemini_stage5_capture import _read as read_ledger
 from .overnight_settings import load as load_overnight
+from .private_files import write_private_new
 
 HORIZONS = ("intraday", "swing", "positional")
 PROFILES = {"baseline": LEGACY, "gemini": CANDIDATES}
@@ -28,6 +29,7 @@ BUILD_ROOT = Path(__file__).resolve().parents[1]
 # can inherit the production image tag or host data volumes.
 SOURCE_SERVICES = frozenset((
     "session_runtime","database","orchestrator","nifty500_refresh",
+    "macro_source",
     "market_stream","scanner","committee","paper","swing_monitor",
     "positional_monitor","overnight","positional_evidence",
     "swing_corporate_preopen","intraday_orb_preselect","universe",
@@ -222,7 +224,7 @@ def base_compose(path):
         fail("F11_UNEXPECTED_PRODUCTION_SERVICE_REQUIRES_IMAGE_ISOLATION_REVIEW")
     for required in (
         "name: day-trader-india-paper", "  trader_data:",
-        "  session_runtime:", "  market_stream:", "  scanner:",
+        "  session_runtime:", "  market_stream:", "  macro_source:", "  scanner:",
         "  paper:", "  overnight:", "  universe:", "  swing_monitor:",
         "  positional_monitor:", "  intraday_orb_preselect:",
         "  positional_evidence:"):
@@ -272,10 +274,8 @@ def generate(study_root, compose_path):
     try:
         for label,path in zip(PROFILES,paths):
             content=json.dumps(override(root,label),indent=2,sort_keys=True)+"\n"
-            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             created.append(path)
-            with os.fdopen(fd,"w",encoding="utf8") as output:
-                output.write(content)
+            write_private_new(path,content.encode("utf8"))
     except Exception:
         for path in created:
             path.unlink(missing_ok=True)
@@ -411,6 +411,7 @@ def status(study_root,compose_path):
             continue
         required={
             "database","orchestrator","session_runtime","market_stream",
+            "macro_source",
             "nifty500_refresh","scanner","paper","overnight","universe",
             "swing_monitor","positional_monitor","swing_corporate_preopen",
         }

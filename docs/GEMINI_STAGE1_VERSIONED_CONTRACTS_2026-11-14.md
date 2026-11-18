@@ -83,10 +83,73 @@ persists via the existing atomic _save path when the account next
 changes; it does not wipe any state or overwrite prior fills. Always
 capture a host backup before deploying or relying on migration.
 
-## Codex validation handoff (NOT performed here)
+### Auditable rollback procedure
 
-Run the complete existing test suite, compile checks, and the new
-tests/test_strategy_contracts.py. Verify:
+Capture a second snapshot after the migration has been observed and the
+resulting paper ledgers have been reviewed. Use a different new private
+destination for every snapshot; never put backups in the checkout. Snapshot
+manifests record the checkout path and Git revision, and checksums cover
+every copied JSON file. The helper deliberately does not inspect or change
+Docker images or stop workers.
+
+If the ledger migration must be rolled back, first stop the paper workers
+using the deployment's normal operator procedure. Preview the exact file
+actions against the same checkout path recorded in the source snapshot:
+
+    python -m india_trader.strategy_baseline_restore \
+      --root /path/to/current-deployed-checkout \
+      --snapshot /private/backups/strategy-before-stage1
+
+Review the printed actions. Applying requires a separate, new private
+pre-restore destination; this captures the current state before any restore
+or removal is performed:
+
+    python -m india_trader.strategy_baseline_restore \
+      --root /path/to/current-deployed-checkout \
+      --snapshot /private/backups/strategy-before-stage1 \
+      --apply \
+      --pre-restore-destination /private/backups/strategy-pre-rollback
+
+The tool is dry-run by default, verifies the manifest and every payload
+checksum, rejects path traversal, symlinks, out-of-scope files, and a
+different checkout path, then restores only the paper ledger/settings JSON
+captured in the manifest. It removes a path marked `ABSENT` only after the
+pre-restore snapshot has been written. If an apply fails partway, the
+pre-restore snapshot remains available for recovery. Reconcile the before,
+after, and pre-restore manifests before resuming workers. Revert the
+container image separately using the recorded deployment procedure; a
+filesystem snapshot is not a Docker rollback.
+
+## Local validation and Codex handoff
+
+Local Windows checks after the Stage 1 implementation:
+
+- `python -m unittest tests.test_step8_overnight
+  tests.test_intraday_decisions tests.test_paper_lifecycle
+  tests.test_strategy_contracts tests.test_strategy_baseline_restore`:
+  **119 tests passed**. This includes legacy/partial-fill/pending-order
+  lifecycle coverage, contract rejection, overnight policy tamper checks,
+  and snapshot restore safety.
+- F02 migration compatibility harness: **21 cases passed**. The Windows
+  symlink-creation case was skipped because this account lacks symlink
+  creation privilege; symlink refusal is also covered by non-privileged
+  mocked restore tests.
+- `python -m compileall -q india_trader tests`: passed.
+- The full repository suite was attempted but did not complete in this
+  Windows sandbox. It stalled while Starlette's `TestClient` started its
+  asyncio portal (`socket.socketpair`); unrelated existing failures also
+  require a separate full-suite review.
+- `pytest` is not installed in this local Python environment; the relevant
+  migration cases were exercised with the local compatibility harness.
+
+No VM, deployment host, broker, or live order endpoint was accessed. The
+provided source ZIP contains no real deployment ledgers, so production
+account backup/restore and container-revision checks remain deployment
+operations and are not claimed as completed. Stage 1 source changes and
+local fixtures are complete; deployment remains **NOT DEPLOYED**.
+
+Run the complete existing test suite in a suitable local environment,
+then verify:
 
 1. Old ledgers reconcile byte-for-byte in cash, positions, trades, P&L
    and currently applied stops, despite additive metadata.
@@ -101,9 +164,8 @@ tests/test_strategy_contracts.py. Verify:
 10. Fresh and legacy ledgers, offline backtests and UI reports accept
     the additive fields without serialization or size-limit errors.
 
-Validation/deployment status: **NOT RUN / NOT DEPLOYED**. These are
-deliberately delegated to Codex and the deployment operator. No paper
-trades were created or changed as part of the source update.
+Deployment status: **NOT DEPLOYED**. No paper trades were created or
+changed as part of the source update.
 
 ## Next stage
 

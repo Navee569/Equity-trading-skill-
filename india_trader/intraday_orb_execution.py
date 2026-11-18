@@ -309,14 +309,93 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             raw, now, "GEMINI_ORB", "ENTRY_BLOCKED", reason[:120])
 
 
+def _observed_cash_window(now, lifecycle):
+    """Use original verified NSE cash timings, including ended special days.
+
+    current_window() intentionally goes stale after the continuous session
+    ends. A time-exit SELL intent must remain recoverable after that point,
+    so the day's original observed OPEN_VERIFIED window is also accepted.
+    Neither path invents a broker fill or reauthorizes a new BUY.
+    """
+    current = current_window(now.date(), root=_root(lifecycle), now=now)
+    if isinstance(current, dict) and current.get("kind") in ("NORMAL", "SPECIAL"):
+        return current
+    from .market_session_runtime import STATE, _read as read_session
+    record = read_session(_root(lifecycle) / STATE)
+    if (not isinstance(record, dict) or
+            record.get("date") != now.date().isoformat() or
+            record.get("paper_only") is not True or
+            record.get("orders_possible") is not False):
+        return None
+    seen = record.get("observed_session")
+    if (not isinstance(seen, dict) or
+            seen.get("date") != now.date().isoformat() or
+            seen.get("kind") not in ("NORMAL", "SPECIAL") or
+            not isinstance(seen.get("source"), str) or
+            not seen["source"].strip()):
+        return None
+    try:
+        started = _stamp(seen["start_at"])
+        ended = _stamp(seen["end_at"])
+        witnessed_at = _stamp(record["at"])
+        if (started.date() != now.date() or
+                ended.date() != now.date() or
+                not started < ended or
+                witnessed_at < started or witnessed_at > now):
+            return None
+    except (KeyError, ValueError, TypeError):
+        return None
+    return seen
+
+
+def _flat_policy(now, lifecycle):
+    """Return (deadline, reason); no fabricated ordinary clock on specials.
+
+    NORMAL -> standard 15:05 or five minutes before verified earlier close.
+    SPECIAL -> ONLY actual verified continuous-session end minus five min.
+    No usable special witness -> expose uncertainty and retain existing
+    stop/target protection instead of staging a premature 15:05 exit.
+    """
+    now = now.astimezone(IST)
+    witness = _observed_cash_window(now, lifecycle)
+    if witness is not None:
+        try:
+            begin = _stamp(witness["start_at"])
+            end = _stamp(witness["end_at"])
+        except (KeyError, TypeError, ValueError):
+            return None, "ORB_TIME_EXIT_SESSION_PROOF_CORRUPT"
+        cutoff = end - timedelta(minutes=5)
+        if (cutoff <= begin or end.date() != now.date() or
+                begin.date() != now.date()):
+            return None, "ORB_TIME_EXIT_SESSION_WINDOW_UNVERIFIED"
+        if witness["kind"] == "SPECIAL":
+            return cutoff.time(), "ORB_GEMINI_TIME_VERIFIED_SPECIAL"
+        return min(FLAT, cutoff.time()), (
+            "ORB_GEMINI_TIME_1505" if cutoff.time() >= FLAT else
+            "ORB_GEMINI_TIME_VERIFIED_EARLY_CLOSE")
+    # Backward-compatible verified ordinary/early-close broker policy.
+    # A calendar-only late special session is NOT authoritative enough to
+    # infer which minutes are continuous non-auction trading.
+    try:
+        bound = lifecycle._session_bounds(now)
+    except (ValueError, TypeError, KeyError, OSError):
+        bound = None
+    if (isinstance(bound, (tuple, list)) and len(bound) == 2 and
+            isinstance(bound[0], time) and isinstance(bound[1], time) and
+            bound[0] < bound[1] <= time(15, 15)):
+        cutoff = (datetime.combine(now.date(), bound[1], IST) -
+                  timedelta(minutes=5)).time()
+        if cutoff <= bound[0]:
+            return None, "ORB_TIME_EXIT_TOO_SHORT_FOR_VERIFIED_WINDOW"
+        return min(FLAT, cutoff), (
+            "ORB_GEMINI_TIME_1505" if cutoff >= FLAT else
+            "ORB_GEMINI_TIME_VERIFIED_EARLY_CLOSE")
+    return None, "ORB_TIME_EXIT_SPECIAL_SESSION_NOT_INDEPENDENTLY_VERIFIED"
+
+
 def _flat(now, lifecycle):
-    bound = lifecycle._session_bounds(now)
-    if bound:
-        return min(
-            FLAT,
-            (datetime.combine(now.date(), bound[1], IST) -
-             timedelta(minutes=5)).time())
-    return FLAT
+    """Compatibility helper; None means no verified timed SELL deadline."""
+    return _flat_policy(now, lifecycle)[0]
 
 
 def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
@@ -396,13 +475,20 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
     if pending:
         order = pending[0]
     else:
-        reason = ("ORB_GEMINI_TIME_1505" if observed.time() >= _flat(observed, lifecycle)
+        flat_at, timed_reason = _flat_policy(observed, lifecycle)
+        reason = (timed_reason if flat_at is not None and
+                  observed.time() >= flat_at
                   else "ORB_GEMINI_STOP_TRAIL" if quote is not None and
                        dec(quote["bid"]) <= dec(position["trailing_stop_inr"])
                   else "ORB_GEMINI_TARGET_2R" if quote is not None and
                        dec(quote["bid"]) >= dec(position["target_inr"])
                   else None)
         if reason is None:
+            if flat_at is None:
+                report["exit_data_unavailable"].append({
+                    "ticker": ticker,
+                    "reason": timed_reason,
+                    "time_exit_session_proof_missing": True})
             if quote is None:
                 report["exit_data_unavailable"].append({
                     "ticker": ticker, "reason": "ORB_PROTECTIVE_QUOTE_UNAVAILABLE"})

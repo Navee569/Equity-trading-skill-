@@ -88,6 +88,14 @@ def snapshot(root, now=None):
     except (OSError, ValueError, TypeError, KeyError) as exc:
         paper, account, ledger_started = {}, None, False
         errors.append("paper account: " + type(exc).__name__)
+    # Actual deployed paper contract, not a guessed candidate version.
+    live_intraday_contract = None
+    if ledger_started and isinstance(paper, dict):
+        try:
+            from .strategy_contracts import summary as strategy_summary
+            live_intraday_contract = strategy_summary(paper)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append("paper strategy contract: " + type(exc).__name__)
     settings = {}
     for kind in ("ai", "paper", "market", "notifications", "overnight"):
         try:
@@ -260,7 +268,9 @@ def snapshot(root, now=None):
                 ][:30]
             else:
                 ranks, rank_count = [], 0
+            from .gemini_operational_review import research_funnel
             research = {
+                "screening_funnel": research_funnel(saved,strategy,now=now),
                 "status": saved.get("status", "NOT_RUN"),
                 "as_of": saved.get("as_of"),
                 "universe_coverage": saved.get("universe_coverage"),
@@ -374,7 +384,30 @@ def snapshot(root, now=None):
             cache_path=stream_path, cache=stream, now=now,
             market_open=market_open,
             initialized=view.get("status") == "ACTIVE")
+    from .gemini_operational_review import (
+        position_exit_rows, cancellations as paper_cancellations,
+        intraday_funnel)
+    operational_positions = position_exit_rows({
+        "trading":{"positions":paper_positions},
+        "overnight":overnight_projection,
+    })
+    operational_cancellations = {
+        "intraday":(paper_cancellations(paper,"intraday") if ledger_started else
+                    {"status":"NOT_INITIALIZED","horizon":"intraday"}),
+        **{horizon:(
+            ((overnight_projection.get(horizon) or {}).get("account") or {})
+                .get("cancellation_diagnostics") or
+            {"status":"NOT_INITIALIZED","horizon":horizon})
+           for horizon in ("swing","positional")},
+    }
     return {"as_of": now.isoformat(), "paper_only": True,
+            "operational_review":{
+                "paper_only":True,
+                "exit_policies":operational_positions,
+                "cancellations":operational_cancellations,
+                "provenance":"CURRENT_ORIGINAL_PAPER_STATES_AND_SAVED_EOD_REPORTS",
+                "historical_executions_independently_certified":False,
+            },
             "live_pnl": live_pnl,
             "overnight": overnight_projection,
             "overnight_automation": (last_overnight or {}).get("last_cycle"),
@@ -394,6 +427,8 @@ def snapshot(root, now=None):
                         "unrealized_status": (account or {}).get("valuation_status", "UNAVAILABLE"),
                         "open_positions": len(paper_positions)},
             "scanner": {"status": engine_last.get("status", "NOT_STARTED"),
+                        "screening_funnel": intraday_funnel(
+                            engine.get("premarket"),now=now),
                         "updated_at": engine_last.get("at"),
                         "coverage": engine_last.get("coverage") or {},
                         "premarket": engine.get("premarket") or
@@ -410,7 +445,8 @@ def snapshot(root, now=None):
                           "usage": committee.get("usage") or {}},
             "ai_providers": ai_key_status(root),
             "paper_portfolios": portfolio_list,
-            "trading": {"positions": paper_positions,
+            "trading": {"strategy_contracts": live_intraday_contract,
+                        "positions": paper_positions,
                         "decision_history": decision_history[-100:][::-1],
                         "sector_coverage": sector_coverage,
                         "orders": (paper.get("orders") or [])[-30:],

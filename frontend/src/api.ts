@@ -1,4 +1,4 @@
-import type { Snapshot, NseNextSession, NseLiveExecutionStatus } from './types';
+import type { Snapshot, NseNextSession, NseLiveExecutionStatus, StrategyComparisonReview } from './types';
 
 export async function currentNseExecutionStatus(token: string): Promise<NseLiveExecutionStatus> {
   const response = await fetch('/api/market/execution-status', {
@@ -38,6 +38,15 @@ export async function dashboardKeyStatus(token: string): Promise<{ editable: boo
   const response = await fetch('/api/dashboard/access-key', { headers: headers(token), cache: 'no-store' });
   if (!response.ok) throw new Error('Could not check dashboard key settings');
   return response.json();
+}
+
+export async function strategyComparison(token: string, signal?: AbortSignal): Promise<StrategyComparisonReview> {
+  const response = await fetch('/api/strategy-comparison', {
+    headers: headers(token), cache: 'no-store', signal,
+  });
+  if (!response.ok) throw new Error(response.status === 401
+    ? 'Dashboard access required' : 'Comparison observation unavailable');
+  return response.json() as Promise<StrategyComparisonReview>;
 }
 
 export async function overview(token: string): Promise<Snapshot> {

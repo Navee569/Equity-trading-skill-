@@ -1,5 +1,6 @@
 """The midnight pass saves each symbol and never stages a partial ranking."""
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -340,9 +341,11 @@ class UniversePassTests(unittest.TestCase):
             stage.assert_not_called()
             report = json.loads((root /
                 'trader/state/overnight/research/swing.json').read_text())
-            self.assertEqual(report['universe_coverage'],
-                             {'total': 2, 'valid': 1, 'excluded': 1,
-                              'complete': False, 'paper_staging_eligible': False})
+            self.assertEqual(report['universe_coverage'], {
+                'total': 2, 'valid': 1, 'excluded': 1,
+                'complete': False, 'paper_staging_eligible': False,
+                'universe_sha256': hashlib.sha256(
+                    'RELIANCE.NS\nTCS.NS'.encode()).hexdigest()})
             self.assertFalse(report['orders_possible'])
             self.assertEqual(json.loads(ledger_path(root, 'swing').read_text())
                              ['overnight_batches'], [])
@@ -372,9 +375,11 @@ class UniversePassTests(unittest.TestCase):
                 'trader/state/overnight/research/swing.json').read_text())
             self.assertEqual(report['status'], 'INCOMPLETE_UNIVERSE_RESEARCH_ONLY')
             self.assertEqual(report['as_of'], '2026-11-03')
-            self.assertEqual(report['universe_coverage'],
-                             {'total': 2, 'valid': 1, 'excluded': 1,
-                              'complete': False, 'paper_staging_eligible': False})
+            self.assertEqual(report['universe_coverage'], {
+                'total': 2, 'valid': 1, 'excluded': 1,
+                'complete': False, 'paper_staging_eligible': False,
+                'universe_sha256': hashlib.sha256(
+                    'FAIL.NS\nTEST.NS'.encode()).hexdigest()})
             stage.assert_not_called()
 
     def test_high_coverage_swing_subset_can_stage_paper_proposals(self):
@@ -400,9 +405,11 @@ class UniversePassTests(unittest.TestCase):
             report = json.loads((root /
                 'trader/state/overnight/research/swing.json').read_text())
             self.assertEqual(report['status'], 'SCANNED')
-            self.assertEqual(report['universe_coverage'],
-                             {'total': 20, 'valid': 19, 'excluded': 1,
-                              'complete': False, 'paper_staging_eligible': True})
+            self.assertEqual(report['universe_coverage'], {
+                'total': 20, 'valid': 19, 'excluded': 1,
+                'complete': False, 'paper_staging_eligible': True,
+                'universe_sha256': hashlib.sha256(
+                    '\n'.join(sorted(members)).encode()).hexdigest()})
             ledger = json.loads(ledger_path(root, 'swing').read_text())
             self.assertTrue(ledger['overnight_batches'])
             self.assertTrue(all(action['ticker'] != 'FAIL.NS'

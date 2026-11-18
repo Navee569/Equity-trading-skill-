@@ -205,8 +205,8 @@ class ComposeConfigurationTests(unittest.TestCase):
         self.assertEqual(set(services), {"database", "orchestrator", "scanner", "market_stream", "nifty500_refresh", "committee", "paper", "session_runtime",
                                          "swing_monitor", "positional_monitor", "overnight", "universe",
                                          "notifications", "backend", "frontend", "maintenance",
-                                         "positional_evidence", "swing_corporate_preopen",
-                                         "intraday_orb_preselect"})
+                                         "macro_source", "positional_evidence",
+                                         "swing_corporate_preopen", "intraday_orb_preselect"})
         self.assertEqual(services["frontend"]["ports"],
                          ["127.0.0.1:${DAY_TRADER_PORT:-8787}:8080"])
         self.assertTrue(all(not service.get("ports") for name, service in services.items()

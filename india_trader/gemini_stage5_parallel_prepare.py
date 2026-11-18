@@ -22,6 +22,7 @@ from .paper_lifecycle import (
 from .overnight_paper import (
     initialize as overnight_initialize,
     activate_swing_donchian, activate_positional_momentum)
+from .private_files import write_private_json_new, restrict_private_directory
 
 HORIZONS = ("intraday","swing","positional")
 
@@ -32,9 +33,7 @@ class ParallelSetupError(ValueError):
 
 def _exclusive_json(path, value):
     path.parent.mkdir(parents=True,exist_ok=True)
-    descriptor = os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-    with os.fdopen(descriptor,"w",encoding="utf8") as writer:
-        writer.write(json.dumps(value,indent=2,sort_keys=True)+"\n")
+    write_private_json_new(path,value)
 
 
 def prepare(destination, template_path, capital, sleeves, *, explicit=False):
@@ -94,6 +93,7 @@ def prepare(destination, template_path, capital, sleeves, *, explicit=False):
     output.mkdir(parents=False,exist_ok=False,mode=0o700)
     paths={}
     try:
+        restrict_private_directory(output)
         for label,profile in (("baseline",LEGACY),("gemini",CANDIDATES)):
             root=output/label
             root.mkdir(mode=0o700)

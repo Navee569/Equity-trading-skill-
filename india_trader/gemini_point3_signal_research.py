@@ -891,29 +891,56 @@ def audit_replayed_buy_signals(data, generated, evidence):
                     except ValueError as exc:
                         raise HistoricalSignalError(
                             "ARCHIVED_GEMINI_ORB_BUY_FAILED_ORIGINAL_QUOTE_GATE") from exc
+                from .gemini_historical_buy_gate_audit import check_entry_trace
+                gate_evidence=check_entry_trace(
+                    data,row,candidate,archive_quote,label=label)
+                if gate_evidence["status"]==(
+                        "SIGNED_ORIGINAL_DECISION_CHAIN_NUMERICALLY_RECHECKED"):
+                    matched.append({
+                        **metadata,
+                        "status":"SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED",
+                        "original_entry_proof":gate_evidence,
+                        "full_order_execution_independently_verified":False,
+                    })
+                else:
+                    incomplete.append({
+                        **metadata,
+                        "reason":gate_evidence["status"],
+                        "baseline_ai_or_gemini_macro_1min_risk_still_missing":True,
+                        "full_order_execution_independently_verified":False,
+                    })
+                continue
+            # Full overnight historical permission requires a separate
+            # actual signed execution-time risk and decision receipt. A
+            # research signal/quote is NOT authority to approve an entry.
+            from .gemini_historical_overnight_buy_audit import (
+                check_overnight_entry_trace)
+            checked=check_overnight_entry_trace(
+                data,row,candidate,archive_quote,label=label)
+            if checked["status"]==(
+                    "SIGNED_ORIGINAL_OVERNIGHT_DECISION_AND_RISK_RECHECKED"):
+                matched.append({
+                    **metadata,
+                    "status":"SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED",
+                    "original_entry_proof":checked,
+                    "full_order_execution_independently_verified":False,
+                })
+            else:
                 incomplete.append({
                     **metadata,
-                    "reason":(
-                        "BASELINE_INTRADAY_1MIN_AI_AND_FINAL_ENTRY_GATES_UNAUDITED"
-                        if label=="baseline" else
-                        "GEMINI_INTRADAY_QUOTE_READINESS_MACRO_1MIN_AND_RISK_GATES_UNAUDITED"
-                        if archive_quote.get("entry_ready") is not True else
-                        "GEMINI_INTRADAY_MACRO_1MIN_AND_FINAL_RISK_GATES_UNAUDITED"),
-                    "price_only_or_initial_quote_validation_is_not_entry_proof":True,
+                    "reason":checked["status"],
+                    "original_overnight_risk_and_decision_trace_missing":True,
+                    "full_order_execution_independently_verified":False,
                 })
-                continue
-            # Next-session overnight quote and as-of research are both
-            # verified, but the complete fill-time portfolio cap/terminal
-            # stop chain still requires the actual ledger evidence.
-            matched.append({
-                **metadata,
-                "status":"SOURCE_RESEARCH_MATCHED_WITH_ARCHIVED_LEVEL1",
-                "full_order_execution_independently_verified":False,
-            })
     return {
         "matched_source_signals":matched,
         "not_fully_independent_entry_proof":incomplete,
         "full_order_execution_independently_verified":False,
+        "independently_source_audited_original_entry_gate_count":sum(
+            x.get("status")==
+            "SOURCE_SIGNAL_LEVEL1_AND_SIGNED_ENTRY_GATES_MATCHED"
+            for x in matched),
+        "unverified_entry_gate_count":len(incomplete),
     }
 
 def validate_replay_against_signed_sources(data, evidence):
@@ -1009,26 +1036,48 @@ def evaluate(archive,*,paper_tape=None,portfolio_spec=None,
     from .gemini_point3_exit_audit import audit_sell_causality
     exit_audit=(audit_sell_causality(data,generated,evidence)
                 if evidence is not None else None)
+    from .gemini_historical_archive_coverage import coverage_report
+    from .gemini_historical_shared_capital_audit import audit_shared_capital
+    coverage = coverage_report(data, start=start, end=end,
+                               require_all_level1=evidence is not None)
+    capital = (audit_shared_capital(data, evidence)
+               if evidence is not None else None)
     # A real archived fill book is necessary for P&L. A research signal is
     # NEVER converted to a fictitious buy/sell at the next day's open.
+    from .gemini_historical_tariffs import source_for_archive
+    from .gemini_historical_regime_review import snapshot as historical_regimes
     result={
         "schema":1,"mode":"PAPER_ONLY",
+        "strategy_specific_regime_evidence": historical_regimes(data),
         "source_audit":archive.audit_summary(),
+        "historical_source_coverage": coverage,
+        "independent_shared_capital_audit": capital,
         "tape_to_source_cross_checks":source_to_tape,
         "signal_research":generated,
         "independently_matched_archived_buy_fills":matched,
         "independent_sell_causality":exit_audit,
         "baseline_vs_gemini_fill_comparison":(
-            compare(paper_tape) if evidence is not None else None),
+            compare(paper_tape, signed_historical_tariffs=source_for_archive(
+                archive)) if evidence is not None else None),
         "comparison_readiness":(
             "NO_EXECUTION_TAPE_PROVIDED_SIGNALS_ONLY_NO_RETURNS"
             if evidence is None else
             "DESCRIPTIVE_PAPER_FILLS_INCOMPLETE_ENTRY_OR_EXIT_CAUSALITY"
             if (exit_audit["unverified"] or
-                matched["not_fully_independent_entry_proof"]) else
+                matched["not_fully_independent_entry_proof"] or
+                not capital["fully_reconstructed"] or
+                coverage["status"] !=
+                "SIGNED_ARCHIVE_COVERAGE_STRUCTURALLY_COMPLETE") else
             "SOURCE_MATCHED_PAPER_ACTIONS_NOT_INDEPENDENT_ALPHA_PROOF"),
         "no_hypothetical_or_fabricated_fills":True,
     }
+    if evidence is not None:
+        from .gemini_historical_net_acceptance import assess
+        # With no original account historical tariff certificates, this
+        # calculation is descriptive, NEVER certified after-cost alpha.
+        result["independent_net_profitability"] = assess(result)
+    else:
+        result["independent_net_profitability"] = None
     return result
 
 

@@ -98,7 +98,7 @@ def test_f11_generate_original_compose_bindings_and_refuses_second_generation(tm
         # Every service (including disabled UI and maintenance) must use
         # an isolated study-specific image. A Docker rebuild must never
         # retag the production application image.
-        assert len(data["services"])==19
+        assert len(data["services"])==20
         assert all(row["image"].startswith(project(root,label))
                    for row in data["services"].values())
         assert "day-trader-india-paper:stage7" not in json.dumps(data)
@@ -168,6 +168,7 @@ def test_f11_study_docker_processes_only_approved_isolated_projects(tmp_path,mon
         assert kwargs["errors"] == "replace"
         assert "day-trader-india-paper" not in command
         if command[:3]==["docker","volume","inspect"]:
+            assert str(COMPOSE) not in command
             return SimpleNamespace(returncode=1,stdout="",stderr="no such volume")
         assert str(COMPOSE) in command
         assert command[command.index("--project-directory") + 1] == str(SOURCE)
@@ -358,11 +359,11 @@ def test_f11_status_ignores_stale_source_copy_container_duplicates(
         "baseline":(
             "database","orchestrator","session_runtime","market_stream",
             "nifty500_refresh","scanner","paper","overnight","universe",
-            "swing_monitor","positional_monitor","swing_corporate_preopen"),
+            "swing_monitor","positional_monitor","swing_corporate_preopen","macro_source"),
         "gemini":(
             "database","orchestrator","session_runtime","market_stream",
             "nifty500_refresh","scanner","paper","overnight","universe",
-            "swing_monitor","positional_monitor","swing_corporate_preopen",
+            "swing_monitor","positional_monitor","swing_corporate_preopen","macro_source",
             "positional_evidence","intraday_orb_preselect"),
     }
     def mocked(command,**kwargs):

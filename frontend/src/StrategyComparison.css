@@ -1,0 +1,172 @@
+/* Point 7: compact, responsive audit workspace.
+   Display-only. No simulated fill or data certification takes place here. */
+.comparison-workspace { display: grid; gap: 18px; min-width: 0; }
+.comparison-intro {
+  display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 16px; color: #bdd0d4; font-size: .86rem;
+}
+.comparison-intro p { margin: 0; max-width: 790px; line-height: 1.65; }
+.comparison-intro button { min-width: 165px; }
+.comparison-panel { min-width: 0; margin: 0; }
+.comparison-panel h2 { font-size: clamp(1.04rem, 1.9vw, 1.4rem); }
+.comparison-panel .hint { max-width: 1050px; line-height: 1.6; }
+.comparison-risk-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px; margin: 16px 0;
+}
+.comparison-risk-item, .comparison-sleeve {
+  padding: 16px; background: rgba(19, 46, 61, .70);
+  border: 1px solid rgba(139, 216, 213, .22); border-radius: 14px;
+  min-width: 0; overflow-wrap: anywhere;
+}
+.comparison-risk-item > span {
+  color: #b2ccd0; font-size: .72rem; letter-spacing: .04em; display: block;
+  margin-bottom: 9px;
+}
+.comparison-risk-item strong {
+  color: #ebfff8; font-size: .96rem; display: block; margin-bottom: 7px;
+}
+.comparison-risk-item small, .comparison-version + small {
+  display: block; color: #a8c1c9; font-size: .71rem; line-height: 1.5;
+}
+.comparison-sleeve-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px; margin: 13px 0;
+}
+.comparison-sleeve-heading {
+  display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; gap: 8px; margin-bottom: 14px;
+}
+.comparison-sleeve-heading strong { font-size: 1.06rem; color: #f0fff9; }
+.comparison-sleeve dl { margin: 0; }
+.comparison-sleeve dl > div {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 12px; padding: 8px 0; border-top: 1px solid rgba(155, 210, 212, .12);
+}
+.comparison-sleeve dt { color: #aec8cd; font-size: .72rem; }
+.comparison-sleeve dd {
+  margin: 0; text-align: right; font-size: .76rem; font-weight: 650;
+  overflow-wrap: anywhere; color: #ecfcf8; max-width: 55%;
+}
+.comparison-flag {
+  display: inline-flex; align-items: center; border-radius: 99px;
+  border: 1px solid #387f6b; background: #17453f;
+  color: #a8f8db; padding: 5px 8px; font-size: .62rem;
+  font-weight: 750; letter-spacing: .025em; white-space: normal;
+  line-height: 1.3;
+}
+.comparison-flag.caution {
+  color: #ffe2b4; background: #533d2c; border-color: #87613a;
+}
+.comparison-note {
+  display: flex; flex-direction: column; gap: 7px;
+  border-left: 3px solid #7eadea; background: rgba(65, 95, 124, .18);
+  border-radius: 0 12px 12px 0; padding: 13px 16px; margin: 14px 0;
+  color: #c9e3e8; font-size: .79rem; line-height: 1.65;
+}
+.comparison-note strong { color: #ecf9fa; }
+.comparison-scroll { overflow-x: auto; max-width: 100%; }
+.comparison-table { width: 100%; min-width: 565px; border-collapse: collapse; }
+.comparison-table th, .comparison-table td {
+  vertical-align: top; padding: 13px 12px; white-space: normal; text-align: left;
+}
+.comparison-table th { color: #b2d0d2; }
+.comparison-table td { color: #e6f4f3; }
+.comparison-table tbody tr:hover { background: rgba(133, 220, 217, .065); }
+.comparison-version {
+  display: block; font-size: .78rem; line-height: 1.5;
+  color: #d4f9ee; overflow-wrap: anywhere; margin-bottom: 5px;
+}
+.comparison-table .comparison-delta {
+  font-weight: 760; color: #d0e7f4; font-variant-numeric: tabular-nums;
+}
+.comparison-caption {
+  display: block; line-height: 1.6; margin-top: 12px; color: #aac5cc;
+}
+.comparison-capitalize { text-transform: capitalize; }
+.comparison-empty {
+  border: 1px dashed #4f6a75; background: rgba(9, 30, 43, .38);
+  padding: 20px; border-radius: 13px; margin-top: 12px; color: #d9eff0;
+}
+.comparison-empty p { color: #b4d0d7; font-size: .79rem; line-height: 1.6; margin: 9px 0 0; }
+.comparison-empty code { overflow-wrap: anywhere; }
+.comparison-home-card { margin-top: 16px; }
+.comparison-home-open { margin-top: 7px; }
+@media (max-width: 1050px) {
+  .comparison-risk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .comparison-sleeve-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .comparison-risk-grid, .comparison-sleeve-grid { grid-template-columns: 1fr; }
+  .comparison-intro button { width: 100%; }
+  .comparison-panel { padding: 17px; }
+  .comparison-table { min-width: 530px; font-size: .76rem; }
+  .comparison-table th, .comparison-table td { padding: 11px 9px; }
+  .comparison-sleeve dd { max-width: 60%; }
+  .comparison-panel .section-heading { flex-wrap: wrap; align-items: start; }
+}
+
+.comparison-subtitle {
+  font-size: .88rem; color: #e4f9f4; margin: 20px 0 12px;
+}
+.comparison-risk-budget {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.comparison-risk-budget > div {
+  min-width: 0; padding: 12px;
+  border-radius: 11px; border: 1px solid rgba(133, 198, 203, .2);
+  background: rgba(22, 50, 66, .58); overflow-wrap: anywhere;
+}
+.comparison-risk-budget span {
+  display: block; color: #a7c7ce; font-size: .7rem; margin-bottom: 6px;
+}
+.comparison-risk-budget strong { color: #e6fcf6; font-size: .81rem; }
+@media (max-width: 1050px) {
+  .comparison-risk-budget { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .comparison-risk-budget { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Point 10–13: source-bound positions, funnel, events and risk-adjusted folds. */
+.comparison-funnel-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:14px; }
+.comparison-funnel-stages { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px; }
+.comparison-funnel-stage { border:1px solid rgba(139,216,213,.20);border-radius:10px;padding:10px;min-width:0; }
+.comparison-funnel-stage span { font-size:.69rem;color:#b2ccd0;display:block;line-height:1.4; }
+.comparison-funnel-stage strong { font-size:.95rem;color:#edfdf8;display:block;margin-top:5px; }
+.comparison-top25 { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;max-height:260px;overflow-y:auto; }
+.comparison-top25-ticker { display:block;font-size:.7rem;word-break:break-word;padding:5px 0; }
+.comparison-top25-ticker small { color:#acc9d0; }
+.comparison-wide-table { min-width:1100px; }
+.comparison-risk-adjusted-table { min-width:1600px; }
+@media (max-width:1100px) {
+  .comparison-funnel-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:700px) {
+  .comparison-funnel-grid { grid-template-columns:1fr; }
+}
+@media (max-width:390px) {
+  .comparison-top25 { grid-template-columns:1fr; }
+}
+
+/* Point 8/9: preserve readable source detail and long paired OOS tables. */
+.comparison-cell-detail {
+  display:block;
+  margin-top:5px;
+  color:#a9c6cc;
+  font-size:.69rem;
+  line-height:1.45;
+  font-weight:400;
+  overflow-wrap:anywhere;
+}
+.comparison-table td,
+.comparison-table th { font-variant-numeric: tabular-nums; }
+.comparison-table [scope="row"] > strong { color:#e8fef7; }
+@media (max-width:620px) {
+  .comparison-table[aria-label="Nominal and catastrophe risk by paper position"] {
+    min-width:870px;
+  }
+  .comparison-panel[aria-label="Historical after-cost performance and Nifty 500 market regime"]
+    .comparison-table { min-width:1120px; }
+}

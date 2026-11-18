@@ -131,8 +131,15 @@ def _load(path, strategy):
     if not path.is_file() or path.is_symlink():
         raise OvernightError("OVERNIGHT_PORTFOLIO_NOT_INITIALIZED")
     try:
-        initial = _read(path, "overnight paper portfolio")["initial_capital_inr"]
+        raw_state = _read(path, "overnight paper portfolio")
+        # Check the immutable overnight assumptions before generic contract
+        # migration. Otherwise a changed risk/cost schedule is reported as a
+        # malformed ledger, hiding the actionable policy-pin violation.
+        _policy(raw_state)
+        initial = raw_state["initial_capital_inr"]
         state = _state(path, {"initial_capital_inr": initial})
+    except OvernightError:
+        raise
     except (KeyError, ValueError, TypeError, OSError) as exc:
         # Contract migration detects a changed legacy policy snapshot before
         # _policy() runs. Preserve the established operator-facing reason
@@ -1320,8 +1327,11 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
                     "market_mark_age_seconds": live["age_seconds"],
                     "market_mark_max_age_seconds": live["max_age_seconds"],
                 })
+        from .gemini_operational_review import cancellations as cancellation_report
+        original_cancellation_evidence = cancellation_report(state, strategy)
         return {
             "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+            "cancellation_diagnostics": original_cancellation_evidence,
             "strategy_contracts": contracts,
             "swing_protection": protect if strategy == "swing" else None,
             "swing_protected_positions": protected_rows if strategy == "swing" else [],

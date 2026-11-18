@@ -14,14 +14,32 @@ AUDIT_FIELDS = frozenset((
     "quote_age_seconds one_bar_age_seconds five_bar_age_seconds "
     "spread_pct spread_limit_pct replay_sessions "
     "replay_stop_share sector available_cash_inr risk_reasons order_id "
-    "fill_quantity attempts"
+    "fill_quantity attempts strategy_id strategy_version risk_policy_version "
+    "cost_policy_version exit_policy_version contract_schema_version "
+    "stage5_execution_fee_policy"
 ).split())
-FIELDS = AUDIT_FIELDS | frozenset(CONTRACT_FIELDS) | frozenset((
+CONTRACT_FIELDS = frozenset((*CONTRACT_FIELDS, "contract_schema_version"))
+FIELDS = AUDIT_FIELDS | CONTRACT_FIELDS | frozenset((
     "contract_schema_version", FEE_MARKER,
 ))
 TERMINAL = frozenset(("EXPIRED", "REPLAY_REJECTED",
                       "RISK_REJECTED", "ORDER_REJECTED", "ORDER_CANCELLED",
                       "BUY_FILLED"))
+
+
+def _valid_contract(record):
+    present = CONTRACT_FIELDS.intersection(record)
+    if not present:
+        # Preserve compatibility with decision rows written before Stage 1.
+        return "stage5_execution_fee_policy" not in record
+    if present != CONTRACT_FIELDS:
+        return False
+    try:
+        from .strategy_contracts import _selected
+        expected = _selected(record, "intraday")
+    except (ValueError, TypeError, KeyError):
+        return False
+    return all(record.get(key) == value for key, value in expected.items())
 
 
 def path_for(state_path):
@@ -33,7 +51,7 @@ def append(path, record):
             isinstance(record.get(key), str) and 0 < len(record[key]) <= limit
             for key, limit in (("signal_id", 150), ("ticker", 40),
                                ("processed_at", 40), ("stage", 40),
-                               ("status", 40), ("reason", 120))):
+                               ("status", 40), ("reason", 120))) or not _valid_contract(record):
         raise ValueError("invalid intraday decision record")
     raw = json.dumps(record, sort_keys=True, allow_nan=False, separators=(",", ":"))
     if len(raw.encode("utf-8")) > 4096:
@@ -66,7 +84,8 @@ def recent(path, limit=200):
     for line in tail[-count:]:
         try:
             row = json.loads(line)
-            if isinstance(row, dict) and not set(row) - FIELDS:
+            if (isinstance(row, dict) and not set(row) - FIELDS and
+                    _valid_contract(row)):
                 rows.append(row)
         except (ValueError, TypeError):
             continue

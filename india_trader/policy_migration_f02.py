@@ -119,7 +119,11 @@ def migrate_policy_metadata(state, *, horizon=None, now=None):
     """
     if not isinstance(state,dict):
         raise PolicyMigrationError("INVALID_PAPER_LEDGER")
-    horizon=horizon or horizon_for_ledger(state)
+    if horizon is None:
+        horizon=horizon_for_ledger(state)
+    elif (state.get("account_kind") is not None and
+          horizon_for_ledger(state)!=horizon):
+        raise PolicyMigrationError("POLICY_HORIZON_ACCOUNT_MISMATCH")
     contract(horizon,state.get("active_strategy_version",LEGACY[horizon]))
     if state.get("mode")!="PAPER_ONLY" or state.get("orders_possible") is not False:
         raise PolicyMigrationError("REFUSE_NON_PAPER_ACCOUNT_MIGRATION")

@@ -1,5 +1,9 @@
 """Read-only parallel paper snapshot monitor fixtures; Codex to execute."""
 from copy import deepcopy
+import json
+import os
+import subprocess
+from unittest.mock import patch
 import pytest
 
 from india_trader.gemini_stage5_observer import observe, ObservationError
@@ -47,6 +51,27 @@ def test_no_missing_snapshots_fabricated():
     empty=_record()
     empty["observations"]=[]
     assert observe(empty)["status"]=="WAITING_FOR_PARALLEL_PAPER_OBSERVATIONS"
+
+
+def test_observer_cli_creates_private_new_output_and_refuses_overwrite(tmp_path):
+    from india_trader.gemini_stage5_observer import main
+    from india_trader.private_files import PrivateFileError
+    source=tmp_path/"capture.json"
+    output=tmp_path/"summary.json"
+    source.write_text("{}",encoding="utf8")
+    with patch("india_trader.gemini_stage5_observer.observe",
+               return_value={"mode":"PAPER_ONLY","orders_possible":False}):
+        assert main(["--snapshots",str(source),"--output",str(output)])==0
+        before=output.read_bytes()
+        with pytest.raises(PrivateFileError):
+            main(["--snapshots",str(source),"--output",str(output)])
+    assert output.read_bytes()==before
+    if os.name=="nt":
+        acl=subprocess.run(["icacls",str(output)],capture_output=True,
+                           text=True,check=True).stdout
+        assert "(I)" not in acl
+    else:
+        assert output.stat().st_mode & 0o777 == 0o600
 
 
 def test_reject_capital_double_count():

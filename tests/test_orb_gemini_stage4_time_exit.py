@@ -134,7 +134,118 @@ class GeminiTimeExitOutage(TestCase):
                      checked, report)
         self.assertEqual(len(state["orders"]), 1)
         self.assertEqual(state["orders"][0]["reason"],
-                         "ORB_GEMINI_TIME_1505")
+                         "ORB_GEMINI_TIME_VERIFIED_EARLY_CLOSE")
+
+    def test_verified_late_special_does_not_create_1505_exit_before_start(self):
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
+        observed = NOW.replace(hour=15, minute=6)
+        session = {
+            "date": observed.date().isoformat(), "kind": "SPECIAL",
+            "start_at": observed.date().isoformat()+"T16:00:00+05:30",
+            "end_at": observed.date().isoformat()+"T18:45:00+05:30",
+        }
+        with patch(
+                "india_trader.intraday_orb_execution._observed_cash_window",
+                return_value=session), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("NO_QUOTE")), patch(
+                "india_trader.intraday_orb_execution._save"):
+            exit_one(lifecycle, state, state["positions"][0],
+                     observed, report)
+        self.assertEqual(state["orders"], [])
+        self.assertEqual(state["positions"][0]["quantity"], 100)
+
+    def test_late_special_end_requires_clock_specific_sell_even_on_outage(self):
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
+        observed = NOW.replace(hour=18, minute=41)
+        session = {
+            "date": observed.date().isoformat(), "kind": "SPECIAL",
+            "start_at": observed.date().isoformat()+"T16:00:00+05:30",
+            "end_at": observed.date().isoformat()+"T18:45:00+05:30",
+        }
+        with patch(
+                "india_trader.intraday_orb_execution._observed_cash_window",
+                return_value=session), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("NO_QUOTE")), patch(
+                "india_trader.intraday_orb_execution._save"):
+            exit_one(lifecycle, state, state["positions"][0],
+                     observed, report)
+        self.assertEqual(len(state["orders"]), 1)
+        self.assertEqual(state["orders"][0]["reason"],
+                         "ORB_GEMINI_TIME_VERIFIED_SPECIAL")
+        self.assertEqual(state["orders"][0]["status"], "PENDING")
+        self.assertEqual(state["positions"][0]["quantity"], 100)
+        self.assertEqual(report["fills"], [])
+
+    def test_after_special_close_reuses_original_exchange_open_proof(self):
+        from india_trader.intraday_orb_execution import _flat
+        lifecycle = ProtectorFake(self.make_state(), close=time(19, 0))
+        observed = NOW.replace(hour=19, minute=0)
+        window = {
+            "date": observed.date().isoformat(), "kind": "SPECIAL",
+            "start_at": observed.date().isoformat()+"T17:00:00+05:30",
+            "end_at": observed.date().isoformat()+"T18:45:00+05:30",
+            "source": "NSE_VERIFIED_SPECIAL_SESSION_CALENDAR",
+        }
+        record = {
+            "date": observed.date().isoformat(), "version": 1,
+            "paper_only": True, "orders_possible": False,
+            "at": observed.isoformat(), "observed_session": window,
+        }
+        with patch("india_trader.intraday_orb_execution.current_window",
+                   return_value=None), patch(
+                "india_trader.market_session_runtime._read",
+                return_value=record):
+            self.assertEqual(_flat(observed, lifecycle), time(18, 40))
+
+    def test_missing_special_time_proof_does_not_block_broker_stop_sell(self):
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
+        broker_quote = {
+            "ticker": "TEST1.NS", "provider": "UPSTOX",
+            "entry_ready": True,
+            "time": NOW.isoformat(), "price": 100.1,
+            "bid": 100.0, "ask": 100.2,
+        }
+        with patch(
+                "india_trader.intraday_orb_execution._observed_cash_window",
+                return_value=None), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("FIVE_MINUTE_DATA_MISSING")), patch(
+                "india_trader.intraday_orb_execution._save"), patch.object(
+                lifecycle.manager, "fetch_quote", return_value=broker_quote):
+            exit_one(lifecycle, state, state["positions"][0],
+                     NOW, report)
+        self.assertEqual(len(state["orders"]), 1)
+        self.assertEqual(state["orders"][0]["reason"],
+                         "ORB_GEMINI_STOP_TRAIL")
+        self.assertEqual(state["orders"][0]["status"], "PENDING")
+        self.assertEqual(report["fills"], [])
+
+    def test_unverified_late_special_never_defaults_to_1505(self):
+        from india_trader.intraday_orb_execution import _flat
+        state = self.make_state()
+        lifecycle = ProtectorFake(state, close=time(19, 0))
+        report = {"fills": [], "exit_unfilled": [], "exit_data_unavailable": []}
+        with patch(
+                "india_trader.intraday_orb_execution._observed_cash_window",
+                return_value=None), patch(
+                "india_trader.intraday_orb_execution._verified_snapshot",
+                side_effect=ValueError("QUOTE_UNAVAILABLE")), patch(
+                "india_trader.intraday_orb_execution._save"):
+            self.assertIsNone(_flat(NOW, lifecycle))
+            exit_one(lifecycle, state, state["positions"][0],
+                     NOW, report)
+        self.assertEqual(state["orders"], [])
+        self.assertIn(
+            "ORB_TIME_EXIT_SPECIAL_SESSION_NOT_INDEPENDENTLY_VERIFIED",
+            [r["reason"] for r in report["exit_data_unavailable"]])
 
 
 if __name__ == "__main__":

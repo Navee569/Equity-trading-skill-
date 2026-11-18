@@ -22,6 +22,7 @@ from .gemini_stage5_capture import capture, CaptureError, _read as ledger_read
 from .gemini_stage5_observer import observe
 from .gemini_stage5_parallel_compose import verified_study, _safe
 from .gemini_costs_stage5 import D, rup
+from .private_files import write_private_new
 
 
 class ParallelObservationError(ValueError):

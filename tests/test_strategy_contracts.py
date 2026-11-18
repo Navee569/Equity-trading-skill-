@@ -6,8 +6,10 @@ import copy
 import unittest
 
 from india_trader.strategy_contracts import (
-    CANDIDATES, ContractError, LEGACY, contract, migrate_ledger, stamp, summary,
+    CANDIDATES, ContractError, LEGACY, contract, horizon_for_ledger,
+    migrate_ledger, stamp, summary,
 )
+from india_trader.policy_migration_f02 import PolicyMigrationError
 
 
 def ledger(horizon="swing"):
@@ -113,6 +115,37 @@ class StrategyContractsTest(unittest.TestCase):
         self.assertEqual(summary(state)["active_contract"]["strategy_id"], "INTRA_ORB")
         self.assertEqual(state["positions"][0]["strategy_version"],
                          LEGACY["intraday"])
+
+    def test_noninteger_contract_schema_values_are_rejected(self):
+        with self.assertRaises(ContractError):
+            stamp({"contract_schema_version": True}, "swing")
+        with self.assertRaises(ContractError):
+            migrate_ledger({**ledger(), "contract_schema_version": True})
+
+    def test_unversioned_record_cannot_carry_candidate_fee_marker(self):
+        with self.assertRaises(ContractError):
+            stamp({"stage5_execution_fee_policy": "delivery-cost-gemini-v1"},
+                  "swing")
+
+    def test_unknown_account_kind_does_not_default_to_intraday(self):
+        with self.assertRaises(ContractError):
+            horizon_for_ledger({"account_kind": "UNKNOWN_PAPER_ACCOUNT"})
+        self.assertEqual(horizon_for_ledger({"account_kind": "INTRADAY_PAPER"}),
+                         "intraday")
+        with self.assertRaises(ContractError):
+            migrate_ledger({**ledger("intraday"),
+                            "account_kind": "OVERNIGHT_PAPER",
+                            "overnight_strategy": "swing"}, "intraday")
+
+    def test_incomplete_schema2_registry_fails_before_active_contract_check(self):
+        state = ledger("swing")
+        migrate_ledger(state)
+        state["active_strategy_version"] = CANDIDATES["swing"]
+        state["active_policy_versions"] = contract(
+            "swing", CANDIDATES["swing"])
+        state["paper_policy_schema_version"] = 2
+        with self.assertRaisesRegex(PolicyMigrationError, "INCOMPLETE"):
+            migrate_ledger(state)
 
 
 if __name__ == "__main__":

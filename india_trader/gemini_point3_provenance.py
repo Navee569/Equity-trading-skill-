@@ -28,7 +28,18 @@ class SourceAuditError(ValueError):
 KINDS = frozenset((
     "MEMBERSHIP", "NSE_CALENDAR", "DAILY_OHLCV", "NSE_ELIGIBILITY",
     "CORPORATE_ADJUSTMENTS", "FIVE_MINUTE_OHLCV", "EXECUTABLE_LEVEL1",
+    # Optional eighth source: independently reviewed contemporaneous AI,
+    # 1m candle, macro, and final pre-fill risk decision receipts.
+    "ENTRY_DECISION_TRACE",
+    # Signed original decision packets for per-fill SELL provenance and
+    # chronological cross-sleeve order/reservation journal receipts.
+    "EXIT_DECISION_TRACE", "CAPITAL_EVENT_TRACE", "NSE_CLOSURES",
+    "BROKER_TARIFF_HISTORY",
 ))
+OPTIONAL_KINDS = frozenset((
+    "ENTRY_DECISION_TRACE", "EXIT_DECISION_TRACE",
+    "CAPITAL_EVENT_TRACE", "NSE_CLOSURES",
+    "BROKER_TARIFF_HISTORY"))
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY = "EXTERNALLY_TRUST_ANCHORED_ED25519_V1"
 MAX_DOC_BYTES = 300 * 1024 * 1024
@@ -201,8 +212,14 @@ class AuditedArchive:
             published = clock(receipt["published_at"])
             retrieved = clock(receipt["retrieved_at"])
             covered = day(receipt["covered_through"])
+            # Official calendars, membership announcements and future
+            # effective tariffs are legitimately published before their
+            # coverage dates. Price/quote/decision data cannot be.
+            announced_forward = kind in (
+                "NSE_CALENDAR", "NSE_CLOSURES",
+                "MEMBERSHIP", "BROKER_TARIFF_HISTORY")
             if (published > retrieved or retrieved > signed_at or
-                    covered > published.date()):
+                    (covered > published.date() and not announced_forward)):
                 raise SourceAuditError("SOURCE_PUBLICATION_OR_COVERAGE_LOOKAHEAD")
             # F10 requires BOTH the normalized research data and original
             # independently archived issuer packet. The reviewer signs both
@@ -226,8 +243,15 @@ class AuditedArchive:
                 "payload": doc,
                 "original_sha256": sha256(raw).hexdigest(),
                 "issuer_raw_sha256": receipt["original_raw_sha256"]})
-        if any(not rows for rows in self.documents.values()):
+        if any(not rows for kind,rows in self.documents.items()
+               if kind not in OPTIONAL_KINDS):
             raise SourceAuditError("INCOMPLETE_SEVEN_SOURCE_TYPE_ARCHIVE")
+        # Keep seven-source backwards compatibility in the documented
+        # collection: an absent optional eighth source is not an empty
+        # pseudo-resource visible in archived reports.
+        for optional in OPTIONAL_KINDS:
+            if not self.documents[optional]:
+                del self.documents[optional]
         if len(self.documents["NSE_CALENDAR"]) != 1:
             raise SourceAuditError("CALENDAR_MUST_USE_ONE_IMMUTABLE_ANCHOR")
         self.signed_at = signed_at
@@ -260,9 +284,12 @@ class AuditedArchive:
         # file. Merge only the expected data shape, rejecting duplicates.
         field = ("events" if kind == "MEMBERSHIP" else
                  "sessions" if kind == "NSE_CALENDAR" else
-                 "series" if kind == "DAILY_OHLCV" else "sessions")
+                 "series" if kind == "DAILY_OHLCV" else
+                 "schedules" if kind == "BROKER_TARIFF_HISTORY" else
+                 "sessions")
         combined = {"schema":1,"kind":kind,
-                    field: [] if kind in ("MEMBERSHIP","NSE_CALENDAR") else {}}
+                    field: [] if kind in ("MEMBERSHIP","NSE_CALENDAR",
+                                       "BROKER_TARIFF_HISTORY") else {}}
         for item in docs:
             obj = item["payload"]
             if set(obj) != {"schema","kind",field}:
@@ -280,8 +307,16 @@ class AuditedArchive:
                         if key in combined[field]:
                             raise SourceAuditError("DUPLICATE_ARCHIVED_DAILY_TICKER")
                         combined[field][key] = deepcopy(value)
+                    elif kind == "NSE_CLOSURES":
+                        for session, record in value.items():
+                            if session in combined[field] or not isinstance(record, dict):
+                                raise SourceAuditError("DUPLICATE_OR_MALFORMED_SIGNED_NSE_CLOSURE")
+                            combined[field][session] = deepcopy(record)
                     elif kind in ("NSE_ELIGIBILITY","CORPORATE_ADJUSTMENTS",
-                                  "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1"):
+                                  "FIVE_MINUTE_OHLCV","EXECUTABLE_LEVEL1",
+                                  "ENTRY_DECISION_TRACE",
+                                  "EXIT_DECISION_TRACE",
+                                  "CAPITAL_EVENT_TRACE"):
                         if not isinstance(value, dict):
                             raise SourceAuditError("MALFORMED_DATED_SOURCE_PARTITION")
                         dest=combined[field].setdefault(key,{})

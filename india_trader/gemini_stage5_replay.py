@@ -474,7 +474,7 @@ def _chronological_partitions(points, sessions, trading_calendar=None):
         }
     return result
 
-def replay(evidence, label, slippage_bps=0):
+def replay(evidence, label, slippage_bps=0, *, signed_historical_tariffs=None):
     """Reconstruct cash/positions chronologically from documented paper fills.
 
     A fill missing historical quote evidence is rejected by Evidence, never
@@ -488,6 +488,11 @@ def replay(evidence, label, slippage_bps=0):
     fee_book = []
     closed = []
     points = []
+    sleeve_points = {h: [] for h in HORIZONS}
+    sleeve_fees = defaultdict(Decimal)
+    sleeve_turnover = defaultdict(Decimal)
+    sleeve_closed_count = defaultdict(int)
+    sleeve_closed_net = defaultdict(Decimal)
     turnover = Decimal(0)
     by_day = defaultdict(list)
     for row in fills:
@@ -521,13 +526,20 @@ def replay(evidence, label, slippage_bps=0):
                 "fill_id", "order_id", "ticker", "product", "side",
                 "timestamp", "quantity", "price_inr")}
             original["price_inr"] = str(exec_price)
-            fee_book, charge, was_new = apply_fill(
-                fee_book, original, counterfactual=day<date(2026, 3, 1))
+            if signed_historical_tariffs is not None:
+                from .gemini_historical_tariffs import apply_historical_fill
+                fee_book, charge, was_new = apply_historical_fill(
+                    fee_book, original, signed_historical_tariffs)
+            else:
+                fee_book, charge, was_new = apply_fill(
+                    fee_book, original, counterfactual=day<date(2026, 3, 1))
             if not was_new:
                 _fail("DUPLICATE_FILL_DURING_REPLAY")
             fee = D(charge["total_inr"])
+            sleeve_fees[horizon] += fee
             gross = rup(exec_price*qty)
             turnover += gross
+            sleeve_turnover[horizon] += gross
             if row["side"] == "BUY":
                 reserved = _checked_fill_reservations(row)
                 # The source broker attested these amounts under its actual
@@ -633,6 +645,8 @@ def replay(evidence, label, slippage_bps=0):
                 position["basis"] -= basis
                 position["entry_fees"] -= paid_entry
                 if position["qty"] == 0:
+                    sleeve_closed_count[horizon] += 1
+                    sleeve_closed_net[horizon] += position["realized_partial_net"]
                     closed.append({
                         "session": day.isoformat(), "horizon": horizon,
                         "ticker": row["ticker"],
@@ -642,6 +656,7 @@ def replay(evidence, label, slippage_bps=0):
                     })
                     del positions[key]
         held = Decimal(0)
+        held_per_sleeve = defaultdict(Decimal)
         sector_weights = defaultdict(Decimal)
         for (horizon, ticker), position in positions.items():
             mark = session["marks"].get(ticker)
@@ -649,6 +664,7 @@ def replay(evidence, label, slippage_bps=0):
                 _fail("HOLDING_MISSING_ADJUSTED_EOD_MARK")
             notional = rup(position["qty"]*D(mark["close_inr"]))
             held += notional
+            held_per_sleeve[horizon] += notional
             sector_weights[position["sector"]] += notional
             # This mark becomes available for NEXT session, never the
             # morning BUY checks already completed above.
@@ -663,12 +679,57 @@ def replay(evidence, label, slippage_bps=0):
                        "equity_inr": float(equity),
                        "cash_inr": float(rup(liquid)),
                        "exposure_inr": float(rup(held)),
+                       "nifty500_tri": float(D(session["nifty500_tri"])),
                        "exposure_pct": float(held*100/equity) if equity else 0})
+        for h in HORIZONS:
+            cash_h = rup(cash[h])
+            held_h = rup(held_per_sleeve[h])
+            equity_h = rup(cash_h + held_h)
+            if equity_h < 0:
+                _fail("NEGATIVE_SLEEVE_EQUITY")
+            sleeve_points[h].append({
+                "date": day.isoformat(),
+                "equity_inr": float(equity_h),
+                "cash_inr": float(cash_h),
+                "exposure_inr": float(held_h),
+                "nifty500_tri": float(D(session["nifty500_tri"])),
+                "modeled_fees_cumulative_inr": float(rup(sleeve_fees[h])),
+                "gross_turnover_cumulative_inr": float(
+                    rup(sleeve_turnover[h])),
+                "completed_cycles_cumulative": sleeve_closed_count[h],
+                "completed_cycle_net_pnl_cumulative_inr": float(
+                    rup(sleeve_closed_net[h])),
+                "exposure_pct": float(held_h*100/equity_h)
+                                if equity_h else 0.,
+            })
     fees = sum((D(row["charges"]["total_inr"]) for row in fee_book), Decimal(0))
     metrics = _metrics(points, closed, float(fees), float(turnover), evidence.capital)
     first_tri = D(next(iter(evidence.sessions.values()))["nifty500_tri"])
     last_tri = D(list(evidence.sessions.values())[-1]["nifty500_tri"])
+    by_horizon = {
+        h: {
+            "metrics": {k:v for k,v in _metrics(
+                sleeve_points[h],
+                [row for row in closed if row["horizon"] == h],
+                float(sleeve_fees[h]), float(sleeve_turnover[h]),
+                evidence.sleeves[h]).items() if k != "daily_returns"},
+            "points": sleeve_points[h],
+            "capital_inr": float(evidence.sleeves[h]),
+            "broker_fees_are_modeled_not_account_certified": True,
+            "historical_fee_policy_source": (
+                "INDEPENDENTLY_SIGNED_EFFECTIVE_DATED_MODEL"
+                if signed_historical_tariffs is not None else
+                "2026_PUBLIC_TARIFF_COUNTERFACTUAL"),
+        } for h in HORIZONS
+    }
+    if any(len(by_horizon[h]["points"]) != len(points) for h in HORIZONS):
+        _fail("SLEEVE_AND_SHARED_PORTFOLIO_SESSIONS_DISAGREE")
     return {"profile": label, "slippage_bps_each_side": slippage_bps,
+            "per_horizon": by_horizon,
+            "historical_fee_policy_source": (
+                "INDEPENDENTLY_SIGNED_EFFECTIVE_DATED_MODEL"
+                if signed_historical_tariffs is not None else
+                "2026_PUBLIC_TARIFF_COUNTERFACTUAL"),
             "cost_policy": POLICY, "cost_note_reconciled": False,
             "data_audit_status": "NOT_INDEPENDENTLY_VERIFIED",
             "metrics": {k:v for k,v in metrics.items() if k!="daily_returns"},
@@ -680,9 +741,11 @@ def replay(evidence, label, slippage_bps=0):
             "source_fill_count": len(fills)}
 
 
-def compare(bundle):
+def compare(bundle, *, signed_historical_tariffs=None):
     evidence = Evidence(bundle)
-    outcomes = {str(bps): {label: replay(evidence, label, bps)
+    outcomes = {str(bps): {label: replay(
+                              evidence, label, bps,
+                              signed_historical_tariffs=signed_historical_tariffs)
                           for label in ("baseline", "gemini")}
                 for bps in STRESSES_BPS}
     deltas = {}
@@ -702,6 +765,10 @@ def compare(bundle):
             "capital_inr": float(evidence.capital),
             "sleeves_inr": {k:float(v) for k,v in evidence.sleeves.items()},
             "same_sessions_cost_and_fill_model": True,
+            "fee_tariff_scenario": (
+                "SIGNED_DATE_SPECIFIC_TARIFF_MODEL_NOT_CONTRACT_NOTE_RECONCILED"
+                if signed_historical_tariffs is not None else
+                "2026_TARIFF_HISTORICAL_COUNTERFACTUAL"),
         "execution_windows": ("NATIVE_PROFILE_SIGNAL_WINDOWS_WITH_SHARED_LEVEL1_FILL_MECHANICS"),
             "nifty500_pit_policy": "OBSERVED_AT_OR_BEFORE_DECISION",
             "warnings": evidence.warnings,
@@ -719,10 +786,11 @@ def main(argv=None):
         _fail("INPUT_OUTPUT_MUST_BE_DIFFERENT")
     doc = json.loads(opts.evidence.read_text(encoding="utf8"))
     result = compare(doc)
-    if opts.output.exists():
-        _fail("REFUSE_OVERWRITE_STAGE5_OBSERVATION")
-    opts.output.write_text(json.dumps(result, indent=2, sort_keys=True)+"\n",
-                           encoding="utf8")
+    from .private_files import write_private_json_new
+    try:
+        write_private_json_new(opts.output, result)
+    except (OSError, ValueError) as exc:
+        raise ReplayError("REFUSE_OVERWRITE_OR_UNSAFE_STAGE5_OUTPUT") from exc
     return 0
 
 

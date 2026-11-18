@@ -48,6 +48,19 @@ class LocalPaperBroker:
         self.state["events"].append(row)
         return row
 
+    @staticmethod
+    def _proof_sha256(value):
+        """Local mutation-proof SHA for additive source observations.
+
+        This is NOT a broker signature or independent historical attestation.
+        External F10 reviewer must verify and sign the original journal.
+        """
+        import hashlib
+        import json
+        return hashlib.sha256(json.dumps(
+            value, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode("utf8")).hexdigest()
+
     def position(self, ticker):
         return next((p for p in self.state["positions"] if p["ticker"] == ticker), None)
 
@@ -236,16 +249,44 @@ class LocalPaperBroker:
         if isinstance(order.get("exit_plan"), dict):
             stamp(order["exit_plan"], horizon, source=order)
         self.state["orders"].append(order)
-        self._event(now, order, "SUBMITTED", quantity=order["quantity"])
+        # F04/Point6: freeze the ORIGINAL reservation at submission before
+        # any subsequent partial fill/cancellation mutates the order object.
+        # This is additive telemetry; existing admission logic is untouched.
+        admission = {
+            "at": now.isoformat(), "order_id": order["id"],
+            "ticker": order["ticker"], "side": order["side"],
+            "horizon": horizon, "sector": order.get("sector"),
+            "quantity_remaining": order["quantity"],
+            "reserved_inr": order["reserved_inr"],
+            "reserve_per_share_inr": order.get("reserve_per_share_inr"),
+            "max_fill_price_inr": order.get("max_fill_price_inr"),
+            "strategy_version": order.get("strategy_version"),
+        }
+        self._event(
+            now, order, "SUBMITTED", quantity=order["quantity"],
+            stage5_original_order_reservation=admission,
+            stage5_original_order_reservation_sha256=self._proof_sha256(
+                admission))
         return order
 
     def cancel(self, order, now, reason):
         if order["status"] not in ("PENDING", "PARTIAL"):
             return
+        released = {
+            "at": now.isoformat(), "order_id": order["id"],
+            "ticker": order["ticker"], "side": order["side"],
+            "remaining_quantity": order["quantity"] - order["filled_quantity"],
+            "released_inr": order.get("reserved_inr", 0),
+            "reason": reason,
+        }
         order["status"] = "CANCELLED"
         order["reserved_inr"] = 0.0
-        self._event(now, order, "CANCELLED", remaining=order["quantity"] - order["filled_quantity"],
-                    reason=reason)
+        self._event(
+            now, order, "CANCELLED",
+            remaining=order["quantity"] - order["filled_quantity"],
+            reason=reason, stage5_original_cancelled_reservation=released,
+            stage5_original_cancelled_reservation_sha256=self._proof_sha256(
+                released))
 
     def reject(self, proposal, now, reasons, signal_id):
         """Persist a risk-rejected paper proposal with no cash reservation."""
@@ -296,6 +337,35 @@ class LocalPaperBroker:
             from .overnight_eod_guard import blocks_new_buy
             if blocks_new_buy(self.state, order.get("ticker")):
                 self.cancel(order, now, "UNRESOLVED_EOD_RISK_BLOCKS_BUY_FILL")
+                return None
+        from .strategy_contracts import CANDIDATES
+        gemini_orb = (
+            order["side"] == "BUY" and
+            self.state.get("account_kind") != "OVERNIGHT_PAPER" and
+            order.get("strategy_version") == CANDIDATES["intraday"])
+        if gemini_orb:
+            # Expiry is a property of the authorized signal, so enforce it
+            # before validating the quote. A stale quote after the five-minute
+            # window must cancel the order cleanly rather than raising a quote
+            # freshness error and leaving an expired BUY pending.
+            from .core import IST
+            if (not isinstance(now, datetime) or now.tzinfo is None or
+                    now.utcoffset() is None):
+                raise ValueError("ORB_FILL_CLOCK_UNVERIFIED")
+            try:
+                expires_at = datetime.fromisoformat(order["expires_at"])
+                submitted_at = datetime.fromisoformat(order["submitted_at"])
+                if (expires_at.tzinfo is None or
+                        submitted_at.tzinfo is None):
+                    raise ValueError("ORB_PAPER_SIGNAL_CLOCK_UNVERIFIED")
+                now_local = now.astimezone(IST)
+                if (expires_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST).date() != now_local.date() or
+                        submitted_at.astimezone(IST) > now_local or
+                        now_local >= expires_at.astimezone(IST)):
+                    raise ValueError("ORB_PAPER_SIGNAL_EXPIRED_OR_CLOCK_MISMATCH")
+            except (ValueError, TypeError, KeyError):
+                self.cancel(order, now, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
                 return None
         strict_intraday = self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD")
         if strict_intraday:
@@ -376,7 +446,6 @@ class LocalPaperBroker:
             from .orb_gemini import (
                 entry_quote as orb_quote, risk_room as orb_room)
             from .market_session_runtime import current_window
-            from .market_scanner import session as nse_session
             root = self.settings.get("session_root", ".")
             now_local = now.astimezone(IST)
             proof = current_window(now_local.date(), root=root, now=now_local)
@@ -597,6 +666,7 @@ class LocalPaperBroker:
         # All values below are from this locked PAPER ledger and are written
         # in the same atomic journal update as the simulated fill.
         stage5_reservation_record = {}
+        stage5_original_sell_context = {}
         if order["side"] == "BUY":
             position = self.position(order["ticker"])
             if position is not None and position["signal_id"] != order["signal_id"]:
@@ -778,6 +848,36 @@ class LocalPaperBroker:
             if position is None or position["quantity"] < qty:
                 self.cancel(order, now, "HOLDING_UNAVAILABLE")
                 return None
+            # Capture the original exit plan and pre-SELL position BEFORE
+            # any quantity/basis/trailing mutation. A historical verifier
+            # must not infer this policy state from an end-of-day holding.
+            exit_before = {
+                "at": now.isoformat(),
+                "order_id": order["id"],
+                "ticker": order["ticker"],
+                "reason": order.get("reason"),
+                "submitted_at": order.get("submitted_at"),
+                "strategy_version": order.get("strategy_version"),
+                "exit_plan": order.get("exit_plan"),
+                "position_opened_at": position.get("opened_at"),
+                "position_quantity_before": position["quantity"],
+                "position_strategy_version": position.get("strategy_version"),
+                "position_exit_mode": position.get("exit_mode"),
+                "position_stop_inr": position.get("stop_inr"),
+                "position_trailing_stop_inr": position.get("trailing_stop_inr"),
+                "position_catastrophe_stop_inr": position.get(
+                    "catastrophe_stop_inr"),
+                "position_target_inr": position.get("target_inr"),
+                "position_high_water_inr": position.get("high_water_inr"),
+                "position_initial_fill_inr": position.get("initial_fill_inr"),
+                "position_entry_fees_inr": position.get("entry_fees_inr"),
+                "position_average_cost_inr": position.get("average_cost_inr"),
+            }
+            stage5_original_sell_context = {
+                "stage5_original_pre_sell_policy": exit_before,
+                "stage5_original_pre_sell_policy_sha256":
+                    self._proof_sha256(exit_before),
+            }
             # Validate historical entry provenance BEFORE financial
             # accounting changes. A malformed opening clock cannot leave
             # a partially mutated paper ledger behind.
@@ -901,6 +1001,7 @@ class LocalPaperBroker:
                     quote_provider=quote["provider"], quote_at=quote["time"],
                     **book_record,
                     **stage5_reservation_record,
+                    **stage5_original_sell_context,
                     **({"stage5_execution_fee_policy": order[
                         "stage5_execution_fee_policy"]} if order.get(
                             "stage5_execution_fee_policy") else {}),
