@@ -322,6 +322,7 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
           Live coverage is unavailable while the market is closed.</small>
       </div>
     </section>
+    <LivePnLStrip data={data} />
     <section className="strategy-lanes" aria-label="Trading strategy workspaces">
       <button className="strategy-lane intraday" onClick={() => onNavigate('trading')}>
         <span className="strategy-lane-icon">⌁</span><span className="strategy-lane-body">
@@ -342,7 +343,6 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
         </span><span className="strategy-arrow" aria-hidden="true">↗</span>
       </button>
     </section>
-    <LivePnLStrip data={data} />
     <div className="metric-grid">
       <Metric label="Portfolio value" value={inr(data.summary.portfolio_value_inr)}
         note={data.summary.ledger_started ? (data.summary.portfolio_value_inr == null ? 'Fresh quote needed' : 'Marked paper account') : 'Paper ledger not started'} accent="teal" />
