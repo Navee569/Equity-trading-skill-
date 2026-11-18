@@ -14,6 +14,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from .core import IST
+from .nse_public_urls import NSE_ARCHIVE_HOSTS
 from . import bse_insiders
 
 PAGE = "https://www.nseindia.com/companies-listing/corporate-filings-insider-trading"
@@ -70,7 +71,7 @@ def _symbol(s):
 
 def _official_xml(url):
     p = urllib.parse.urlsplit(str(url or ""))
-    if p.scheme != "https" or p.hostname != HOST or not p.path.startswith("/corporate/xbrl/") \
+    if p.scheme != "https" or p.hostname not in NSE_ARCHIVE_HOSTS or not p.path.startswith("/corporate/xbrl/") \
             or not re.fullmatch(r"[A-Za-z0-9_.-]+\.xml", p.path.rsplit("/", 1)[-1]) or p.query or p.fragment:
         raise InsiderError("filing has no safe official NSE XBRL URL")
     return p.geturl()
@@ -78,7 +79,7 @@ def _official_xml(url):
 
 def _official_view(url):
     p = urllib.parse.urlsplit(str(url or ""))
-    if p.scheme == "https" and p.hostname == HOST and p.path.startswith("/corporate/ixbrl/") \
+    if p.scheme == "https" and p.hostname in NSE_ARCHIVE_HOSTS and p.path.startswith("/corporate/ixbrl/") \
             and re.fullmatch(r"[A-Za-z0-9_.-]+\.html?", p.path.rsplit("/", 1)[-1]) and not p.query:
         return p.geturl()
     return None
@@ -112,7 +113,8 @@ class Fetcher:
             "Accept": "application/json, application/xml, */*", "Referer": PAGE})
         try:
             with self.opener.open(req, timeout=self.timeout) as response:
-                if urllib.parse.urlsplit(response.geturl()).hostname not in ("www.nseindia.com", "nsearchives.nseindia.com"):
+                from .nse_public_urls import same_nse_resource
+                if not same_nse_resource(url, response.geturl()):
                     raise InsiderError("NSE insider request redirected outside the exchange")
                 body = response.read(limit + 1)
         except (OSError, TimeoutError) as exc:

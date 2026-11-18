@@ -122,6 +122,8 @@ function Nifty500Funnel({data}: {data:Snapshot}) {
           <FunnelStage label="Next-session entry verified" value={funnel?.next_session_execution_verified_count}/>
         </div>
         <p className="hint">Research: {funnel?.as_of || 'not available'} · Captured {time(funnel?.captured_at)}.
+          {' '}Strategy result: {readable(funnel?.report_status)}.
+          {' '}Ranking evidence: {readable(funnel?.ranking_evidence_status)}.
           {' '}Unusable source rows: {count(funnel?.history_excluded_count)}.
           {' '}Trading authorization: <strong>Not established by screening</strong>.</p>
         {funnel?.top25?.length ? <div className="comparison-top25" aria-label={TITLES[horizon]+' original top 25'}>

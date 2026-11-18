@@ -28,7 +28,8 @@ from . import insider_tracker as insiders
 from . import news_monitor as news
 
 
-OFFICIAL = frozenset({"www.nseindia.com", "nsearchives.nseindia.com"})
+from .nse_public_urls import NSE_PUBLIC_HOSTS, same_nse_resource
+OFFICIAL = NSE_PUBLIC_HOSTS
 INDEX_PAGE = "https://www.nseindia.com/market-data/live-market-indices"
 INDEX_API = "https://www.nseindia.com/api/allIndices"
 QUOTE_API = "https://www.nseindia.com/api/quote-equity?symbol={}"
@@ -162,7 +163,7 @@ class NseIndexReader:
             "Accept": "application/json, text/html, */*", "Referer": INDEX_PAGE})
         try:
             with self.opener.open(req, timeout=self.timeout) as response:
-                if not _safe_url(response.geturl(), official=True):
+                if not same_nse_resource(url, response.geturl()):
                     raise ContextError("NSE index source redirected outside the exchange")
                 body = response.read(2_000_001)
         except (OSError, TimeoutError) as exc:

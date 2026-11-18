@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import stat
+from copy import deepcopy
 from .core import IST
 from .strategy_contracts import LEGACY, CANDIDATES
 from .gemini_stage5_observer import observe
@@ -46,8 +47,45 @@ def _read(path):
     return doc, hashlib.sha256(data).hexdigest()
 
 
+def _observed_sectors(positions, root, clock):
+    """Current observation labels only; never rewrite entry-time evidence."""
+    rows = deepcopy(positions)
+    missing = [p for p in rows if not isinstance(p.get("sector"), str) or len(p["sector"]) < 2]
+    if not missing:
+        return rows
+    from .nifty500_universe import current_nifty500_master, STATE_PATH, OFFICIAL_URLS
+    try:
+        doc, digest = _read(Path(root) / STATE_PATH)
+        members = current_nifty500_master(root, now=clock)
+        fetched = datetime.fromisoformat(doc["fetched_at"])
+        industries = doc["industry_names"]
+        if (doc.get("source") not in OFFICIAL_URLS or doc.get("constituents") != members or
+                fetched.tzinfo is None or fetched.utcoffset() is None or
+                fetched.astimezone(IST).date() != clock.astimezone(IST).date() or fetched > clock or
+                not isinstance(industries, dict) or set(industries) != set(members) or
+                any(not isinstance(v, str) or not 2 <= len(v) <= 100 or
+                    any(ord(c) < 32 for c in v) for v in industries.values())):
+            raise CaptureError("CURRENT_OBSERVATION_SECTOR_SOURCE_INVALID")
+        for position in missing:
+            ticker = position.get("ticker")
+            if ticker not in industries:
+                raise CaptureError("CURRENT_OBSERVATION_SECTOR_NOT_MAPPED")
+            position["sector"] = industries[ticker]
+            position["sector_observation_provenance"] = {
+                "scope": "CURRENT_OFFICIAL_INDUSTRY_NOT_HISTORICAL_ENTRY_SECTOR",
+                "source": doc["source"], "source_cache_sha256": digest,
+                "source_fetched_at": doc["fetched_at"], "observed_at": clock.isoformat(),
+                "historical_entry_sector_verified": False,
+            }
+        return rows
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        if isinstance(exc, CaptureError):
+            raise
+        raise CaptureError("CURRENT_OBSERVATION_SECTOR_UNAVAILABLE") from exc
+
+
 def capture(manifest, *, previous=None, now=None,
-            include_replay_journals=False):
+            include_replay_journals=False, classification_roots=None):
     if (not isinstance(manifest, dict) or
             set(manifest) != {"mode","capital_inr","sleeves_inr","accounts"} or
             manifest["mode"] != "PAPER_ONLY"):
@@ -97,6 +135,11 @@ def capture(manifest, *, previous=None, now=None,
             sanitized[label][horizon] = {k:original[k] for k in keep} | {
                 "mode":"PAPER_ONLY", "orders_possible":False,
                 "active_strategy_version":names[horizon]}
+            if classification_roots is not None:
+                if not isinstance(classification_roots, dict) or set(classification_roots) != set(VERSIONS):
+                    raise CaptureError("TWO_EXPLICIT_OBSERVATION_CLASSIFICATION_ROOTS_REQUIRED")
+                sanitized[label][horizon]["positions"] = _observed_sectors(
+                    original["positions"], classification_roots[label], clock)
             hashes[label][horizon]=digest
             if horizon == "positional":
                 try:

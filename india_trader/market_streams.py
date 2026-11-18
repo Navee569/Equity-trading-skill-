@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import math
+import re
 import time as clock_time
 from threading import Event, Thread
 
@@ -172,15 +173,18 @@ class ReadOnlyStreamSupervisor:
         self._had_quote = False
         self._active_provider = None
 
-    def _status(self, provider, status, reason=None):
+    def _status(self, provider, status, reason=None, *, diagnostics=None):
         if status == "CONNECTED":
             self._connected.set()
         event = {"at": _clock(self.now).isoformat(), "kind": "stream_status",
                  "provider": provider, "status": status}
         if reason:
             event["reason"] = reason
-        self.manager._audit(event)
+        if diagnostics:
+            event.update(diagnostics)
+        # Revoke executable cache state before advisory disk IO can block.
         self.on_status(event)
+        self.manager._audit(event)
 
     def _message(self, provider, message, identities):
         if self._active_provider not in (None, provider):
@@ -210,8 +214,21 @@ class ReadOnlyStreamSupervisor:
         reason = "AUTH" if code in (401, 403, "401", "403") else \
                  "RATE_LIMIT" if code in (429, "429") else "SOCKET_ERROR"
         self.manager.health.record(provider, "FAILED", _clock(self.now), reason)
-        self._status(provider, "DISCONNECTED", reason)
         self._disconnected.set()
+        # Never persist exception text, authorization URIs, headers or tokens.
+        diagnostics = {"error_type": type(error).__name__[:64]}
+        if type(code) is int and 100 <= code <= 599 or (
+                isinstance(code, str) and re.fullmatch(r"[1-5][0-9]{2}", code)):
+            diagnostics["http_status"] = int(code)
+        if isinstance(error, dict):
+            candidates = [error.get("code"), error.get("errorCode")]
+            candidates += [row.get("errorCode") for row in error.get("errors", [])[:5]
+                           if isinstance(row, dict)] if isinstance(error.get("errors"), list) else []
+            codes = sorted({value for value in candidates if isinstance(value, str)
+                            and re.fullmatch(r"UDAPI[0-9]{3,8}", value)})
+            if codes:
+                diagnostics["provider_error_codes"] = codes
+        self._status(provider, "DISCONNECTED", reason, diagnostics=diagnostics)
 
     def _socket_closed(self, provider):
         if self._active_provider == provider:

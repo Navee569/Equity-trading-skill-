@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 
 from .budget_manager import ticker as canonical_ticker
 from .core import DataError, IST
+from .nse_public_urls import NSE_ARCHIVE_HOSTS
 from .nifty500_universe import load_nifty500_master
 
 
@@ -83,7 +84,7 @@ def _cutoff(value):
 
 def _url(url):
     p = urllib.parse.urlsplit(str(url))
-    if (p.scheme != "https" or p.hostname != "nsearchives.nseindia.com" or
+    if (p.scheme != "https" or p.hostname not in NSE_ARCHIVE_HOSTS or
             not p.path.startswith("/corporate/xbrl/") or not p.path.lower().endswith(".xml") or
             not re.fullmatch(r"[A-Za-z0-9_.-]+", p.path.rsplit("/", 1)[-1])):
         raise EarningsError("filing has no usable official NSE XBRL URL")
@@ -92,7 +93,7 @@ def _url(url):
 
 def _attachment(url):
     p = urllib.parse.urlsplit(str(url or ""))
-    if p.scheme == "https" and p.hostname == "nsearchives.nseindia.com" and \
+    if p.scheme == "https" and p.hostname in NSE_ARCHIVE_HOSTS and \
             p.path.startswith("/corporate/") and not p.path.endswith("/null") and \
             p.path.lower().endswith((".pdf", ".html", ".htm")):
         return p.geturl()
@@ -131,7 +132,8 @@ class Fetcher:
                         if "corporate-announcements" in url else PAGE if "integrated" in url else OLD_PAGE)})
         try:
             with self.opener.open(req, timeout=self.timeout) as response:
-                if urllib.parse.urlsplit(response.geturl()).hostname not in ("www.nseindia.com", "nsearchives.nseindia.com"):
+                from .nse_public_urls import same_nse_resource
+                if not same_nse_resource(url, response.geturl()):
                     raise EarningsError("NSE filing request redirected outside the exchange")
                 data = response.read(limit + 1)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:

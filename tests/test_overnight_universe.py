@@ -160,6 +160,8 @@ class UniversePassTests(unittest.TestCase):
             self.assertEqual(saved_path.read_bytes(), original_bytes)
             attempt = json.loads((saved_path.parent /
                                   'swing-latest-attempt.json').read_text())
+            self.assertIs(attempt['orders_possible'], False)
+            self.assertIs(attempt['paper_only'], True)
             self.assertEqual(attempt['requested_session'], '2026-11-03')
             self.assertEqual(attempt['status'], 'BLOCKED')
             self.assertEqual(attempt['benchmark_error_category'], 'FeedUnavailable')

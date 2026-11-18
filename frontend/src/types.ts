@@ -574,6 +574,7 @@ export interface NiftyScreenFunnel {
   status:string;horizon:ComparisonHorizon;
   as_of?:string|null;captured_at?:string|null;
   report_status?:string|null;
+  ranking_evidence_status?:string;
   official_nifty500_count?:number|null;
   history_available_count?:number|null;
   history_excluded_count?:number|null;

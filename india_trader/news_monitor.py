@@ -180,8 +180,8 @@ class Fetcher:
         try:
             req = urllib.request.Request(url, headers=HEADERS)
             with urllib.request.urlopen(req, timeout=self.timeout) as response:
-                if urllib.parse.urlsplit(url).hostname in ("www.nseindia.com", "nsearchives.nseindia.com") and \
-                        urllib.parse.urlsplit(response.geturl()).hostname not in ("www.nseindia.com", "nsearchives.nseindia.com"):
+                from .nse_public_urls import NSE_PUBLIC_HOSTS, same_nse_resource
+                if urllib.parse.urlsplit(url).hostname in NSE_PUBLIC_HOSTS and not same_nse_resource(url, response.geturl()):
                     raise NewsError("NSE feed redirected outside the exchange")
                 data = response.read(MAX_FEED + 1)
                 if len(data) > MAX_FEED:

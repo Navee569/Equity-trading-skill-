@@ -58,6 +58,42 @@ class FakeManager:
 
 
 class MarketEngineTests(unittest.TestCase):
+    def test_live_detail_uses_decision_clock_after_requests_and_counts_verification(self):
+        later = NOW + timedelta(seconds=20)
+        class DecisionClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return later
+        engine = self._engine()
+        engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS'}
+        with patch('india_trader.market_engine.datetime', DecisionClock), patch('india_trader.market_engine.evaluate_entry', return_value={'status': 'NOT_TRIGGERED'}) as evaluate:
+            result = engine._detail(NOW, live=True)
+        self.assertEqual(evaluate.call_args.args[1], later)
+        self.assertEqual(engine.state['candidates']['RELIANCE.NS']['last_verified_at'], later.isoformat())
+        self.assertEqual(result['verified_live'], 1)
+        self.assertEqual(engine.state['signals'], [])
+
+    def test_failed_detail_does_not_count_malformed_historical_verification(self):
+        engine = self._engine(FakeManager(fail=True))
+        engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS', 'last_verified_at': 'invalid'}
+        result = engine._detail(NOW)
+        self.assertEqual(result['verified_live'], 0)
+        self.assertEqual(engine.state['signals'], [])
+
+    def test_explicit_replay_clock_does_not_advance_with_wall_clock(self):
+        later = NOW + timedelta(days=20)
+        class DecisionClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return later
+        engine = self._engine()
+        engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS'}
+        with patch('india_trader.market_engine.datetime', DecisionClock), patch('india_trader.market_engine.evaluate_entry', return_value={'status': 'NOT_TRIGGERED'}) as evaluate:
+            result = engine._detail(NOW)
+        self.assertEqual(evaluate.call_args.args[1], NOW)
+        self.assertEqual(result['verified_live'], 1)
+        self.assertEqual(engine.state['signals'], [])
+
     def test_verified_gemini_no_breakout_is_not_a_feed_outage(self):
         from india_trader.strategy_contracts import CANDIDATES
         from india_trader.orb_gemini import ORBGeminiError

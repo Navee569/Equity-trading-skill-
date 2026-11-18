@@ -57,6 +57,7 @@ def _save_research_attempt(report_path, report, day, now):
     always uses the current in-memory report and never this preserved file.
     """
     attempt = {
+        'mode': 'PAPER_ONLY', 'paper_only': True, 'orders_possible': False,
         'requested_session': day.isoformat(),
         'attempted_at': now.isoformat(),
         'status': report.get('status'),

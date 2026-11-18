@@ -271,3 +271,17 @@ def test_constant_paper_series_returns_undefined_sharpe_not_infinity():
     assert r["calmar_zero_cash_rate"] is None
     assert r["max_drawdown_pct"]==0.
     assert all(not isinstance(v,float) or math.isfinite(v) for v in r.values())
+
+
+def test_legacy_risk_off_ranking_count_is_not_labeled_price_history_outage():
+    report = _overnight_research()
+    report['status'] = 'RISK_OFF'
+    report.pop('ranked_top25')
+    result = research_funnel(report, 'swing', now=NOW)
+    assert result['status'] == 'RANKING_NOT_RECORDED'
+    assert result['report_status'] == 'RISK_OFF'
+    assert result['ranking_evidence_status'] == 'NOT_RECORDED'
+    assert result['history_available_count'] == 500
+    assert result['top25_count'] is None
+    assert result['top25'] == []
+    assert result['trading_entry_allowed_from_funnel'] is False

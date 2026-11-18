@@ -167,3 +167,48 @@ def test_f12_hardlink_cannot_double_count_one_account(tmp_path):
     manifest["accounts"]["gemini"]["swing"]=str(alias)
     with pytest.raises(CaptureError,match="SIX_UNIQUE_LEDGER_PATHS"):
         capture(manifest)
+
+
+def test_current_sector_projection_preserves_original_entry_and_journal(tmp_path, monkeypatch):
+    from datetime import datetime
+    from india_trader.core import IST
+    from india_trader.nifty500_universe import STATE_PATH, OFFICIAL_URLS
+    import india_trader.nifty500_universe as index
+    manifest, _ = _inputs(tmp_path)
+    path = manifest['accounts']['baseline']['swing']
+    original = json.loads(open(path).read())
+    original['positions'] = [{'ticker': 'TEST.NS', 'quantity': 1, 'strategy_version': LEGACY['swing']}]
+    original['last_marks'] = {'TEST.NS': {'price_inr': 100}}
+    open(path, 'w').write(json.dumps(original))
+    before = open(path, 'rb').read()
+    now = datetime(2026, 11, 18, 12, 0, tzinfo=IST)
+    roots = {label: tmp_path / label for label in ('baseline', 'gemini')}
+    cache = roots['baseline'] / STATE_PATH
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({'source': OFFICIAL_URLS[0], 'fetched_at': now.isoformat(), 'constituents': {'TEST.NS': 'INE000A01010'}, 'industry_names': {'TEST.NS': 'Verified test industry'}}))
+    monkeypatch.setattr(index, 'current_nifty500_master', lambda *a, **k: {'TEST.NS': 'INE000A01010'})
+    record, _ = capture(manifest, now=now, classification_roots=roots, include_replay_journals=True)
+    position = record['observations'][0]['profiles']['baseline']['swing']['positions'][0]
+    assert position['sector'] == 'Verified test industry'
+    assert position['sector_observation_provenance']['historical_entry_sector_verified'] is False
+    assert 'sector' not in record['replay_journals']['baseline']['swing']['positions'][0]
+    assert open(path, 'rb').read() == before
+    cache_doc = json.loads(cache.read_text())
+    cache_doc['fetched_at'] = '2026-11-17T12:00:00+05:30'
+    cache.write_text(json.dumps(cache_doc))
+    with pytest.raises(CaptureError, match='SECTOR_SOURCE_INVALID'):
+        capture(manifest, now=now, classification_roots=roots)
+
+
+def test_missing_sector_still_refused_without_explicit_observation_source(tmp_path):
+    from india_trader.gemini_stage5_observer import ObservationError
+    manifest, _ = _inputs(tmp_path)
+    path = manifest['accounts']['baseline']['swing']
+    doc = json.loads(open(path).read())
+    doc['positions'] = [{'ticker': 'TEST.NS', 'quantity': 1, 'strategy_version': LEGACY['swing']}]
+    doc['last_marks'] = {'TEST.NS': {'price_inr': 100}}
+    open(path, 'w').write(json.dumps(doc))
+    with pytest.raises(ObservationError, match='UNKNOWN_SECTOR'):
+        capture(manifest)
+    with pytest.raises(CaptureError):
+        capture(manifest, classification_roots={label: tmp_path / label for label in ('baseline', 'gemini')})

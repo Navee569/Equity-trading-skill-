@@ -237,16 +237,21 @@ def research_funnel(research, horizon, *, now=None):
             quality[row["ticker"]]["surveillance_verified"] is True and
             quality[row["ticker"]]["circuit_history_verified"] is True
             for row in ranked)
-    source_status=("RESEARCH_SOURCE_DATA_INCOMPLETE"
-                   if not (official and fresh and eligible is not None and
-                           complete_ranks and dated is not None and
-                           research.get("status") in (
-                               "SCANNED","RISK_OFF","DRAWDOWN_PAUSED"))
-                   else "CURRENT_ASOF_RANKING_SOURCE_REPORTED")
+    metadata_ready = (official and fresh and eligible is not None and
+                      dated is not None and research.get("status") in (
+                          "SCANNED", "RISK_OFF", "DRAWDOWN_PAUSED"))
+    # Older reports saved only a ranking count. That missing original
+    # ranking is not proof the reported price histories were unavailable.
+    source_status = (
+        "RANKING_NOT_RECORDED" if metadata_ready and count is not None and raw_top is None else
+        "CURRENT_ASOF_RANKING_SOURCE_REPORTED" if metadata_ready and complete_ranks else
+        "RESEARCH_SOURCE_DATA_INCOMPLETE")
     return {
         "status":source_status, "horizon":horizon,
         "as_of":asof, "captured_at":generated,
         "report_status":identity(research.get("status")),
+        "ranking_evidence_status": ("RECORDED" if complete_ranks else
+                                    "NOT_RECORDED" if raw_top is None else "INVALID"),
         "official_nifty500_count":total,
         "history_available_count":valid,
         "history_excluded_count":excluded,

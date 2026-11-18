@@ -48,6 +48,33 @@ def _json_state(path, limit=5_000_000):
     return doc
 
 
+def _research_attempt(path):
+    """Read only the writer's bounded diagnostics, including pre-flag records."""
+    import json
+    path = Path(path)
+    if not path.is_file():
+        return None
+    if path.is_symlink() or path.stat().st_size > 16_000:
+        raise ValueError("invalid research-attempt file")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    fields = {"requested_session", "attempted_at", "status", "as_of", "reason",
+              "benchmark_error_category", "benchmark_provider_attempts", "universe_coverage"}
+    if (not isinstance(doc, dict) or not fields <= set(doc) or
+            set(doc) - fields - {"mode", "paper_only", "orders_possible"} or
+            doc.get("orders_possible", False) is not False or
+            doc.get("paper_only", True) is not True or doc.get("mode", "PAPER_ONLY") != "PAPER_ONLY" or
+            not isinstance(doc.get("status"), str) or len(doc["status"]) > 100 or
+            not isinstance(doc.get("benchmark_provider_attempts"), list) or
+            doc.get("universe_coverage") is not None and not isinstance(doc["universe_coverage"], dict) or
+            _clock(doc.get("attempted_at")) is None):
+        raise ValueError("invalid research-attempt diagnostics")
+    from datetime import date
+    date.fromisoformat(doc["requested_session"])
+    if doc["as_of"] is not None:
+        date.fromisoformat(doc["as_of"])
+    return doc
+
+
 def snapshot(root, now=None):
     root = Path(root)
     from .paper_portfolios import recover_transition
@@ -243,14 +270,20 @@ def snapshot(root, now=None):
             continue
         try:
             overnight_account = overnight_overview(root, strategy)
-            saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
-                                2_000_000)
-            saved = saved or {}
+            try:
+                saved = _json_state(root / "trader/state/overnight/research" / (strategy + ".json"),
+                                    2_000_000) or {}
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                errors.append(strategy + " research: " + type(exc).__name__)
+                saved = {"status": "SOURCE_UNAVAILABLE"}
             swing_attempt = None
             if strategy == "swing":
-                swing_attempt = _json_state(
-                    root / "trader/state/overnight/research/swing-latest-attempt.json",
-                    16_000)
+                try:
+                    swing_attempt = _research_attempt(
+                        root / "trader/state/overnight/research/swing-latest-attempt.json")
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    errors.append("swing latest research attempt: " + type(exc).__name__)
+                    swing_attempt = {"status": "SOURCE_UNAVAILABLE"}
             original_ranks = saved.get("ranked")
             if isinstance(original_ranks, list):
                 ranks = original_ranks[:30]

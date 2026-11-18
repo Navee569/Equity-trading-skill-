@@ -35,7 +35,10 @@ def effective_path(root, kind):
     if custom.is_file():
         return custom
     if kind in DEFAULTS:
-        return Path(root) / DEFAULTS[kind]
+        local = Path(root) / DEFAULTS[kind]
+        # F11 data roots contain account data, not a second source tree.
+        # Use the installed source defaults without creating owner settings.
+        return local if local.is_file() else Path(__file__).resolve().parents[1] / DEFAULTS[kind]
     return None
 
 

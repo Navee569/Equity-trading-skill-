@@ -148,7 +148,8 @@ def once(study_root,output_dir,*,previous=None,now=None,
         fail("F11_TIMEZONE_AWARE_OBSERVATION_CLOCK_REQUIRED")
     snapshot, hashes=capture(
         manifest,previous=older,now=at,
-        include_replay_journals=include_replay_journals)
+        include_replay_journals=include_replay_journals,
+        classification_roots={label: root / label for label in ("baseline", "gemini")})
     # Re-read all original bytes to detect an account changed *after*
     # its own read but before finishing the last of the six accounts.
     for label,accounts in manifest["accounts"].items():

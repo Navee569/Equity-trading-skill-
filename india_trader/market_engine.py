@@ -411,7 +411,7 @@ class ContinuousMarketEngine:
                 continue
         return counts
 
-    def _detail_one(self, ticker, now):
+    def _detail_one(self, ticker, now, *, live=False):
         from .orb_gemini import ORBGeminiError
         candidate = self.state["candidates"][ticker]
         try:
@@ -435,6 +435,11 @@ class ContinuousMarketEngine:
             if not (five.get("entry_ready") and one.get("entry_ready") and
                     quote.get("entry_ready")):
                 raise EngineError("broker data did not pass all entry-readiness gates")
+            # Live requests can outlast a session-proof refresh. Evaluate new
+            # evidence at the actual decision time, never at cycle start.
+            # Explicit replay calls retain their supplied point-in-time clock.
+            if live:
+                now = datetime.now(IST)
             metrics = _metrics(five["bars"], quote)
             candidate["metrics"] = metrics
             candidate["five_minute_provider"] = five["provider"]
@@ -594,7 +599,7 @@ class ContinuousMarketEngine:
             candidate["last_error_type"] = type(exc).__name__
             return None
 
-    def _detail(self, now):
+    def _detail(self, now, *, live=False):
         tickers = sorted(ticker for ticker, candidate in self.state["candidates"].items()
                          if candidate.get("status") not in (
                              "EXPIRED_TRIGGER", "SIGNAL_ALREADY_RECORDED"))
@@ -605,16 +610,25 @@ class ContinuousMarketEngine:
         batch = [tickers[(start + i) % len(tickers)] for i in range(size)]
         self.state["detail_cursor"] = (start + size) % len(tickers)
         signals = []
+        verified = 0
         for ticker in batch:
-            signal = self._detail_one(ticker, now)
+            started = datetime.now(IST) if live else now
+            signal = self._detail_one(ticker, started, live=live)
             if signal:
                 signals.append(signal)
-        verified = sum(self.state["candidates"][s].get("last_verified_at") == now.isoformat()
-                       for s in batch)
+            stamp = self.state["candidates"][ticker].get("last_verified_at")
+            try:
+                checked = datetime.fromisoformat(stamp)
+                ended = datetime.now(IST) if live else now
+                if checked.tzinfo is not None and started <= checked <= ended:
+                    verified += 1
+            except (TypeError, ValueError):
+                pass
         return {"attempted": len(batch), "verified_live": verified,
                 "new_signals": signals, "not_attempted_this_cycle": len(tickers) - len(batch)}
 
     def cycle(self, now=None):
+        live = now is None
         now = datetime.now(IST) if now is None else now
         if not isinstance(now, datetime) or now.tzinfo is None:
             raise EngineError("market-engine clock must include a timezone")
@@ -669,7 +683,7 @@ class ContinuousMarketEngine:
         if active and now.time() < last_signal:
             detail_slot = int((now - start).total_seconds() // 60)
             if self.state["last_detail_slot"] != detail_slot:
-                detail = self._detail(now)
+                detail = self._detail(now, live=live)
                 self.state["last_detail_slot"] = detail_slot
                 self.state["last_detailed"] = {"at": now.isoformat(),
                                                "attempted": detail["attempted"],
@@ -678,12 +692,13 @@ class ContinuousMarketEngine:
                   "MONITORING" if now.time() < last_signal else "NEW_SIGNALS_CLOSED")
         last_broad = self.state.get("last_broad") or {}
         last_broad_counts = last_broad.get("counts") or {}
+        coverage_clock = datetime.now(IST) if live else now
         live_now = 0
         for candidate in self.state["candidates"].values():
             try:
                 checked = datetime.fromisoformat(candidate["last_verified_at"])
                 if active and checked.tzinfo is not None and \
-                        0 <= (now - checked).total_seconds() <= 120 and \
+                        0 <= (coverage_clock - checked).total_seconds() <= 120 and \
                         candidate.get("status") != "DATA_UNAVAILABLE":
                     live_now += 1
             except (KeyError, ValueError, TypeError):

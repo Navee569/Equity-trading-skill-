@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 
@@ -82,6 +83,24 @@ class MarketStreamTests(unittest.TestCase):
             supervisor._socket_error("UPSTOX", type("Forbidden", (), {"status_code": 403})())
             self.assertFalse(supervisor.manager.health.available("UPSTOX", NOW))
         self.assertEqual(statuses[-1]["reason"], "AUTH")
+
+    def test_error_diagnostics_keep_codes_and_revoke_before_audit_failure(self):
+        statuses = []
+        with tempfile.TemporaryDirectory() as folder:
+            supervisor = ReadOnlyStreamSupervisor(['RELIANCE.NS'], lambda _: None,
+                statuses.append, now=NOW, audit_path=Path(folder) / 'events.jsonl')
+            supervisor._active_provider = 'UPSTOX'
+            supervisor._socket_error('UPSTOX', {'status': 403, 'code': 'UDAPI100003',
+                'message': 'Bearer SECRET_TOKEN https://signed.invalid/token=SECRET_TOKEN'})
+            self.assertEqual(statuses[-1]['http_status'], 403)
+            self.assertEqual(statuses[-1]['provider_error_codes'], ['UDAPI100003'])
+            self.assertNotIn('SECRET_TOKEN', (Path(folder) / 'events.jsonl').read_text())
+            with patch.object(supervisor.manager, '_audit', side_effect=PermissionError('unavailable')):
+                with self.assertRaises(PermissionError):
+                    supervisor._socket_error('UPSTOX', {'status': 401})
+            self.assertEqual(statuses[-1]['status'], 'DISCONNECTED')
+            self.assertEqual(statuses[-1]['http_status'], 401)
+            self.assertTrue(supervisor._disconnected.is_set())
 
     def test_supervisor_switches_to_fyers_when_upstox_socket_unavailable(self):
         quotes, statuses = [], []

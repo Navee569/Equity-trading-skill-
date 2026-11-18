@@ -31,6 +31,35 @@ class DashboardFixture(unittest.TestCase):
 
 
 class DashboardTests(DashboardFixture):
+    def test_data_only_root_uses_packaged_ai_defaults_without_creating_settings(self):
+        shutil.rmtree(self.root / 'examples')
+        config = load_settings(self.root, 'ai')
+        self.assertTrue(config['analysts'])
+        self.assertFalse((self.root / 'trader/settings/ai_committee.json').exists())
+
+    def test_legacy_attempt_and_malformed_diagnostics_do_not_hide_swing_account(self):
+        from india_trader.overnight_paper import initialize, _path
+        now = datetime(2026, 11, 18, 12, 0, tzinfo=IST)
+        initialize(self.root, 'swing', 35000, now=now)
+        ledger = _path(self.root, 'swing')
+        before = ledger.read_bytes()
+        path = self.root / 'trader/state/overnight/research/swing-latest-attempt.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic = {'requested_session': '2026-11-17', 'attempted_at': now.isoformat(), 'status': 'BLOCKED', 'as_of': None, 'reason': 'BENCHMARK_UNAVAILABLE', 'benchmark_error_category': 'FeedUnavailable', 'benchmark_provider_attempts': [], 'universe_coverage': None}
+        path.write_text(json.dumps(diagnostic))
+        view = snapshot(self.root, now)
+        self.assertEqual(view['overnight']['swing']['status'], 'ACTIVE')
+        self.assertEqual(view['overnight']['swing']['last_research_attempt']['reason'], 'BENCHMARK_UNAVAILABLE')
+        diagnostic['orders_possible'] = True
+        path.write_text(json.dumps(diagnostic))
+        view = snapshot(self.root, now)
+        self.assertEqual(view['overnight']['swing']['status'], 'ACTIVE')
+        self.assertEqual(view['overnight']['swing']['last_research_attempt']['status'], 'SOURCE_UNAVAILABLE')
+        self.assertTrue(any('latest research attempt' in x for x in view['health']['errors']))
+        (path.parent / 'swing.json').write_text('{invalid')
+        self.assertEqual(snapshot(self.root, now)['overnight']['swing']['status'], 'ACTIVE')
+        self.assertEqual(ledger.read_bytes(), before)
+
     def test_missing_live_session_proof_is_not_labeled_market_closed(self):
         now = datetime(2026, 11, 11, 12, 25, tzinfo=IST)
         with patch("india_trader.web_dashboard.trading_day", return_value=(
