@@ -157,7 +157,8 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
     active, legacy = {}, {}
     for pos in positions:
         if not isinstance(pos, dict) or type(pos.get("quantity")) is not int or (
-                pos["quantity"] < 1 or pos["ticker"] in active or
+                pos["quantity"] < 1 or not isinstance(pos.get("ticker"), str) or
+                not pos["ticker"].strip() or pos["ticker"] in active or
                 pos["ticker"] in legacy):
             raise MomentumError("INVALID_POSITION_RECORD")
         if pos.get("strategy_version") == PROFILE:
@@ -166,12 +167,14 @@ def allocate(as_of, members, histories, index_bars, eligibility, positions,
             legacy[pos["ticker"]] = pos
     cash = Decimal(str(_number(cash_inr)))
     reserved = Decimal(str(_number(reserved_cash)))
-    if reserved > cash or cash < 0:
+    if reserved < 0 or reserved > cash or cash < 0:
         raise MomentumError("CASH_RESERVATIONS_UNRECONCILED")
     # The EOD price of *every* holding must be present; do not value legacy
     # positions at their acquisition prices, especially during risk-off.
     marks = {p["ticker"]: Decimal(str(_number(p["verified_close"])))
              for p in positions}
+    if any(mark <= 0 for mark in marks.values()):
+        raise MomentumError("INVALID_PORTFOLIO_MARK")
     equity = cash + sum(marks[p["ticker"]] * p["quantity"] for p in positions)
     count = slots_for(equity)
     keep_rank = 25 if count == 5 else 40

@@ -75,6 +75,23 @@ class MomentumMathTest(unittest.TestCase):
         with self.assertRaises(MomentumError):
             rank(DAY, names, data, flags)
 
+    def test_invalid_reserved_cash_blocks_research_before_new_buy(self):
+        names, data, flags = fixture()
+        for reserved in (-1, 100001):
+            with self.subTest(reserved=reserved):
+                with self.assertRaisesRegex(MomentumError, "CASH_RESERVATIONS_UNRECONCILED"):
+                    allocate(DAY, names, data, bars(.001), flags, [], 100000,
+                             reserved_cash=reserved)
+
+    def test_nonpositive_legacy_mark_cannot_create_false_exposure_room(self):
+        names, data, flags = fixture()
+        for mark in (0, -100):
+            with self.subTest(mark=mark):
+                held = [{"ticker": "LEGACY.NS", "quantity": 10,
+                         "sector": "LEGACY", "verified_close": mark}]
+                with self.assertRaisesRegex(MomentumError, "INVALID_PORTFOLIO_MARK"):
+                    allocate(DAY, names, data, bars(.001), flags, held, 100000)
+
     def test_target_free_sector_limit_and_new_buy(self):
         names, data, flags = fixture()
         plan = allocate(DAY, names, data, bars(.001), flags, [], 100000)

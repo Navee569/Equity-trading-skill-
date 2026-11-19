@@ -288,6 +288,8 @@ def main(argv=None):
                                      "NSE_PUBLIC": True, "YAHOO_UNOFFICIAL": True},
                       "health_this_process": provider_health(),
                       "audit_path": str(DEFAULT_AUDIT),
+                      "audit_segments_path": str(DEFAULT_AUDIT) + ".parts",
+                      "audit_format": "LEGACY_JSONL_AND_PROCESS_SEGMENTS",
                       "live_connectivity": "NOT_CHECKED", "orders_possible": False}
         elif args.cmd == "orb":
             rows, source = load_bars(args)

@@ -6,6 +6,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from india_trader.provider_audit import read as read_provider_audit
 from india_trader.core import DataError, IST
 from india_trader.market_streams import (ReadOnlyStreamSupervisor,
                                          parse_fyers_message, parse_upstox_message)
@@ -94,7 +95,7 @@ class MarketStreamTests(unittest.TestCase):
                 'message': 'Bearer SECRET_TOKEN https://signed.invalid/token=SECRET_TOKEN'})
             self.assertEqual(statuses[-1]['http_status'], 403)
             self.assertEqual(statuses[-1]['provider_error_codes'], ['UDAPI100003'])
-            self.assertNotIn('SECRET_TOKEN', (Path(folder) / 'events.jsonl').read_text())
+            self.assertNotIn('SECRET_TOKEN', json.dumps(read_provider_audit(Path(folder) / 'events.jsonl').events))
             with patch.object(supervisor.manager, '_audit', side_effect=PermissionError('unavailable')):
                 with self.assertRaises(PermissionError):
                     supervisor._socket_error('UPSTOX', {'status': 401})
@@ -126,7 +127,7 @@ class MarketStreamTests(unittest.TestCase):
             self.assertEqual(quotes[0]["provider"], "FYERS")
             self.assertTrue(any(row["provider"] == "UPSTOX" and row["status"] == "UNAVAILABLE"
                                 for row in statuses))
-            self.assertIn("provider_selected", (Path(folder) / "events.jsonl").read_text())
+            self.assertIn("provider_selected", json.dumps(read_provider_audit(Path(folder) / "events.jsonl").events))
 
 
 if __name__ == "__main__":

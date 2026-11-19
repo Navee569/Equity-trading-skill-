@@ -11,6 +11,7 @@ from unittest.mock import patch
 import urllib.error
 
 from tests.nifty500_fixture import allow_synthetic_nifty500
+from india_trader.provider_audit import read as read_provider_audit
 from india_trader.ai_committee import AICommittee, load_config as ai_config
 from india_trader.ai_provider import AIProviderError, CodexCLIAdapter
 from india_trader.deployment import _record, connect
@@ -81,7 +82,7 @@ class FailureDrills(unittest.TestCase):
                                                    compose_dir=self.root / "missing")
                 self.assertEqual(raised.exception.attempts[0]["reason"], "AUTH")
                 self.assertEqual(status["upstox"]["auth_status"], "AUTH_FAILED")
-                self.assertNotIn("private-dummy-token", audit.read_text(encoding="utf-8"))
+                self.assertNotIn("private-dummy-token", json.dumps(read_provider_audit(audit).events))
                 self.assertNotIn("private-dummy-token", json.dumps(status))
 
     def test_websocket_disconnect_clears_quote_before_fyers_handoff(self):

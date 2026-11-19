@@ -29,35 +29,33 @@ def provider_token_status(root=None, now=None, compose_dir=None):
     statuses = credential_status(base, compose_dir=compose_dir, now=now)
     audit = base / DEFAULT_AUDIT
     latest = {}
+    from .provider_audit import read
+    omitted = False
     try:
-        if audit.is_file():
-            with audit.open("rb") as stream:
-                stream.seek(0, 2)
-                stream.seek(max(0, stream.tell() - 4 * 1024 * 1024))
-                if stream.tell():
-                    stream.readline()
-                for raw in stream:
-                    if len(raw) > 8192:
-                        continue
-                    try:
-                        event = json.loads(raw)
-                        provider = str(event.get("provider", "")).lower()
-                        if provider not in statuses or event.get("kind") not in (
-                                "provider_validated", "provider_failed"):
-                            continue
-                        if event["kind"] == "provider_failed" and event.get("reason") != "AUTH":
-                            continue
-                        at = datetime.fromisoformat(event["at"])
-                        if at.tzinfo is None:
-                            continue
-                        if provider not in latest or at >= latest[provider][0]:
-                            latest[provider] = (at, event["kind"])
-                    except (ValueError, TypeError, KeyError, UnicodeError):
-                        continue
+        history = read(audit)
+        omitted = history.files_omitted
+        for event in history.events:
+            try:
+                provider = str(event.get("provider", "")).lower()
+                if provider not in statuses or event.get("kind") not in (
+                        "provider_validated", "provider_failed"):
+                    continue
+                if event["kind"] == "provider_failed" and event.get("reason") != "AUTH":
+                    continue
+                at = datetime.fromisoformat(event["at"])
+                if at.tzinfo is None:
+                    continue
+                if provider not in latest or at >= latest[provider][0]:
+                    latest[provider] = (at, event["kind"])
+            except (ValueError, TypeError, KeyError, UnicodeError):
+                continue
     except OSError:
-        pass
+        latest = {}
+    if omitted:
+        latest = {}  # An unread worker could contain a more recent rejection.
     for provider, status in statuses.items():
         observation = latest.get(provider)
+        status["audit_sources_omitted"] = omitted
         if not status["configured"] or status["status"] == "EXPIRED":
             observation = None
         if observation and status["source"] == "dashboard":
@@ -275,24 +273,17 @@ class MarketDataManager:
         self.status_health = ProviderHealth()
         self.daily_health = ProviderHealth()
         self.last_source = {}
+        self._stream_validation_at = {}
         self.last_candle = {}
         self.status_cache = {}
         self._nse_daily_index = {}
         self._restore_sources()
 
     def _restore_sources(self):
-        if self.audit_path is None or not self.audit_path.is_file():
+        if self.audit_path is None:
             return
-        # Read only a bounded tail. A truncated first line is safely ignored.
-        with self.audit_path.open("rb") as stream:
-            size = stream.seek(0, 2)
-            stream.seek(max(0, size - 4 * 1024 * 1024))
-            chunk = stream.read().decode("utf-8", errors="replace")
-        for line in chunk.splitlines():
-            try:
-                event = json.loads(line)
-            except (TypeError, ValueError):
-                continue
+        from .provider_audit import read
+        for event in read(self.audit_path).events:
             if isinstance(event, dict) and event.get("kind") in ("provider_selected", "provider_switch") and \
                     event.get("to") in PROVIDER_ORDER and isinstance(event.get("ticker"), str):
                 capability = event.get("capability", "candles")
@@ -309,9 +300,8 @@ class MarketDataManager:
     def _audit(self, event):
         if self.audit_path is None:
             return
-        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.audit_path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
+        from .provider_audit import append
+        append(self.audit_path, event)
 
     def entry_provider_status(self, now=None):
         """Only providers with a credential that has not expired may be probed."""
@@ -326,8 +316,18 @@ class MarketDataManager:
     def _selected(self, ticker, provider, now, quality=None, capability="candles"):
         previous = self.last_source.get((ticker, capability))
         if provider in ("UPSTOX", "FYERS"):
-            self._audit({"at": now.isoformat(), "kind": "provider_validated",
-                         "provider": provider, "capability": capability})
+            last = self._stream_validation_at.get(provider)
+            # This advisory heartbeat contains no ticker, quote or price.
+            # Do not fsync the identical provider status for every Full-feed
+            # instrument tick. Source changes below remain individually logged;
+            # quote callbacks and protective journaling are unchanged.
+            emit = (capability != "stream" or last is None or
+                    not 0 <= (now - last).total_seconds() < 1)
+            if emit:
+                self._audit({"at": now.isoformat(), "kind": "provider_validated",
+                             "provider": provider, "capability": capability})
+                if capability == "stream":
+                    self._stream_validation_at[provider] = now
         if previous != provider:
             event = {"at": now.isoformat(), "kind": "provider_selected" if previous is None
                      else "provider_switch", "ticker": ticker, "from": previous, "to": provider,

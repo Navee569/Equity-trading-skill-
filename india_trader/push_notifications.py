@@ -236,33 +236,23 @@ def collect_events(root, now=None):
         if event:
             result.append(event)
     audit = root / "trader/state/data-provider-events.jsonl"
-    if audit.is_file():
-        with audit.open("rb") as stream:
-            size = stream.seek(0, 2)
-            stream.seek(max(0, size - 200_000))
-            tail = stream.read().decode("utf-8", errors="replace")
-        for line in tail.splitlines()[-200:]:
-            try:
-                row = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(row, dict):
-                continue
-            provider = row.get("provider") if row.get("kind") == "provider_failed" else row.get("to")
-            if provider not in ("UPSTOX", "FYERS", "NSE", "YAHOO"):
-                continue
-            if row.get("kind") == "provider_switch":
-                kind, title = "PROVIDER_SWITCH", "Paper data provider changed"
-            elif row.get("kind") == "provider_failed" and row.get("reason") == "AUTH":
-                kind, title = "TOKEN_PROBLEM", "Paper data credential needs attention"
-            else:
-                continue
-            identity = json.dumps([kind, row.get("at"), provider, row.get("ticker"),
-                                   row.get("capability")])
-            event = _event(kind, identity, row.get("at"), title,
-                           f"{provider} data needs review. New paper entries require fresh verified data.", now)
-            if event:
-                result.append(event)
+    from .provider_audit import read as read_provider_audit
+    for row in read_provider_audit(audit, max_bytes=200_000).events[-200:]:
+        provider = row.get("provider") if row.get("kind") == "provider_failed" else row.get("to")
+        if provider not in ("UPSTOX", "FYERS", "NSE", "YAHOO"):
+            continue
+        if row.get("kind") == "provider_switch":
+            kind, title = "PROVIDER_SWITCH", "Paper data provider changed"
+        elif row.get("kind") == "provider_failed" and row.get("reason") == "AUTH":
+            kind, title = "TOKEN_PROBLEM", "Paper data credential needs attention"
+        else:
+            continue
+        identity = json.dumps([kind, row.get("at"), provider, row.get("ticker"),
+                               row.get("capability")])
+        event = _event(kind, identity, row.get("at"), title,
+                       f"{provider} data needs review. New paper entries require fresh verified data.", now)
+        if event:
+            result.append(event)
     cycle = paper.get("last_cycle") or {}
     if isinstance(cycle, dict) and cycle.get("exit_data_unavailable"):
         event = _event("EXIT_DATA", str(cycle.get("at")), cycle.get("at"),

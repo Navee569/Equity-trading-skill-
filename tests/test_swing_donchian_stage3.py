@@ -218,3 +218,54 @@ class EmergencySeparationTests(TestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class DonchianUnknownRiskAdmissionTests(TestCase):
+    def state_and_plan(self):
+        from copy import deepcopy
+        from india_trader.overnight_paper import DELIVERY_SCHEDULE, RISK_POLICY
+        state = {
+            "mode": "PAPER_ONLY", "orders_possible": False, "events": [],
+            "active_strategy_version": PROFILE, "overnight_strategy": "swing",
+            "swing_drawdown_last_as_of": "2026-11-17", "positions": [],
+            "orders": [], "cash_inr": 100000,
+            "overnight_cost_schedule": deepcopy(DELIVERY_SCHEDULE),
+            "overnight_risk_policy": deepcopy(RISK_POLICY), "last_marks": {},
+        }
+        plan = {"ticker": "NEW.NS", "strategy_version": PROFILE,
+                "sector": "NEW", "source_date": "2026-11-17",
+                "reference_close": 1000, "atr14": 5}
+        quote = {"bid": 999, "ask": 1000, "price": 1000,
+                 "time": "2026-11-18T09:22:00+05:30"}
+        return state, plan, quote
+
+    def test_missing_or_nonpositive_held_risk_cannot_authorize_new_buy(self):
+        from india_trader.swing_donchian_entry import sizing, DonchianEntryError
+        from india_trader.auto_paper_broker import LocalPaperBroker
+        for risk in (None, 0, -10):
+            with self.subTest(risk=risk):
+                state, plan, quote = self.state_and_plan()
+                held = {"ticker": "OLD.NS", "quantity": 10,
+                        "strategy_version": PROFILE, "sector": "OTHER",
+                        "average_cost_inr": 1000, "stop_inr": 950}
+                if risk is not None:
+                    held["initial_risk_inr"] = risk
+                state["positions"] = [held]
+                state["last_marks"]["OLD.NS"] = {
+                    "as_of": "2026-11-17", "mark_kind": "COMPLETED_EOD_BROKER_DAILY",
+                    "price_inr": 1000}
+                with self.assertRaisesRegex(DonchianEntryError, "HELD_DONCHIAN_INITIAL_RISK_UNVERIFIED"):
+                    sizing(state, LocalPaperBroker(state, {}), plan, quote)
+                self.assertEqual(state["orders"], [])
+                self.assertEqual(state["cash_inr"], 100000)
+
+    def test_missing_pending_risk_cannot_be_counted_as_zero(self):
+        from india_trader.swing_donchian_entry import sizing, DonchianEntryError
+        from india_trader.auto_paper_broker import LocalPaperBroker
+        state, plan, quote = self.state_and_plan()
+        state["orders"] = [{"id": "other", "ticker": "OTHER.NS", "side": "BUY",
+                            "status": "PENDING", "quantity": 1, "filled_quantity": 0,
+                            "sector": "OTHER", "max_fill_price_inr": 1000,
+                            "reserved_inr": 1000}]
+        with self.assertRaisesRegex(DonchianEntryError, "PENDING_DONCHIAN_INITIAL_RISK_UNVERIFIED"):
+            sizing(state, LocalPaperBroker(state, {}), plan, quote)

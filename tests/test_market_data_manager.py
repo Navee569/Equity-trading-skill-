@@ -10,6 +10,7 @@ import urllib.error
 import pandas as pd
 from types import SimpleNamespace
 
+from india_trader.provider_audit import read as read_provider_audit
 from india_trader.core import DataError, IST
 from india_trader.market_data_manager import (FeedUnavailable, MarketDataManager,
                                               provider_token_status, validate_candles)
@@ -170,7 +171,7 @@ class MarketDataManagerTests(unittest.TestCase):
             self.assertEqual(result["provider"], "UPSTOX")
             self.assertTrue(result["entry_ready"])
             self.assertEqual(result["quality"]["last_bar_end"], NOW.isoformat())
-            self.assertNotIn("test-secret", (Path(folder) / "events.jsonl").read_text())
+            self.assertNotIn("test-secret", json.dumps(read_provider_audit(Path(folder) / "events.jsonl").events))
             upstox.assert_called_once()
             yahoo.assert_not_called()
 
@@ -191,10 +192,10 @@ class MarketDataManagerTests(unittest.TestCase):
             self.assertEqual(result["provider"], "FYERS")
             self.assertEqual(result["attempts"][0]["reason"], "OUTAGE")
             self.assertEqual(manager.health.snapshot()["UPSTOX"]["status"], "FAILED")
-            events = [json.loads(line) for line in path.read_text().splitlines()]
+            events = read_provider_audit(path).events
             self.assertEqual(events[-1]["kind"], "provider_switch")
             self.assertEqual((events[-1]["from"], events[-1]["to"]), ("UPSTOX", "FYERS"))
-            self.assertNotIn("secret", path.read_text())
+            self.assertNotIn("secret", json.dumps(read_provider_audit(path).events))
             fyers.assert_called_once()
 
     def test_provider_switch_reconciles_same_bar_across_restart(self):

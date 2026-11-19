@@ -81,7 +81,9 @@ def sizing(state, broker, plan, quote):
             sector_value += notional
         if held.get("strategy_version") == profile:
             initial = dec(held.get("initial_risk_inr", 0))
-            open_nominal_risk += max(Decimal(0), initial) * held["quantity"]
+            if initial <= 0:
+                raise DonchianEntryError("HELD_DONCHIAN_INITIAL_RISK_UNVERIFIED")
+            open_nominal_risk += initial * held["quantity"]
         else:
             # Reserve worst-case nominal stock-risk for legacy positions:
             # missing legacy bounds cannot authorize a new candidate BUY.
@@ -113,9 +115,12 @@ def sizing(state, broker, plan, quote):
         dec(o["max_fill_price_inr"]) *
         (o["quantity"] - o["filled_quantity"]) for o in pending
         if o.get("sector") == plan["sector"]), Decimal(0))
-    pending_risk = sum((
-        dec(o.get("initial_risk_per_share_inr", 0)) *
-        (o["quantity"] - o["filled_quantity"]) for o in pending), Decimal(0))
+    pending_risk = Decimal(0)
+    for item in pending:
+        initial = dec(item.get("initial_risk_per_share_inr", 0))
+        if initial <= 0:
+            raise DonchianEntryError("PENDING_DONCHIAN_INITIAL_RISK_UNVERIFIED")
+        pending_risk += initial * (item["quantity"] - item["filled_quantity"])
     remaining_cash = dec(broker.available_cash())
     risk_per_share = money(2 * atr)
     catastrophe_risk_per_share = money(Decimal("2.5") * risk_per_share)
