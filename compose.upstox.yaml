@@ -1,4 +1,6 @@
 services:
+  session_runtime:
+    secrets: [upstox_analytics_token]
   market_stream:
     secrets: [upstox_analytics_token]
   scanner:
