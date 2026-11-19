@@ -69,6 +69,9 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
             any(not t.endswith(".NS") for t in members)):
         raise ORBGeminiError("ORB_REQUIRES_FULL_OFFICIAL_NIFTY500")
     day = first_session(as_of, now=(datetime.now(IST) if now is None else clock), root=root)
+    if manager is None:
+        from .overnight_universe import _refresh_credentials
+        _refresh_credentials(root, clock)
     source = manager or MarketDataManager(now=clock, root=root)
     # Obtain genuine shorter histories too; the ORB-specific validator still
     # requires all 51 aligned sessions and all independent eligibility proof.

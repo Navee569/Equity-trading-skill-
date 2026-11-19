@@ -164,3 +164,17 @@ class Nifty500NightlyORBFixtures(TestCase):
             with self.assertRaisesRegex(
                     ORBGeminiError, "STALE_OR_CORRUPT_PRESELECTION"):
                 load(folder, MORNING, changed)
+
+class ORBCredentialRefreshTests(TestCase):
+    def test_default_manager_refreshes_mounted_dashboard_keys_first(self):
+        from india_trader import intraday_orb_universe as orb
+        with TemporaryDirectory() as root, patch.object(
+                orb, 'current_nifty500_master', return_value=SYMBOLS), patch.object(
+                orb, 'first_session', return_value=MORNING.date()), patch(
+                'india_trader.overnight_universe._refresh_credentials') as refresh:
+            def construct(**kwargs):
+                refresh.assert_called_once_with(root, MORNING)
+                raise RuntimeError('STOP_BEFORE_NETWORK')
+            with patch.object(orb, 'MarketDataManager', side_effect=construct):
+                with self.assertRaisesRegex(RuntimeError, 'STOP_BEFORE_NETWORK'):
+                    orb.research(root, TODAY, now=MORNING)

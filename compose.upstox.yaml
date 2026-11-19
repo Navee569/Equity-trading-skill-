@@ -1,4 +1,6 @@
 services:
+  intraday_orb_preselect:
+    secrets: [upstox_analytics_token]
   session_runtime:
     secrets: [upstox_analytics_token]
   market_stream:
