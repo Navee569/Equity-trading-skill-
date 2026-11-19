@@ -21,6 +21,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .core import IST
+from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
 from .nifty500_universe import current_nifty500_master, verified_industries
 from .market_data_manager import MarketDataManager
 from .positional_eligibility import load as load_eligibility
@@ -33,6 +34,27 @@ from . import positional_upstox_sectors as sectors
 
 DEST = Path("trader/state/overnight/eligibility")
 MAX_BYTES = 2_000_000
+_CREDENTIAL_NAMES = {name for fields in FIELDS.values() for name in fields} | set(EXPIRY_FIELDS.values())
+_BASE_CREDENTIAL_ENV = {name: os.environ[name] for name in _CREDENTIAL_NAMES if name in os.environ}
+
+
+def _refresh_credentials(root, now):
+    """Refresh private data keys on each attempt, without retaining expired keys.
+
+    Match the overnight worker: mounted secrets take precedence, then original
+    process credentials, then the dashboard store under this worker's root.
+    Never feed previously resolved dashboard/mount values back as environment
+    overrides: removal, rotation and expiry must take effect on the next try.
+    """
+    base = {name: value for name, value in os.environ.items()
+            if name not in _CREDENTIAL_NAMES}
+    base.update(_BASE_CREDENTIAL_ENV)
+    selected = resolve_credentials(root, environ=base,
+                                   compose_dir="/run/secrets", now=now)
+    for name in _CREDENTIAL_NAMES:
+        os.environ.pop(name, None)
+    os.environ.update(selected)
+    return selected.get("UPSTOX_ANALYTICS_TOKEN", "")
 
 
 class AutoEligibilityError(ValueError):
@@ -97,6 +119,11 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         return {"status": "ALREADY_AUDITED", "as_of": as_of.isoformat(),
                 "members": len(saved), "paper_only": True,
                 "orders_possible": False}
+    access = _refresh_credentials(base, at)
+    if token is not None:
+        # Explicit dependency injection remains supported for offline tests.
+        access = token
+        os.environ["UPSTOX_ANALYTICS_TOKEN"] = access
     industries = verified_industries(base, now=at)
     feed = manager if manager is not None else MarketDataManager(now=at, root=base)
     index = feed.fetch_daily_history("^NIFTY500", as_of)
@@ -110,14 +137,14 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
     reg = surveillance.collect(as_of, members, now=at, opener=opener)
     circuit = circuits.rolling(base, dates, members, now=at, opener=opener)
     corporate = actions.all_members(
-        base, members, oldest, as_of, token=token,
+        base, members, oldest, as_of, token=access,
         opener=opener, workers=action_workers)
     official_actions = nse_actions.collect(
         oldest, as_of + timedelta(days=3), members, opener=opener)
     reconciliation = nse_actions.reconcile(
         corporate, official_actions, first=oldest, as_of=as_of)
     company_sectors = sectors.collect(
-        base, as_of, members, token=token, opener=opener)
+        base, as_of, members, token=access, opener=opener)
     stocks = {}
     excluded = {"surveillance": 0, "corporate_action": 0,
                 "circuit_unverified": 0, "corporate_feed_missing": 0,

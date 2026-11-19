@@ -251,7 +251,7 @@ class ComposeConfigurationTests(unittest.TestCase):
             expected = {"scanner", "paper", "overnight", "universe",
                         "swing_monitor", "positional_monitor", "backend"}
             if filename == "compose.upstox.yaml":
-                expected.add("market_stream")
+                expected.update({"market_stream", "positional_evidence"})
                 self.assertEqual(config["services"]["market_stream"]["secrets"],
                                  config["services"]["scanner"]["secrets"])
             self.assertEqual(set(config["services"]), expected)
