@@ -56,6 +56,89 @@ class DecisionAuditTests(unittest.TestCase):
                          "intra-orb-legacy-v1")
         self.assertEqual(self.rows()[0]["contract_schema_version"], 1)
 
+    def test_gemini_order_outcomes_use_the_actual_readable_journal_schema(self):
+        from contextlib import ExitStack
+        from copy import deepcopy
+        from unittest.mock import MagicMock
+        from india_trader.intraday_orb_execution import entry_one
+        from india_trader.orb_gemini import PROFILE
+        from tests.test_orb_gemini_stage4_broker_ledger import ledger, quote, AT, SOURCE, TICKER
+        for outcome in ("FILLED", "PARTIAL", "PENDING", "CANCELLED"):
+            with self.subTest(outcome=outcome), ExitStack() as stack:
+                path_for(self.state).unlink(missing_ok=True)
+                cfg = deepcopy(self.cfg)
+                cfg["intraday_strategy_version"] = PROFILE
+                lifecycle = PaperLifecycle(cfg, self.state, FakeManager(),
+                                           sector_resolver=FakeSectors())
+                state = ledger()
+                raw = {"id": "2026-11-16|TEST1.NS|orb|2026-11-16T09:30:00+05:30",
+                       "ticker": TICKER, "trigger_at": AT.replace(minute=35).isoformat(),
+                       "recorded_at": AT.isoformat(), "strategy_version": PROFILE,
+                       "expires_at": AT.replace(minute=40).isoformat(),
+                       "opening_range_high": 101, "opening_range_low": 100,
+                       "session_open_price": 101, "initial_stop_inr": 100.5}
+                clean = {**raw, "candidate_id": raw["id"], "instrument_id": "NSE:TEST1-EQ",
+                         "sector": "TECHNOLOGY", "prior_close": 100.5}
+                watch = {"research_date": SOURCE, "index_sha256": "a"*64,
+                         "market": {"nifty500_close": 1010}}
+                selected = {"sector": "TECHNOLOGY", "prev_close": 100.5}
+                event = {"as_of": SOURCE, "captured_at": AT.isoformat()}
+                expected = {"trigger_at": raw["trigger_at"], "or_high": 101,
+                            "or_low": 100, "session_open_price": 101, "stop_inr": 100.5,
+                            "atr14_5m": .55, "signal_close": 101.5,
+                            "at": AT.replace(minute=30).isoformat(),
+                            "expires_at": raw["expires_at"]}
+                broker = MagicMock()
+                broker.position.return_value = None
+                broker.pending.return_value = []
+                broker.available_cash.return_value = 100000
+                def submit(order, clock):
+                    state["orders"].append(order)
+                    return order
+                def fill(order, *args):
+                    order["status"] = outcome
+                    return {"quantity": 100 if outcome == "FILLED" else 10, "side": "BUY"} if outcome in ("FILLED", "PARTIAL") else None
+                broker.submit.side_effect = submit
+                broker.fill.side_effect = fill
+                stack.enter_context(patch.object(lifecycle, "_broker", return_value=broker))
+                stack.enter_context(patch.object(lifecycle.manager, "fetch_candles", return_value={
+                    "provider": "UPSTOX", "entry_ready": True, "bars": []}))
+                prefix = "india_trader.intraday_orb_execution."
+                for name, value in (("_root", self.root), ("_selected", (watch, selected)),
+                        ("_approved_quote", {}), ("_market_index", {"provider": "UPSTOX"}),
+                        ("current_nifty500_master", {TICKER: "isin"}),
+                        ("_verified_snapshot", {"verified_at": AT, "quote": quote(),
+                            "bar": {"volume": 10000}, "bar_start": expected["at"]}),
+                        ("first_signal", expected), ("risk_room", (100, "READY")),
+                        ("anticipated_fees", {"total_inr": 0})):
+                    stack.enter_context(patch(prefix + name, return_value=value))
+                stack.enter_context(patch(prefix + "_save"))
+                stack.enter_context(patch("india_trader.swing_nse_events.check", return_value=(True, [])))
+                stack.enter_context(patch("india_trader.swing_nse_events.collect", return_value=event))
+                stack.enter_context(patch("india_trader.orb_macro_blackout.entry_clear",
+                                          return_value={"status": "CLEAR_FOR_ENTRY_RESEARCH"}))
+                report = {"fills": [], "entry_wait": [], "entry_blocked": []}
+                entry_one(lifecycle, state, clean, raw, AT, report)
+                rows = self.rows()
+                self.assertEqual(len(rows), 1)
+                expected_status = {"FILLED": "BUY_FILLED", "PARTIAL": "BUY_FILLED", "PENDING": "BUY_PENDING",
+                                   "CANCELLED": "BUY_CANCELLED"}[outcome]
+                self.assertEqual(rows[0]["status"], expected_status, repr((rows, report, broker.mock_calls)))
+                self.assertEqual(rows[0]["order_id"], state["orders"][0]["id"])
+                self.assertEqual(rows[0]["strategy_version"], PROFILE)
+                if outcome in ("FILLED", "PARTIAL"):
+                    self.assertEqual(rows[0]["fill_quantity"], 100 if outcome == "FILLED" else 10)
+                    self.assertEqual(report["entry_wait"], [])
+                else:
+                    self.assertNotIn("fill_quantity", rows[0])
+                saved_order = state["orders"][0]
+                self.assertGreater(saved_order["reserve_per_share_inr"],
+                                   saved_order["max_fill_price_inr"])
+                self.assertLessEqual(saved_order["reserved_inr"], state["cash_inr"])
+                self.assertEqual(state["seen_signals"], [raw["id"]])
+                broker.submit.assert_called_once()
+                broker.fill.assert_called_once()
+
     def test_append_rejects_incomplete_or_tampered_contract_metadata(self):
         signal_row = signal()
         with self.assertRaises(ValueError):

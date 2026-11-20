@@ -248,7 +248,7 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         fee_allowance = max(
             dec(lifecycle.cfg["risk_fee_buffer_inr"]),
             estimated_fee)
-        per_share = money(order["max_fill_price_inr"] + fee_allowance/qty)
+        per_share = money(dec(order["max_fill_price_inr"]) + fee_allowance/qty)
         order["reserve_per_share_inr"] = float(per_share)
         order["reserved_inr"] = float(money(per_share*qty))
         if order["reserved_inr"] > float(broker.available_cash()):
@@ -298,10 +298,12 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         _save(lifecycle.state_path, state)
         lifecycle._record_decision(
             raw, now, "GEMINI_ORB", decision_status, decision_reason,
-            order_id=order["id"], order_status=order["status"],
-            **({"filled_quantity": simulated["quantity"]} if simulated else {}),
-            max_trade_risk_inr=order["risk_cap_inr"],
-            source_date=watch["research_date"])
+            # The existing journal/dashboard contract uses fill_quantity.
+            # Detailed order status, risk cap and source date remain on the
+            # authoritative order referenced by order_id, not extra fields
+            # rejected by the bounded decision-history reader.
+            order_id=order["id"],
+            **({"fill_quantity": simulated["quantity"]} if simulated else {}))
     except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
         reason = str(exc) if isinstance(exc, ORBGeminiError) else type(exc).__name__
         report["entry_wait"].append({"ticker": ticker, "reason": reason})
