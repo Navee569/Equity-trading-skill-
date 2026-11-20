@@ -111,6 +111,51 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(result["status"], "DISABLED")
         runner.assert_not_called()
 
+    def test_event_driven_disabled_committee_records_live_disabled_heartbeat(self):
+        from india_trader import deployment
+        config_path = self.root / "trader/settings/paper_lifecycle.json"
+        config_path.parent.mkdir(parents=True)
+        cfg = json.loads((self.root / "examples/paper_lifecycle_config.json").read_text())
+        cfg["ai_debate_enabled"] = False
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        with patch.object(deployment.Path, "cwd", return_value=self.root), \
+                patch.object(deployment.signal, "signal"), \
+                patch("india_trader.orchestrator.claim", return_value=None), \
+                patch.object(deployment, "_committee_disabled", side_effect=[True, False]), \
+                patch.object(deployment.subprocess, "run") as runner:
+            self.assertEqual(deployment.main(
+                ["worker", "committee", "--event-driven", "--max-cycles", "1"]), 0)
+        runner.assert_not_called()
+        self.assertEqual(worker_health(self.root, "committee")["status"], "DISABLED")
+        with self.assertRaisesRegex(DeploymentError, "stale or failing"):
+            worker_health(self.root, "committee", datetime.now(timezone.utc)+timedelta(hours=1))
+
+    def test_enabled_idle_committee_does_not_overwrite_a_real_failure(self):
+        from india_trader import deployment
+        config_path = self.root / "trader/settings/paper_lifecycle.json"
+        config_path.parent.mkdir(parents=True)
+        cfg = json.loads((self.root / "examples/paper_lifecycle_config.json").read_text())
+        cfg["ai_debate_enabled"] = True
+        config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        deployment._record(self.root, "committee", "PROCESS_FAILED", 2, 0)
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def set(self):
+                self.stopped = True
+            def wait(self, seconds):
+                self.stopped = True
+        with patch.object(deployment.Path, "cwd", return_value=self.root), \
+                patch.object(deployment.signal, "signal"), \
+                patch.object(deployment, "Event", StopAfterWait), \
+                patch("india_trader.orchestrator.claim", return_value=None), \
+                patch.object(deployment, "run_cycle") as cycle:
+            self.assertEqual(deployment.main(["worker", "committee", "--event-driven"]), 0)
+        cycle.assert_not_called()
+        with self.assertRaisesRegex(DeploymentError, "stale or failing"):
+            worker_health(self.root, "committee")
+
     def test_secret_files_are_loaded_locally_without_entering_status(self):
         folder = self.root / "secrets"
         folder.mkdir()

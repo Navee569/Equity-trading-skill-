@@ -300,6 +300,22 @@ def _last_json(output):
     return None
 
 
+def _record_disabled_committee(root, started):
+    recorded = _record(root, "committee", "DISABLED", 0,
+                       round((time.monotonic() - started) * 1000))
+    print(json.dumps({key: value for key, value in recorded.items()
+                      if key != "state_sha256"}, separators=(",", ":")), flush=True)
+    return recorded
+
+
+def _committee_disabled(root):
+    from .paper_lifecycle import load_config as paper_config
+    root = Path(root)
+    setting = root / "trader/settings/paper_lifecycle.json"
+    fallback = root / "examples/paper_lifecycle_config.json"
+    return not paper_config(setting if setting.is_file() else fallback)["ai_debate_enabled"]
+
+
 def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
     if role not in ROLES:
         raise DeploymentError("unknown worker role")
@@ -312,15 +328,8 @@ def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
     content = None
     try:
         if role == "committee":
-            from .paper_lifecycle import load_config as paper_config
-            setting = root / "trader/settings/paper_lifecycle.json"
-            fallback = root / "examples/paper_lifecycle_config.json"
-            if not paper_config(setting if setting.is_file() else fallback)["ai_debate_enabled"]:
-                recorded = _record(root, role, "DISABLED", 0,
-                                   round((time.monotonic() - started) * 1000))
-                print(json.dumps({key: value for key, value in recorded.items()
-                                  if key != "state_sha256"}, separators=(",", ":")), flush=True)
-                return recorded
+            if _committee_disabled(root):
+                return _record_disabled_committee(root, started)
         # Market-engine loads and verifies today's NIFTY 500 directly.
         # Never bootstrap the former broad NSE EQ master or use it as fallback.
         completed = runner([sys.executable, "-m", "india_trader", command_name, "once"],
@@ -452,13 +461,22 @@ def main(argv=None):
                         from .orchestrator import claim
                         job = claim(root, args.role,
                                     lease_seconds=ROLES[args.role][2] + 120)
-                        if job is None:
+                        if job is None and not (
+                                args.role == "committee" and _committee_disabled(root)):
                             stop_requested.wait(1)
                             continue
+                        # Direct strategy mode queues no committee work. Let
+                        # the running worker record DISABLED on its ordinary
+                        # cadence so health proves liveness without invoking
+                        # models or hiding enabled-worker failures.
                     if bridge:
                         bridge.credentials = _secret_environment(root=root)
                         bridge.sync()
-                    result = run_cycle(root, args.role)
+                    # A configuration change after the idle check must not
+                    # start a model process without a claimed job.
+                    result = (_record_disabled_committee(root, time.monotonic())
+                              if args.event_driven and job is None
+                              else run_cycle(root, args.role))
                     if job is not None:
                         from .orchestrator import finish
                         finish(root, job, result["consecutive_failures"] == 0)
