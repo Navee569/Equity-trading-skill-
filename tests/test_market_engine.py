@@ -433,6 +433,51 @@ class MarketEngineTests(unittest.TestCase):
                                  "QUALITY_BLOCKED")
                 self.state.unlink()
 
+    def test_gemini_refreshed_watch_survives_original_ttl_between_broad_slots(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
+        first = NOW - timedelta(minutes=45)
+        refreshed = NOW - timedelta(seconds=5)
+        engine.state['premarket'] = {'status': 'READY', 'entry_date': NOW.date().isoformat(),
+                                     'watchlist': [{'ticker': 'RELIANCE.NS'}]}
+        engine.state['candidates']['RELIANCE.NS'] = {
+            'ticker': 'RELIANCE.NS', 'first_seen': first.isoformat(),
+            'last_seen': refreshed.isoformat(), 'status': 'MONITORING'}
+        # The next broad scan is four minutes away. Dropping this name now
+        # would omit detailed checks throughout a five-minute signal's TTL.
+        self.assertEqual(engine._expire(NOW + timedelta(minutes=1)), [])
+        self.assertIn('RELIANCE.NS', engine.state['candidates'])
+        engine.state['candidates']['RELIANCE.NS']['last_verified_at'] = NOW.isoformat()
+        with patch.object(engine, '_detail_one', return_value=None) as detail:
+            result = engine._detail(NOW + timedelta(minutes=1))
+        self.assertEqual(result['attempted'], 1)
+        detail.assert_called_once()
+
+    def test_gemini_refresh_cannot_retain_stale_unapproved_or_previous_day_watches(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        for kind in ('stale', 'unapproved', 'previous_day', 'future', 'naive'):
+            with self.subTest(kind=kind):
+                engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
+                first = NOW - timedelta(minutes=46)
+                seen = NOW - timedelta(seconds=5)
+                if kind == 'stale': seen = first
+                if kind == 'previous_day': first -= timedelta(days=1)
+                if kind == 'future': seen = NOW + timedelta(hours=1)
+                if kind == 'naive': seen = seen.replace(tzinfo=None)
+                engine.state['premarket'] = {'status': 'READY', 'entry_date': NOW.date().isoformat(),
+                    'watchlist': [] if kind == 'unapproved' else [{'ticker': 'RELIANCE.NS'}]}
+                engine.state['candidates']['RELIANCE.NS'] = {
+                    'ticker': 'RELIANCE.NS', 'first_seen': first.isoformat(),
+                    'last_seen': seen.isoformat(), 'status': 'MONITORING'}
+                self.assertEqual(engine._expire(NOW), ['RELIANCE.NS'])
+
+    def test_legacy_watch_still_expires_from_first_admission(self):
+        engine = self._engine()
+        engine.state['candidates']['RELIANCE.NS'] = {
+            'ticker': 'RELIANCE.NS', 'first_seen': (NOW-timedelta(minutes=46)).isoformat(),
+            'last_seen': NOW.isoformat(), 'status': 'MONITORING'}
+        self.assertEqual(engine._expire(NOW), ['RELIANCE.NS'])
+
     def test_candidate_expires_and_no_old_trigger_is_emitted(self):
         engine = self._engine(FakeManager(), candidate_ttl_minutes=1)
         engine.cycle(NOW)

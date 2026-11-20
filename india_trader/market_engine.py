@@ -228,11 +228,30 @@ class ContinuousMarketEngine:
 
     def _expire(self, now):
         limit = now - timedelta(minutes=self.settings["candidate_ttl_minutes"])
+        from .strategy_contracts import CANDIDATES
+        premarket = self.state.get("premarket", {})
+        approved = ({row["ticker"] for row in premarket.get("watchlist", [])}
+                    if self.settings["intraday_strategy_version"] == CANDIDATES["intraday"]
+                    and premarket.get("status") == "READY"
+                    and premarket.get("entry_date") == now.date().isoformat() else set())
         removed = []
         for ticker, candidate in list(self.state["candidates"].items()):
             try:
                 first = datetime.fromisoformat(candidate["first_seen"])
-                expired = first.tzinfo is None or first < limit or first.date() != now.date()
+                freshness = first
+                if ticker in approved:
+                    try:
+                        seen = datetime.fromisoformat(candidate["last_seen"])
+                        if seen.tzinfo is not None and first <= seen <= now:
+                            # Approved Gemini names are refreshed every broad
+                            # slot. Retain a recently seen watch between slots;
+                            # expiring from its original admission could omit
+                            # detailed checks for an entire breakout lifetime.
+                            freshness = seen
+                    except (KeyError, ValueError, TypeError):
+                        pass
+                expired = (first.tzinfo is None or freshness < limit
+                           or first.date() != now.date())
             except (ValueError, KeyError, TypeError):
                 expired = True
             if expired:
