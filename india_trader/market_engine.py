@@ -585,9 +585,13 @@ class ContinuousMarketEngine:
             return event
         except (FeedUnavailable, DataError, EngineError, OSError, ValueError, TypeError,
                 KeyError, IndexError) as exc:
-            if isinstance(exc, ORBGeminiError) and str(exc) == "ORB_NO_QUALIFIED_FRESH_BREAKOUT":
-                candidate.update(status="MONITORING", trigger_at=None,
-                                 five_minute_status="NOT_TRIGGERED",
+            if isinstance(exc, ORBGeminiError) and str(exc) in (
+                    "ORB_NO_QUALIFIED_FRESH_BREAKOUT",
+                    "ORB_OPENING_GAP_OUTSIDE_BAND", "ORB_SPREAD_OVER_12BPS"):
+                waiting = str(exc) == "ORB_NO_QUALIFIED_FRESH_BREAKOUT"
+                candidate.update(status="MONITORING" if waiting else "QUALITY_BLOCKED",
+                                 trigger_at=None,
+                                 five_minute_status="NOT_TRIGGERED" if waiting else "BLOCKED",
                                  five_minute_reason=str(exc), checks=[str(exc)])
                 candidate.pop("last_error_type", None)
                 candidate.pop("feed_details", None)

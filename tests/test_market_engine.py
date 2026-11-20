@@ -97,7 +97,7 @@ class MarketEngineTests(unittest.TestCase):
     def test_verified_gemini_no_breakout_is_not_a_feed_outage(self):
         from india_trader.strategy_contracts import CANDIDATES
         from india_trader.orb_gemini import ORBGeminiError
-        for reason, expected in [('ORB_NO_QUALIFIED_FRESH_BREAKOUT', 'MONITORING'), ('ORB_MALFORMED_DAILY_BAR', 'DATA_UNAVAILABLE')]:
+        for reason, expected in [('ORB_NO_QUALIFIED_FRESH_BREAKOUT', 'MONITORING'), ('ORB_OPENING_GAP_OUTSIDE_BAND', 'QUALITY_BLOCKED'), ('ORB_SPREAD_OVER_12BPS', 'QUALITY_BLOCKED'), ('ORB_QUOTE_MORE_THAN_TEN_SECONDS_OLD', 'DATA_UNAVAILABLE'), ('ORB_MALFORMED_DAILY_BAR', 'DATA_UNAVAILABLE')]:
             with self.subTest(reason=reason):
                 engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
                 engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS'}
@@ -107,7 +107,7 @@ class MarketEngineTests(unittest.TestCase):
                     self.assertIsNone(engine._detail_one('RELIANCE.NS', NOW))
                 candidate = engine.state['candidates']['RELIANCE.NS']
                 self.assertEqual(candidate['status'], expected)
-                if expected == 'MONITORING':
+                if expected in ('MONITORING', 'QUALITY_BLOCKED'):
                     self.assertEqual(candidate['checks'], [reason])
                     self.assertEqual(candidate['quote_provider'], 'UPSTOX')
                     self.assertEqual(engine.state['signals'], [])
