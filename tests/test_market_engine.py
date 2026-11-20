@@ -168,6 +168,66 @@ class MarketEngineTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(result["coverage"]["not_proven_reliable_live"], 1)
 
+    def test_gemini_shortlist_is_checked_every_broad_cycle_and_after_restart(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        symbols = [f"STOCK{i}.NS" for i in range(80)]
+        watched = symbols[-25:]
+        batches = []
+        def fetch(batch, now):
+            batches.append(list(batch))
+            return {}, {}
+        engine = self._engine(symbols=symbols, fetch=fetch,
+                              intraday_strategy_version=CANDIDATES["intraday"])
+        engine.state["premarket"] = {"status": "READY", "watchlist":
+                                      [{"ticker": t} for t in watched]}
+        engine.state["broad_cursor"] = 30
+        with patch("india_trader.full_rotation_cache.recent_movers", return_value=symbols[:12]):
+            for i in range(8):
+                engine._broad(NOW + timedelta(minutes=5*i))
+        for batch in batches:
+            self.assertTrue(set(watched).issubset(batch))
+            self.assertEqual(len(batch), len(set(batch)))
+            self.assertLessEqual(len(batch), 50)
+        self.assertEqual(set().union(*(set(b) for b in batches)), set(symbols))
+        self.state.write_text(json.dumps(engine.state), encoding="utf-8")
+        restarted = self._engine(symbols=symbols, fetch=fetch,
+                                 intraday_strategy_version=CANDIDATES["intraday"])
+        restarted._broad(NOW + timedelta(minutes=45))
+        self.assertTrue(set(watched).issubset(batches[-1]))
+        self.assertEqual(restarted.state["signals"], [])
+
+    def test_gemini_watchlist_failure_is_retried_next_cycle_without_starving_rotation(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        symbols = [f"STOCK{i}.NS" for i in range(80)]
+        watched = symbols[-20:]
+        batches = []
+        def fetch(batch, now):
+            batches.append(list(batch))
+            raise FeedUnavailable([{"source": "UPSTOX", "status": "FAILED"}])
+        engine = self._engine(symbols=symbols, fetch=fetch,
+                              intraday_strategy_version=CANDIDATES["intraday"])
+        engine.state["premarket"] = {"status": "READY", "watchlist":
+                                      [{"ticker": t} for t in watched]}
+        with patch("india_trader.full_rotation_cache.recent_movers", return_value=[]):
+            for i in range(4):
+                result = engine._broad(NOW + timedelta(minutes=5*i))
+                self.assertEqual(result["failed"], result["attempted"])
+                self.assertTrue(set(watched).issubset(batches[-1]))
+        self.assertEqual(set().union(*(set(b) for b in batches)), set(symbols))
+        self.assertEqual(engine.state["signals"], [])
+
+    def test_gemini_priority_requests_are_counted_in_fyers_budget(self):
+        from india_trader.market_engine import _settings
+        from india_trader.strategy_contracts import CANDIDATES
+        def credential(name):
+            return "fixture" if name in ("FYERS_APP_ID", "FYERS_ACCESS_TOKEN") else None
+        with patch("india_trader.market_engine.get_credential", side_effect=credential):
+            self.assertEqual(_settings(broad_batch_size=25, detailed_batch_size=2)
+                             ["broad_batch_size"], 25)
+            with self.assertRaisesRegex(EngineError, "FYERS Standard"):
+                _settings(intraday_strategy_version=CANDIDATES["intraday"],
+                          detailed_batch_size=2)
+
     def test_broad_rotation_and_explicit_coverage(self):
         batches = []
         def fetch(batch, now):

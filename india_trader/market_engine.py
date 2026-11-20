@@ -79,7 +79,11 @@ def _settings(**overrides):
     # FYERS Standard currently permits 5,000 Data API requests/day. Count one
     # FYERS request per broad symbol and up to four per detailed symbol-minute
     # (two histories, quote, status), with headroom for manual checks.
-    projected_fyers = values["broad_batch_size"] * 68 + values["detailed_batch_size"] * 4 * 336
+    # Gemini refreshes up to 25 approved names in addition to the ordinary
+    # rotating batch. Include that bounded work in fallback quota admission.
+    broad_requests = values["broad_batch_size"] + (
+        25 if values["intraday_strategy_version"] == CANDIDATES["intraday"] else 0)
+    projected_fyers = broad_requests * 68 + values["detailed_batch_size"] * 4 * 336
     if get_credential("FYERS_APP_ID") and get_credential("FYERS_ACCESS_TOKEN") and \
             projected_fyers > 4500:
         raise EngineError("configured scan pace could exceed FYERS Standard data limits")
@@ -320,6 +324,15 @@ class ContinuousMarketEngine:
             if sym not in batch:
                 batch.append(sym)
             cursor += 1
+        from .strategy_contracts import CANDIDATES
+        if self.settings["intraday_strategy_version"] == CANDIDATES["intraday"]:
+            # A rotating universe revisit can exceed a five-minute signal's
+            # lifetime. Refresh every approved Gemini name each broad slot,
+            # while retaining the complete ordinary rotation and mover batch.
+            priority = list(dict.fromkeys(watched))
+            if len(priority) > 25:
+                raise EngineError("GEMINI_WATCHLIST_EXCEEDS_25")
+            batch = list(dict.fromkeys(priority + batch))
         self.state["broad_cursor"] = (start + step) % len(self.symbols)
         seen = set(self.state.get("broad_scanned_symbols", []))
         self.state["broad_scanned_symbols"] = [ticker for ticker in self.symbols
