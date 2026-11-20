@@ -210,6 +210,23 @@ class BrokerPaperLedgerRegressions(TestCase):
         self.assertEqual([event["kind"] for event in state["events"]],
                          ["SUBMITTED"])
 
+    def test_unverified_fill_clock_is_rejected_before_any_timezone_conversion(self):
+        from datetime import datetime
+        class RefuseLocalTimezone(datetime):
+            def astimezone(self, *args, **kwargs):
+                raise AssertionError("An unverified clock must never use the host timezone")
+        clocks = [None, "2026-11-16T09:36:00", RefuseLocalTimezone(2026, 11, 16, 9, 36)]
+        for clock in clocks:
+            with self.subTest(clock=repr(clock)):
+                state = ledger()
+                broker = LocalPaperBroker(state, settings())
+                submitted = broker.submit(order(), AT)
+                before = deepcopy(state)
+                with self.assertRaisesRegex(ValueError, "ORB_FILL_CLOCK_UNVERIFIED"):
+                    broker.fill(submitted, clock, quote(), 10000,
+                                "2026-11-16T09:35:00+05:30")
+                self.assertEqual(state, before)
+
     def test_replaced_nightly_watchlist_never_changes_existing_order(self):
         state = ledger()
         broker = LocalPaperBroker(state, settings())

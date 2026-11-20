@@ -315,6 +315,11 @@ class LocalPaperBroker:
             # data so an old BUY is cancelled instead of left pending or
             # failing the worker's cycle.
             from .core import IST
+            # Validate before conversion or expiry cancellation: astimezone
+            # would silently interpret a naive datetime in the host timezone.
+            if (not isinstance(now, datetime) or now.tzinfo is None or
+                    now.utcoffset() is None):
+                raise ValueError("ORB_FILL_CLOCK_UNVERIFIED")
             now_local = now.astimezone(IST)
             try:
                 expires_at = datetime.fromisoformat(order["expires_at"])

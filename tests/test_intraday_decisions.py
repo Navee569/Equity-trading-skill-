@@ -62,8 +62,8 @@ class DecisionAuditTests(unittest.TestCase):
         from unittest.mock import MagicMock
         from india_trader.intraday_orb_execution import entry_one
         from india_trader.orb_gemini import PROFILE
-        from tests.test_orb_gemini_stage4_broker_ledger import ledger, quote, AT, SOURCE, TICKER
-        for outcome in ("FILLED", "PARTIAL", "PENDING", "CANCELLED"):
+        from tests.test_orb_gemini_stage4_broker_ledger import ledger, quote, AT, SOURCE, TICKER, settings as broker_settings, BrokerPaperLedgerRegressions
+        for outcome in ("FILLED", "PARTIAL", "PENDING", "CANCELLED", "REAL_FILLED"):
             with self.subTest(outcome=outcome), ExitStack() as stack:
                 path_for(self.state).unlink(missing_ok=True)
                 cfg = deepcopy(self.cfg)
@@ -100,12 +100,18 @@ class DecisionAuditTests(unittest.TestCase):
                     return {"quantity": 100 if outcome == "FILLED" else 10, "side": "BUY"} if outcome in ("FILLED", "PARTIAL") else None
                 broker.submit.side_effect = submit
                 broker.fill.side_effect = fill
+                if outcome == "REAL_FILLED":
+                    from india_trader.auto_paper_broker import LocalPaperBroker
+                    real_broker = LocalPaperBroker(state, broker_settings())
+                    stack.enter_context(BrokerPaperLedgerRegressions().source_patches())
+                    broker.submit.side_effect = real_broker.submit
+                    broker.fill.side_effect = real_broker.fill
                 stack.enter_context(patch.object(lifecycle, "_broker", return_value=broker))
                 stack.enter_context(patch.object(lifecycle.manager, "fetch_candles", return_value={
                     "provider": "UPSTOX", "entry_ready": True, "bars": []}))
                 prefix = "india_trader.intraday_orb_execution."
                 for name, value in (("_root", self.root), ("_selected", (watch, selected)),
-                        ("_approved_quote", {}), ("_market_index", {"provider": "UPSTOX"}),
+                        ("_approved_quote", {}), ("_market_index", {"provider": "UPSTOX", "at": AT.isoformat(), "price": 1000, "official_previous_close": 1010}),
                         ("current_nifty500_master", {TICKER: "isin"}),
                         ("_verified_snapshot", {"verified_at": AT, "quote": quote(),
                             "bar": {"volume": 10000}, "bar_start": expected["at"]}),
@@ -116,18 +122,18 @@ class DecisionAuditTests(unittest.TestCase):
                 stack.enter_context(patch("india_trader.swing_nse_events.check", return_value=(True, [])))
                 stack.enter_context(patch("india_trader.swing_nse_events.collect", return_value=event))
                 stack.enter_context(patch("india_trader.orb_macro_blackout.entry_clear",
-                                          return_value={"status": "CLEAR_FOR_ENTRY_RESEARCH"}))
+                                          return_value={"status": "CLEAR_FOR_ENTRY_RESEARCH", "date": AT.date().isoformat()}))
                 report = {"fills": [], "entry_wait": [], "entry_blocked": []}
                 entry_one(lifecycle, state, clean, raw, AT, report)
                 rows = self.rows()
                 self.assertEqual(len(rows), 1)
-                expected_status = {"FILLED": "BUY_FILLED", "PARTIAL": "BUY_FILLED", "PENDING": "BUY_PENDING",
+                expected_status = {"FILLED": "BUY_FILLED", "PARTIAL": "BUY_FILLED", "REAL_FILLED": "BUY_FILLED", "PENDING": "BUY_PENDING",
                                    "CANCELLED": "BUY_CANCELLED"}[outcome]
                 self.assertEqual(rows[0]["status"], expected_status, repr((rows, report, broker.mock_calls)))
                 self.assertEqual(rows[0]["order_id"], state["orders"][0]["id"])
                 self.assertEqual(rows[0]["strategy_version"], PROFILE)
-                if outcome in ("FILLED", "PARTIAL"):
-                    self.assertEqual(rows[0]["fill_quantity"], 100 if outcome == "FILLED" else 10)
+                if outcome in ("FILLED", "PARTIAL", "REAL_FILLED"):
+                    self.assertEqual(rows[0]["fill_quantity"], 10 if outcome == "PARTIAL" else 100)
                     self.assertEqual(report["entry_wait"], [])
                 else:
                     self.assertNotIn("fill_quantity", rows[0])
@@ -138,6 +144,11 @@ class DecisionAuditTests(unittest.TestCase):
                 self.assertEqual(state["seen_signals"], [raw["id"]])
                 broker.submit.assert_called_once()
                 broker.fill.assert_called_once()
+                if outcome == "REAL_FILLED":
+                    self.assertEqual(state["positions"][0]["quantity"], 100)
+                    self.assertLess(state["cash_inr"], 100000)
+                    self.assertEqual(len([e for e in state["events"]
+                                          if e["kind"] == "SIMULATED_FILL"]), 1)
 
     def test_append_rejects_incomplete_or_tampered_contract_metadata(self):
         signal_row = signal()
