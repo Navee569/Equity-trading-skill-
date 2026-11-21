@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import urllib.request
+import urllib.error
 from uuid import uuid4
 
 from .provider_credentials import get_credential
@@ -43,6 +44,10 @@ def _profile(isin, token, *, opener=None):
         with connect(req, timeout=18) as response:
             raw = response.read(MAX_BYTES + 1)
             final = response.geturl()
+    except urllib.error.HTTPError as exc:
+        # Preserve a safe status code for retries; never log the request,
+        # Authorization header or arbitrary provider response text.
+        raise SectorUnavailable(f"UPSTOX_PROFILE_HTTP_{exc.code}") from exc
     except (OSError, ValueError, TimeoutError) as exc:
         raise SectorUnavailable("UPSTOX_PROFILE_SOURCE_UNAVAILABLE") from exc
     if final != endpoint or not 12 <= len(raw) <= MAX_BYTES:
@@ -116,7 +121,7 @@ def collect(root, as_of, members, *, token=None, opener=None):
             result[ticker] = load_one(root, as_of, ticker, isin,
                                       token=access, opener=opener)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            missing[ticker] = type(exc).__name__
+            missing[ticker] = str(exc) if isinstance(exc, SectorUnavailable) else type(exc).__name__
         # Rate limit applies to source calls across the worker. The
         # overall provider cap should also be controlled by deployment.
         sleep(0.25)

@@ -204,6 +204,18 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             cfg[strategy]['enabled'] and _path(root, strategy).is_file() and
             snapshot(root, strategy).get('active_strategy_version') == CANDIDATES[strategy]
             for strategy in requested)
+        eligible = {strategy for strategy in requested
+                    if cfg['automation_enabled'] and cfg[strategy]['enabled']
+                    and _path(root, strategy).is_file()
+                    and (strategy != 'positional' or
+                         _positional_due(root, day, now, cfg))}
+        evidence_sensitive = {strategy for strategy in eligible
+                              if snapshot(root, strategy).get('active_strategy_version')
+                              == CANDIDATES[strategy]}
+        from .positional_sector_recovery import revision
+        evidence_revision = revision(root, day) if evidence_sensitive else None
+        recovery_refresh = False
+        staged_before = {}
         if manifest_path.is_symlink():
             raise ValueError('UNIVERSE_CHECKPOINT_SYMLINK')
         if manifest_path.is_file():
@@ -229,14 +241,11 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             # a newly enabled strategy or an earlier --swing-only pass.
             # Reuse the completed symbol cache rather than silently skipping
             # the newly eligible strategy's paper/research step.
-            requested = ('swing',) if swing_only else ('swing', 'positional')
-            eligible = {strategy for strategy in requested
-                        if cfg['automation_enabled'] and cfg[strategy]['enabled']
-                        and _path(root, strategy).is_file()
-                        and (strategy != 'positional' or
-                             _positional_due(root, day, now, cfg))}
             staged_before = manifest.get('staging', {})
-            if (manifest.get('status') == 'COMPLETE' and
+            recovery_refresh = bool(evidence_sensitive and
+                manifest.get('status') == 'COMPLETE' and
+                manifest.get('eligibility_evidence_revision') != evidence_revision)
+            if (manifest.get('status') == 'COMPLETE' and not recovery_refresh and
                     not manifest['excluded'] and
                     len(manifest['completed']) == len(members) and
                     isinstance(staged_before, dict) and
@@ -348,6 +357,13 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                         continue
                 except (OSError, ValueError, TypeError):
                     pass
+            if (recovery_refresh and strategy not in evidence_sensitive and
+                    isinstance(staged_before, dict) and strategy in staged_before and
+                    staged_before[strategy] not in RETRYABLE_STAGING and
+                    not str(staged_before[strategy]).startswith('BLOCKED_')):
+                # A sector recovery is not a new legacy strategy signal.
+                staged[strategy] = staged_before[strategy]
+                continue
             held = snapshot(root, strategy)
             research_day = day
             if (strategy == 'positional' and
@@ -430,6 +446,8 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                     staged[strategy] = 'BLOCKED_' + type(exc).__name__
             else:
                 staged[strategy] = 'SCREEN_' + report['status']
+        if evidence_sensitive:
+            manifest['eligibility_evidence_revision'] = evidence_revision
         manifest['staging'] = staged
         if incomplete and (not partial_swing_allowed or 'swing' not in staged):
             manifest['staging']['reason'] = 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'
@@ -468,6 +486,7 @@ def main(argv=None):
                               swing_only=args.swing_only, as_of=args.as_of)))
         return 0
     last_day = None
+    last_evidence_revision = None
     last_blocked_retry = None
     last_blocked_day = None
     while True:
@@ -475,6 +494,8 @@ def main(argv=None):
         if time(0, 30) <= now.time() < time(8, 45) or args.research_only and args.as_of:
             try:
                 day = date.fromisoformat(args.as_of) if args.as_of else _source_day(now)
+                from .positional_sector_recovery import revision
+                evidence_revision = revision(args.root, day)
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 # Calendar proof is unavailable. Keep the worker alive without
                 # rolling back to an unverified historical NSE trading date.
@@ -490,7 +511,7 @@ def main(argv=None):
                 # without touching previously completed per-symbol checkpoints.
                 due = (last_blocked_day != day or last_blocked_retry is None or
                        now - last_blocked_retry >= timedelta(minutes=15))
-                if last_day != day and due:
+                if (last_day != day or evidence_revision != last_evidence_revision) and due:
                     try:
                         result = once(args.root, now=now, max_symbols=None,
                                       research_only=args.research_only,
@@ -507,6 +528,9 @@ def main(argv=None):
                         last_blocked_day, last_blocked_retry = day, now
                     elif result['status'] != 'SCANNING':
                         last_day = day
+                        # Capture before screening: if a concurrent collector
+                        # publishes more sectors mid-pass, refresh next loop.
+                        last_evidence_revision = evidence_revision
                         last_blocked_day, last_blocked_retry = None, None
         clock_time.sleep(30)
 

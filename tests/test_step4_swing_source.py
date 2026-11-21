@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import unittest
@@ -41,6 +42,10 @@ class Step4SwingSourceTests(unittest.TestCase):
                 result = subprocess.run(
                     ["git", "-C", str(ROOT), "check-attr", "eol", "--", path],
                     check=True, capture_output=True, text=True,
+                    # Windows environment restoration can drop native empty
+                    # GIT_CONFIG_VALUE entries. Preserve the complete mapping,
+                    # including empty values and all existing trust settings.
+                    env=dict(os.environ),
                 )
                 self.assertEqual(result.stdout.strip(), f"{path}: eol: lf")
 

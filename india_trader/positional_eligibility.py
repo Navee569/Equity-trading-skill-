@@ -26,7 +26,8 @@ def load(root, as_of, members, *, now=None):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
         raise EligibilityError("DATED_EXCHANGE_ELIGIBILITY_EVIDENCE_UNAVAILABLE")
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        record = json.loads(raw)
         if (not isinstance(record, dict) or record.get("schema") != 1 or
                 record.get("as_of") != as_of.isoformat() or
                 record.get("benchmark") != "NIFTY500" or
@@ -52,7 +53,11 @@ def load(root, as_of, members, *, now=None):
         items = record.get("stocks")
         if not isinstance(items, dict) or not items or not set(items) <= set(names):
             raise EligibilityError("ELIGIBILITY_STOCK_RECORDS_INVALID")
-        return items
+        from .positional_sector_recovery import apply, RecoveryError
+        try:
+            return apply(root, record, raw, now=clock)
+        except RecoveryError as exc:
+            raise EligibilityError(str(exc)) from exc
     except (KeyError, TypeError, UnicodeError, ValueError, OSError) as exc:
         if isinstance(exc, EligibilityError):
             raise
@@ -62,10 +67,12 @@ def load(root, as_of, members, *, now=None):
 def inspect(root, as_of, members, *, now=None):
     try:
         items = load(root, as_of, members, now=now)
+        from .positional_sector_recovery import quality
         missing = sorted(set(members) - set(items))
         return {"status": "PARTIAL" if missing else "COMPLETE",
                 "available": len(items), "missing": len(missing),
-                "missing_sample": missing[:20], "paper_only": True}
+                "missing_sample": missing[:20], "paper_only": True,
+                "evidence_quality": quality(items)}
     except EligibilityError as exc:
         return {"status": "UNAVAILABLE", "reason": str(exc),
                 "available": 0, "missing": len(members), "paper_only": True}

@@ -91,6 +91,8 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
             "excluded": len(set(missing) | flag_gaps), "complete": False,
             "paper_staging_eligible": False,
         }
+    from .positional_sector_recovery import quality
+    result["eligibility_evidence"] = quality(eligibility)
     result["missing_daily_history"] = missing
     result["missing_eligibility"] = sorted(flag_gaps)
     result["scheduled_event_proof"] = {
@@ -104,6 +106,10 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         "paper_only": True,
     }
     for ticker, meta in result["source_quality"].items():
+        meta["sector_verified"] = (isinstance(eligibility[ticker].get("sector"), str)
+                                   and len(eligibility[ticker]["sector"].strip()) >= 2)
+        meta["sector_recovered_at"] = eligibility[ticker].get("sector_recovered_at")
+        meta["sector_profile_sha256"] = eligibility[ticker].get("sector_profile_sha256")
         meta["nse_future_event_clear"] = scheduled["stocks"][ticker]["clear"]
         meta["nse_board_calendar_sha256"] = (
             scheduled["sources"]["board"]["sha256"])

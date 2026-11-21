@@ -116,9 +116,16 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         saved = load_eligibility(base, as_of, members, now=at)
         if len(saved) != len(members):
             raise AutoEligibilityError("EXISTING_ELIGIBILITY_AUDIT_PARTIAL")
-        return {"status": "ALREADY_AUDITED", "as_of": as_of.isoformat(),
-                "members": len(saved), "paper_only": True,
-                "orders_possible": False}
+        from .positional_sector_recovery import recover, quality
+        result = {"status": "ALREADY_AUDITED", "as_of": as_of.isoformat(),
+                  "members": len(saved), "paper_only": True,
+                  "orders_possible": False, "evidence_quality": quality(saved)}
+        if result["evidence_quality"]["sector_missing"]:
+            access = _refresh_credentials(base, at) if token is None else token
+            result["sector_recovery"] = recover(
+                base, as_of, members, token=access, now=at, opener=opener)
+            result["evidence_quality"] = result["sector_recovery"]["quality"]
+        return result
     access = _refresh_credentials(base, at)
     if token is not None:
         # Explicit dependency injection remains supported for offline tests.
@@ -225,6 +232,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         "source_day_count": len(dates), "stock_count": len(members),
         "unavailable_corporate_action_tickers": sorted(corporate["missing"]),
         "unavailable_sector_profile_tickers": sorted(company_sectors["missing"]),
+        "sector_profile_failure_reasons": company_sectors["missing"],
         "exclusions": excluded, "stocks": stocks,
     }
     _write_once(target, audit)
@@ -239,6 +247,18 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             "reg1_sha256": reg["sha256"], "circuit_sha256": circuit["sha256"],
             "nse_actions_sha256": official_actions["sha256"],
             "path": str(target), "orders_possible": False, "paper_only": True}
+
+
+def _existing_final_audit(root, now):
+    days = []
+    for path in (Path(root) / DEST).glob("????-??-??.json"):
+        try:
+            day = date.fromisoformat(path.stem)
+            if datetime.combine(day, time(17, 0), IST) <= now:
+                days.append(day)
+        except ValueError:
+            continue
+    return max(days) if days else None
 
 
 def main(argv=None):
@@ -258,13 +278,14 @@ def main(argv=None):
         while True:
             try:
                 clock = datetime.now(IST)
-                if clock.time() < time(17, 0):
+                target = _existing_final_audit(args.root, clock)
+                if clock.time() < time(17, 0) and args.as_of is None and target is None:
                     outcome = {"status": "WAIT_FOR_FINAL_NSE_EOD",
                                "paper_only": True, "orders_possible": False}
                 else:
                     from . import swing_scan
                     target = (date.fromisoformat(args.as_of) if args.as_of else
-                              swing_scan._cutoff(clock))
+                              target if clock.time() < time(17, 0) else swing_scan._cutoff(clock))
                     outcome = build(
                         args.root, target, now=clock,
                         action_workers=args.action_workers)
@@ -281,9 +302,12 @@ def main(argv=None):
         if args.command == "status":
             members = current_nifty500_master(root, now=now)
             record = load_eligibility(root, day, members, now=now)
+            from .positional_sector_recovery import quality
             result = {"status": "AUDITED", "as_of": day.isoformat(),
                       "members": len(record),
                       "ready": len(record) == len(members),
+                      "readiness_scope": "MEMBERSHIP_COVERAGE_ONLY",
+                      "evidence_quality": quality(record),
                       "paper_only": True, "orders_possible": False}
         else:
             result = build(root, day, now=now, action_workers=args.action_workers)
