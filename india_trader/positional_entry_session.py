@@ -208,11 +208,15 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
     # month-end research is not perpetual permission to BUY.
     if momentum:
         try:
-            from . import swing_scan
+            from .swing_official_prevclose import previous_completed_session
             from .positional_momentum import index_regime
             from .positional_eligibility import load as load_eligibility
             from .nifty500_universe import current_nifty500_master
-            prior_day = swing_scan._cutoff(now)
+            # The latest calendar date may be a Sunday or exchange holiday.
+            # Every initial/retry BUY needs the latest completed NSE session,
+            # not a nonexistent audit and not the old month-end snapshot.
+            prior_day = previous_completed_session(
+                now.date(), root=account_root, now=now)
             index_doc = manager.fetch_daily_history("^NIFTY500", prior_day)
             if (index_doc.get("provider") != "UPSTOX" or
                     index_regime(index_doc["bars"], prior_day)["state"] != "RISK-ON"):

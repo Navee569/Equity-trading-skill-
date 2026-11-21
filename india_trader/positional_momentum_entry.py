@@ -56,7 +56,11 @@ def sizing(state, broker, plan, quote, current=None):
             abs(ltp / reference - 1) * 100 >
             dec(policy["max_gap_pct"])):
         raise MorningEntryError("POSITIONAL_NEXT_SESSION_GAP_TOO_WIDE")
-    maximum = min(ask * Decimal("1.001"), ltp * Decimal("1.002"))
+    # The broker models prices in paise. Compare both sides at that same
+    # currency precision; a rounded fill must not be rejected against an
+    # unrounded sub-paisa limit calculated from the identical 10-bps price.
+    maximum = min(money(ask * Decimal("1.001")),
+                  money(ltp * Decimal("1.002")))
     expected = money(ask * (1 + dec(policy["slippage_bps_per_side"]) / 10000))
     if expected > maximum or maximum <= 0:
         raise MorningEntryError("NO_MARKETABLE_LIMIT_WITHIN_SLIPPAGE_CAP")
