@@ -106,6 +106,19 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
         "paper_only": True,
     }
     for ticker, meta in result["source_quality"].items():
+        meta['evidence_block_reasons'] = [key for key in (
+            'adjusted_prices_verified', 'surveillance_verified',
+            'circuit_history_verified') if eligibility[ticker].get(key) is not True]
+        history = histories.get(ticker, [])
+        listing_day = eligibility[ticker].get('official_listing_date')
+        meta['official_listing_date'] = listing_day
+        meta['history_observations'] = len(history)
+        meta['history_length_status'] = (
+            'VERIFIED_LISTING_AGE_BELOW_260_SESSIONS'
+            if len(history) < 260 and history and listing_day == history[0].get('date')
+            else 'SUFFICIENT' if len(history) >= 260 else 'HISTORY_COVERAGE_UNVERIFIED')
+        meta['adjusted_history_provider'] = eligibility[ticker].get('price_history_provider')
+        meta['price_history_sha256'] = eligibility[ticker].get('price_history_sha256')
         meta["sector_verified"] = (isinstance(eligibility[ticker].get("sector"), str)
                                    and len(eligibility[ticker]["sector"].strip()) >= 2)
         meta["sector_recovered_at"] = eligibility[ticker].get("sector_recovered_at")

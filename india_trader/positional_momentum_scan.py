@@ -196,6 +196,10 @@ def screen(symbols, *, root, now, as_of, paper_snapshot,
     for ticker, metadata in result.get("source_quality", {}).items():
         if ticker in history_providers and isinstance(metadata, dict):
             metadata["provider"] = history_providers[ticker]
+            metadata['evidence_block_reasons'] = [key for key in (
+                'adjusted_prices_verified', 'surveillance_verified',
+                'circuit_history_verified') if flags[ticker].get(key) is not True]
+            metadata['adjusted_history_provider'] = flags[ticker].get('price_history_provider')
     result["missing_history"] = missing
     result["verified_history_count"] = len(histories) - len(
         [name for name in histories if name not in symbols])

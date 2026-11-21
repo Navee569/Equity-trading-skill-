@@ -281,8 +281,9 @@ def independently_verified_structural_exits(root, state, manager, as_of, now):
                 raise PositionalEODError("STRUCTURAL_EXIT_REQUIRES_VERIFIED_DAILY")
             # A live 1-minute quote or an unverified Yahoo history is NOT an
             # acceptable historical daily-close structural trigger.
+            from .positional_evidence_recovery import normalized_history
             reason = structural_reason(
-                pos, doc["bars"], as_of,
+                pos, normalized_history(name, doc['bars'], as_of, audit.get(name, {})), as_of,
                 member=True if members is None else name in members,
                 surveillance=audit.get(name))
             if reason:
@@ -319,6 +320,11 @@ def verified_daily_decisions(root, state, manager, as_of, now):
             surveillance = load_eligibility(root, as_of, members, now=now)
         except EligibilityError:
             surveillance = {}
+        from .positional_evidence_recovery import normalized_history
+        for position in state['positions']:
+            if position.get('strategy_version') == PROFILE:
+                ticker = position['ticker']
+                histories[ticker] = normalized_history(ticker, histories[ticker], as_of, surveillance.get(ticker, {}))
         result = decisions(
             as_of, state["positions"], histories, benchmark["bars"], members,
             surveillance=surveillance, cash_inr=state["cash_inr"])

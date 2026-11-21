@@ -150,7 +150,11 @@ def daily_actions(state, manager, as_of, now, root):
                 # Only the new Donchian version receives its exact recorded
                 # pre-ex-date factor history. Legacy raw daily bars are never
                 # rewritten, nor are new-profile exits retroactively filled.
-                valuation_bars = adjusted_daily_history(doc["bars"], pos)
+                from .positional_evidence_recovery import normalized_history
+                proof = audits.get(ticker, {})
+                valuation_bars = (normalized_history(ticker, doc['bars'], as_of, proof)
+                    if '_verified_adjusted_history' in proof else
+                    adjusted_daily_history(doc['bars'], pos))
             else:
                 valuation_bars = doc["bars"]
             frame = _bars(

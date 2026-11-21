@@ -109,7 +109,8 @@ def rank(as_of, members, histories, eligibility):
             sector = evidence.get("sector")
             if not isinstance(sector, str) or len(sector) < 2:
                 raise MomentumError("SECTOR_UNVERIFIED")
-            row = stock_metrics(histories[ticker], as_of)
+            from .positional_evidence_recovery import normalized_history
+            row = stock_metrics(normalized_history(ticker, histories[ticker], as_of, evidence), as_of)
             if row["close"] < 100 or row["median_turnover"] < MIN_TURNOVER:
                 raise MomentumError("PRICE_OR_MEDIAN_TURNOVER_EXCLUSION")
             accepted.append({"ticker": ticker, "sector": sector, **row,

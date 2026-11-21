@@ -66,7 +66,8 @@ def candidate(ticker, raw_history, as_of, evidence):
     with the 20 sessions preceding yesterday (no off-by-one lookahead).
     The signal day's volume belongs in the 20-session mean by design.
     """
-    bars = _bars(raw_history, as_of, minimum=260)
+    from .positional_evidence_recovery import normalized_history
+    bars = _bars(normalized_history(ticker, raw_history, as_of, evidence), as_of, minimum=260)
     if not isinstance(evidence, dict) or evidence.get("as_of") != as_of.isoformat():
         raise DonchianError("EXCHANGE_ELIGIBILITY_DATE_UNVERIFIED")
     if any(evidence.get(key) is not True for key in (

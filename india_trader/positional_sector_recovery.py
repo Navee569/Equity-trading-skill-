@@ -63,6 +63,10 @@ def revision(root, as_of):
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
             raise RecoveryError('SECTOR_RECOVERY_SOURCE_INVALID')
         digest.update(path.name.encode()); digest.update(path.read_bytes())
+    from .positional_evidence_recovery import revision as source_revision
+    extra = source_revision(root, as_of)
+    if extra is not None:
+        digest.update(extra.encode())
     return digest.hexdigest()
 
 

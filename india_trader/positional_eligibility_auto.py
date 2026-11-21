@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, time
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -125,6 +126,18 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             result["sector_recovery"] = recover(
                 base, as_of, members, token=access, now=at, opener=opener)
             result["evidence_quality"] = result["sector_recovery"]["quality"]
+        if saved and any(row.get(k) is not True for row in saved.values()
+                         for k in ('adjusted_prices_verified', 'circuit_history_verified')):
+            from .positional_evidence_recovery import recover as recover_sources
+            access = _refresh_credentials(base, at) if token is None else token
+            feed = manager if manager is not None else MarketDataManager(now=at, root=base)
+            try:
+                result['source_recovery'] = recover_sources(
+                    base, as_of, manager=feed, token=access, now=at, opener=opener)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                result['source_recovery'] = {'status': 'BLOCKED',
+                    'reason': str(exc) if re.fullmatch('[A-Z][A-Z0-9_]{2,120}', str(exc)) else type(exc).__name__}
+            result['evidence_quality'] = quality(load_eligibility(base, as_of, members, now=at))
         return result
     access = _refresh_credentials(base, at)
     if token is not None:

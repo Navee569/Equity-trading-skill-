@@ -54,9 +54,12 @@ def load(root, as_of, members, *, now=None):
         if not isinstance(items, dict) or not items or not set(items) <= set(names):
             raise EligibilityError("ELIGIBILITY_STOCK_RECORDS_INVALID")
         from .positional_sector_recovery import apply, RecoveryError
+        from .positional_evidence_recovery import EvidenceRecoveryError
         try:
-            return apply(root, record, raw, now=clock)
-        except RecoveryError as exc:
+            items = apply(root, record, raw, now=clock)
+            from .positional_evidence_recovery import apply as apply_sources
+            return apply_sources(root, record, raw, items, now=clock)
+        except (RecoveryError, EvidenceRecoveryError) as exc:
             raise EligibilityError(str(exc)) from exc
     except (KeyError, TypeError, UnicodeError, ValueError, OSError) as exc:
         if isinstance(exc, EligibilityError):

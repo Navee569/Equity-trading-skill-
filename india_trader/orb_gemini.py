@@ -96,6 +96,9 @@ def benchmark(day, index, vix):
 def daily_candidate(ticker, doc, as_of, audit, event,
                     *, expected_sessions=None):
     """Return rank evidence for exactly one official Nifty 500 stock."""
+    from .positional_evidence_recovery import normalized_history
+    if isinstance(doc, dict) and isinstance(doc.get('bars'), list):
+        doc = {**doc, 'bars': normalized_history(ticker, doc['bars'], as_of, audit)}
     rows = _history(doc, as_of, 51)
     if expected_sessions is not None and [
             row[0].isoformat() for row in rows[-51:]] != list(

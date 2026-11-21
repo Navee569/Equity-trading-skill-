@@ -65,9 +65,9 @@ def multiplier(purpose):
         # "Split 1:5" alone is too ambiguous to authorize an adjustment.
         match = re.search(
             r"(?:face value|f\.v\.|equity shares?).{0,140}?"
-            r"from\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)"
-            r"(?:\s*/\s*-)?\s*(?:to|into)\s*"
-            r"(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)",
+            r"from\s*(?:rs\.?|re\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)"
+            r"(?:\s*/\s*-)?(?:\s*per\s+(?:equity\s+)?share)?\s*(?:to|into)\s*"
+            r"(?:rs\.?|re\.?|inr|₹)?\s*(\d+(?:\.\d{1,2})?)",
             low)
         if not match:
             raise CorporateNormalizationError("SPLIT_FACE_VALUES_UNVERIFIED")
