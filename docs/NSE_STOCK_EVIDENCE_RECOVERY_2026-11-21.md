@@ -94,3 +94,21 @@ The development validation batch is retained, with an append-only availability
 marker preventing its initial job-start timestamps from being used as completed
 source capture times. Later circuit improvements create new immutable carriers;
 retries neither overwrite old proof nor let an earlier replay see future data.
+## Follow-up: known closed days and monthly schedule
+
+The production readiness check exposed a second independent bug in
+`market_scanner.trading_day`: during weekday trading hours on an actual Saturday,
+the missing-live-proof guard ran before the known-weekend exclusion. This caused
+`is_month_end` for the preceding Friday to raise
+`MONTH_END_CALENDAR_UNVERIFIED` while trying to skip the Saturday.
+
+Known closed days now return their calendar reason after authenticated
+special-session proof is checked. A published special session without matching
+live proof still reports unverified, and an ordinary weekday still requires its
+live proof. No session hours, order timing, or trading-day admission is extended.
+Five focused regression cases cover the weekend, month-end iteration, ordinary
+weekday outage, confirmed special session, and unconfirmed published special
+session. Final full-suite and exact deployment results are in the private receipt.
+Final calendar-follow-up native Windows validation: **1,829 tests, 20 skipped,
+zero failures/errors**, 263.820 seconds. All five new closed-day/special-session
+regressions pass. Python syntax compilation also passes.

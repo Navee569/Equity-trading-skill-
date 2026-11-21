@@ -132,6 +132,18 @@ def trading_day(d, *, now=None, root="."):
             return True, ""
         if observed_session_day(d, root=root, now=clock):
             return True, "verified NSE cash day completed"
+        # A known closed day needs no live-open proof. Keep authenticated
+        # special-session observations above these static exclusions, but do
+        # not mislabel a Saturday/holiday as an unknown live trading day.
+        if d.year in CALENDAR_YEARS:
+            known_closed = d.weekday() >= 5 or d.isoformat() in NSE_HOLIDAYS
+            if known_closed and calendar_source.status(d, now=clock)['state'] == 'SPECIAL':
+                return False, "published NSE special-session live status not verified"
+            if d.weekday() >= 5:
+                return False, "weekend"
+            holiday = NSE_HOLIDAYS.get(d.isoformat())
+            if holiday:
+                return False, "NSE holiday: " + holiday
         # Historical replay/test clocks remain deterministic. Require fresh
         # exchange-status proof for the *actual* local market date, never
         # mistake a simulated past timestamp for today's live session.
