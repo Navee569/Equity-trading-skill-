@@ -151,7 +151,7 @@ class StrategyBaselineRestoreTest(unittest.TestCase):
             root = base / "checkout"
             root.mkdir()
             _seed(root)
-            actual = root / "trader/state/paper-lifecycle.json"
+            actual = (root / "trader/state/paper-lifecycle.json").resolve(strict=True)
             with patch.object(snapshot_module, "_git", side_effect=_fake_git):
                 with patch.object(Path, "is_symlink", autospec=True,
                                   side_effect=lambda path: path == actual):
