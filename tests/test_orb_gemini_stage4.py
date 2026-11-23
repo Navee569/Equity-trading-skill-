@@ -217,7 +217,9 @@ class GeminiORBDailyAndRisk(TestCase):
         as_of = date(2026, 11, 13)
         provider_doc = daily(as_of, n=260)
         recovered = [dict(row) for row in provider_doc["bars"]]
-        provider_doc["bars"][-1]["close"] += 1.5
+        provider_doc["bars"][-1]["close"] += 3.0
+        provider_doc["bars"][-1]["high"] += 5.0
+        recovered[-1]["high"] += 5.0
         evidence = audit(as_of)
         evidence.update({
             "_verified_adjusted_ticker": "TEST1.NS",
