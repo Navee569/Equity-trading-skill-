@@ -11,6 +11,19 @@ from .participation_swing import features,screen_frames,normal_sessions,weekly_e
 from .stage5_paper_fee_bridge import anticipated_fees
 
 
+
+def _documented_adjustment_exclusion(meta, isin, as_of):
+ """An audited capital event is an ineligible security, not a source outage."""
+ import re
+ return (meta.get('as_of') == as_of.isoformat()
+         and meta.get('adjusted_prices_verified') is False
+         and meta.get('corporate_action_evidence_missing') is False
+         and meta.get('unadjusted_price_history_has_actions') is True
+         and meta.get('source_instrument_isin') == isin
+         and all(isinstance(meta.get(key),str) and re.fullmatch('[0-9a-f]{64}',meta[key])
+                 for key in ('corporate_action_evidence_sha256','nse_corporate_action_evidence_sha256')))
+
+
 def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher=None,**unused):
  from .market_data_manager import MarketDataManager
  from .positional_eligibility import load as eligibility_load
@@ -27,12 +40,17 @@ def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher
    doc=fetch(ticker,as_of)
    if not isinstance(doc,dict) or doc.get('provider') not in ('UPSTOX','FYERS','NSE'):raise ValueError('VERIFIED_HISTORY_REQUIRED')
    rows=doc['bars'];frame=features(rows,as_of);meta=audit.get(ticker,{})
-   if meta.get('adjusted_prices_verified') is not True:raise ValueError('ADJUSTED_PRICES_UNVERIFIED')
+   if meta.get('adjusted_prices_verified') is not True:
+    if _documented_adjustment_exclusion(meta,members[ticker],as_of):
+     rank_exclusions[ticker]='CORPORATE_ACTION_ADJUSTMENT_REVIEW';histories[ticker]=rows;continue
+    raise ValueError('ADJUSTED_PRICES_UNVERIFIED')
+   from .positional_evidence_recovery import normalized_history
+   rows=normalized_history(ticker,rows,as_of,meta);frame=features(rows,as_of)
    sector=meta.get('sector')
    if not isinstance(sector,str) or len(sector.strip())<2:
     rank_exclusions[ticker]='SECTOR_UNVERIFIED';histories[ticker]=rows;continue
    frames[ticker]=frame;sectors[ticker]=sector;histories[ticker]=rows
-   quality[ticker]={'provider':doc['provider'],'latest_date':as_of.isoformat(),'adjusted_prices_verified':True,'sector':sector,'sha256':hashlib.sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest()}
+   quality[ticker]={'provider':meta.get('price_history_provider',doc['provider']) if '_verified_adjusted_history' in meta else doc['provider'],'original_provider':doc['provider'],'latest_date':as_of.isoformat(),'adjusted_prices_verified':True,'sector':sector,'sha256':hashlib.sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest()}
   except (ValueError,KeyError,TypeError,OSError) as exc:missing[ticker]=str(exc) if isinstance(exc,ValueError) and len(str(exc))<=100 and str(exc).replace('_','').isupper() else 'PROVIDER_OR_SOURCE_UNAVAILABLE'
  benchmark=fetch('^NIFTY500',as_of)
  if not isinstance(benchmark,dict) or benchmark.get('provider') not in ('UPSTOX','FYERS','NSE'):raise ValueError('PARTICIPATION_VERIFIED_NIFTY500_REQUIRED')
@@ -40,9 +58,18 @@ def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher
  if index.index[-1].date()!=as_of:raise ValueError('PARTICIPATION_INDEX_SESSION_MISMATCH')
  report={'mode':'PAPER_RESEARCH_ONLY','strategy':'FOUR_STOCK_PARTICIPATION_SWING','status':'SCANNED','as_of':as_of.isoformat(),'generated_at':now.isoformat(),'orders_possible':False,'entry_ready':False,'paper_only':True,'backtest_ready':False,'signals':[],'source_quality':quality,'skipped':[{'ticker':t,'reason':r} for t,r in missing.items()],'universe_coverage':{'total':len(symbols),'valid':len(histories),'excluded':len(missing),'complete':not missing,'paper_staging_eligible':not missing}}
  report['rank_universe_exclusions']=rank_exclusions
+ report['rank_exclusion_evidence']={t:{key:audit[t][key] for key in ('as_of','source_instrument_isin','corporate_action_evidence_sha256','nse_corporate_action_evidence_sha256')} for t,reason in rank_exclusions.items() if reason=='CORPORATE_ACTION_ADJUSTMENT_REVIEW'}
+ report['source_eligibility_policy']='PARTICIPATION_DOCUMENTED_CORPORATE_EXCLUSIONS_V1'
+ report['universe_coverage'].update(source_records_checked=len(histories),rank_input_histories=len(frames),rank_excluded=len(rank_exclusions),corporate_action_excluded=sum(r=='CORPORATE_ACTION_ADJUSTMENT_REVIEW' for r in rank_exclusions.values()))
  report['skipped'] += [{'ticker':t,'reason':r} for t,r in rank_exclusions.items()]
  stamp(report,'swing',source={'strategy_version':PARTICIPATION})
  if missing:report.update(status='INCOMPLETE_UNIVERSE_RESEARCH_ONLY',reason='PARTICIPATION_VERIFIED_PEER_INPUTS_MISSING');return report
+ held_names=set(paper_snapshot.get('positions',{}))|{p['ticker'] for p in paper_snapshot.get('position_records',[])}
+ held_review=sorted(t for t in held_names if rank_exclusions.get(t)=='CORPORATE_ACTION_ADJUSTMENT_REVIEW')
+ if held_review:
+  report.update(status='BLOCKED_PARTICIPATION_HELD_ADJUSTMENT_REVIEW',reason='PARTICIPATION_HELD_ADJUSTMENT_REVIEW_REQUIRED',held_adjustment_review=held_review)
+  report['universe_coverage']['paper_staging_eligible']=False
+  return report
  calculations=screen_frames(frames,index,as_of);target=weekly_entry_day(as_of,root=root,now=now);held=set(paper_snapshot.get('positions',{}));equity=dec(paper_snapshot['cash'])
  for p in paper_snapshot.get('position_records',[]):
   f=frames.get(p['ticker'])

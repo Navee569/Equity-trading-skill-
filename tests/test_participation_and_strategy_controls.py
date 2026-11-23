@@ -134,6 +134,38 @@ class ControlsTests(unittest.TestCase):
   with patch('india_trader.nifty500_universe.current_nifty500_master',return_value=dict.fromkeys(symbols,'TEST')),patch('india_trader.positional_eligibility.load',return_value={}):
    r=collect(symbols,root=self.root,now=SOURCE,as_of=SOURCE.date(),paper_snapshot={'active_strategy_version':PARTICIPATION,'cash':400000,'positions':{},'position_records':[]},history_fetcher=fetch);self.assertEqual(r['status'],'INCOMPLETE_UNIVERSE_RESEARCH_ONLY');self.assertFalse(r['signals'])
 
+ def _corporate_scan(self,change=None,held=False,failed=False):
+  from india_trader.participation_swing_runtime import collect
+  symbols=[f'N{i}.NS' for i in range(10)];chart=rows();audit={t:{'adjusted_prices_verified':True,'sector':'TECH'} for t in symbols}
+  audit[symbols[0]].update(as_of='2026-11-20',adjusted_prices_verified=False,corporate_action_evidence_missing=False,unadjusted_price_history_has_actions=True,source_instrument_isin='TEST',corporate_action_evidence_sha256='a'*64,nse_corporate_action_evidence_sha256='b'*64)
+  if change:change(audit[symbols[0]])
+  def fetch(t,d):
+   if failed and t==symbols[0]:raise ValueError('PROVIDER_OUTAGE')
+   return {'provider':'UPSTOX','bars':chart}
+  with patch('india_trader.nifty500_universe.current_nifty500_master',return_value=dict.fromkeys(symbols,'TEST')),patch('india_trader.positional_eligibility.load',return_value=audit):
+   r=collect(symbols,root=self.root,now=SOURCE,as_of=SOURCE.date(),paper_snapshot={'active_strategy_version':PARTICIPATION,'cash':400000,'positions':{symbols[0]:1} if held is True else {},'position_records':[{'ticker':symbols[0]}] if held=='records' else []},history_fetcher=fetch)
+  return r
+ def test_documented_unadjusted_capital_action_excludes_only_affected_security(self):
+  r=self._corporate_scan();self.assertEqual(r['status'],'SCANNED');self.assertTrue(r['universe_coverage']['complete']);self.assertEqual(r['universe_coverage']['valid'],10);self.assertEqual(r['universe_coverage']['rank_input_histories'],9);self.assertEqual(r['universe_coverage']['corporate_action_excluded'],1);self.assertEqual(r['rank_universe_exclusions'],{'N0.NS':'CORPORATE_ACTION_ADJUSTMENT_REVIEW'});self.assertNotIn('N0.NS',r['source_quality']);self.assertFalse(any(x['ticker']=='N0.NS' for x in r['signals']))
+ def test_missing_or_unmatched_action_proof_cannot_be_treated_as_exclusion(self):
+  for key,value in [('as_of','2026-11-19'),('corporate_action_evidence_missing',True),('unadjusted_price_history_has_actions',False),('source_instrument_isin','OTHER'),('corporate_action_evidence_sha256','bad'),('nse_corporate_action_evidence_sha256',None)]:
+   with self.subTest(key=key):
+    r=self._corporate_scan(lambda row:row.update({key:value}));self.assertEqual(r['status'],'INCOMPLETE_UNIVERSE_RESEARCH_ONLY');self.assertFalse(r['universe_coverage']['paper_staging_eligible']);self.assertFalse(r['signals'])
+ def test_provider_outage_still_blocks_even_for_known_corporate_action(self):
+  r=self._corporate_scan(failed=True);self.assertEqual(r['status'],'INCOMPLETE_UNIVERSE_RESEARCH_ONLY');self.assertFalse(r['signals']);self.assertFalse(r['universe_coverage']['complete'])
+ def test_existing_affected_holding_keeps_account_review_gate(self):
+  r=self._corporate_scan(held=True);self.assertEqual(r['status'],'BLOCKED_PARTICIPATION_HELD_ADJUSTMENT_REVIEW');self.assertFalse(r['universe_coverage']['paper_staging_eligible']);self.assertFalse(r['signals']);self.assertEqual(r['held_adjustment_review'],['N0.NS']);self.assertEqual(self._corporate_scan(held='records')['status'],'BLOCKED_PARTICIPATION_HELD_ADJUSTMENT_REVIEW')
+ def test_verified_adjustment_restores_security_to_rank_inputs(self):
+  r=self._corporate_scan(lambda row:row.update(adjusted_prices_verified=True));self.assertEqual(r['status'],'SCANNED');self.assertFalse(r['rank_universe_exclusions']);self.assertEqual(r['universe_coverage']['rank_input_histories'],10)
+ def test_recovered_exchange_prices_are_used_instead_of_raw_provider_history(self):
+  import hashlib
+  from india_trader.positional_evidence_recovery import _digest
+  corrected=rows(n=260)
+  def adjusted(meta):meta.update(adjusted_prices_verified=True,as_of='2026-11-20',_verified_adjusted_ticker='N0.NS',_verified_adjusted_history=corrected,price_history_provider='NSE',price_history_sha256=_digest(corrected))
+  # Match the latest mark while retaining a different verified historical window.
+  corrected[-1].update({k:rows()[-1][k] for k in ('open','high','low','close')})
+  r=self._corporate_scan(adjusted);self.assertEqual(r['status'],'SCANNED');self.assertEqual(r['source_quality']['N0.NS']['provider'],'NSE');self.assertEqual(r['source_quality']['N0.NS']['sha256'],hashlib.sha256(json.dumps(corrected,sort_keys=True,allow_nan=False).encode()).hexdigest())
+
  def test_disabled_market_monitor_still_executes_participation_stop(self):
   from india_trader.swing_protection import once
   self.staged();s,b,out=self.execute();self.config(enabled=False);tape=Tape(at=OPEN.replace(minute=18),price=85);result=once(self.root,now=tape.at,manager=tape);after=self.state();self.assertFalse(after['positions'],result);self.assertEqual(after['orders'][-1]['side'],'SELL');self.assertEqual(after['orders'][-1]['strategy_version'],PARTICIPATION);self.assertEqual(reconcile(after)['status'],'BALANCED')
