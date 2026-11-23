@@ -244,16 +244,11 @@ def _verified_history_with_mark_check(ticker, rows, as_of, evidence, *,
                 official_low <= 0 or official_high < official_low or
                 not official_low <= official <= official_high):
             raise ValueError()
-        # A provider close outside the official NSE session range is not a
-        # closing-methodology difference; it remains a hard evidence failure.
-        if not official_low <= actual <= official_high:
-            raise EvidenceRecoveryError('PRICE_RECOVERY_PROVIDER_MARK_OUTSIDE_NSE_RANGE')
-    except EvidenceRecoveryError:
-        raise
     except (KeyError, TypeError, ArithmeticError, ValueError):
         raise EvidenceRecoveryError('PRICE_RECOVERY_LATEST_MARK_INVALID') from None
     difference = abs(actual - official)
     tolerance = max(Decimal('.10'), official * Decimal('.002'))
+    in_session_range = official_low <= actual <= official_high
     return [dict(row) for row in bars], {
         'provider': provider or 'UNSPECIFIED',
         'provider_close': str(actual),
@@ -261,8 +256,10 @@ def _verified_history_with_mark_check(ticker, rows, as_of, evidence, *,
         'absolute_difference': str(difference),
         'difference_pct': str(difference / official * Decimal(100)),
         'allowed_difference': str(tolerance),
-        'status': ('MATCH' if difference <= tolerance else
-                   'WITHIN_NSE_SESSION_RANGE_DIFFERENCE'),
+        'status': (
+            'OUTSIDE_NSE_SESSION_RANGE' if not in_session_range else
+            'MATCH' if difference <= tolerance else
+            'WITHIN_NSE_SESSION_RANGE_DIFFERENCE'),
     }
 
 
@@ -284,8 +281,12 @@ def normalized_history_for_orb(ticker, rows, as_of, evidence, *, provider):
     positional consumers continue using normalized_history() and its
     original strict close-match requirement.
     """
-    return _verified_history_with_mark_check(
+    bars, mark_check = _verified_history_with_mark_check(
         ticker, rows, as_of, evidence, provider=provider)
+    if (mark_check is not None and
+            mark_check['status'] == 'OUTSIDE_NSE_SESSION_RANGE'):
+        raise EvidenceRecoveryError('PRICE_RECOVERY_PROVIDER_MARK_OUTSIDE_NSE_RANGE')
+    return bars, mark_check
 
 
 def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin):
