@@ -214,26 +214,78 @@ def apply(root, record, raw, items, *, now):
     return items
 
 
-def normalized_history(ticker, rows, as_of, evidence):
-    """Only Gemini consumers use this view. Legacy/raw candles stay intact."""
+def _verified_history_with_mark_check(ticker, rows, as_of, evidence, *,
+                                        provider=None):
+    """Validate NSE recovery provenance and describe the latest provider mark."""
     if not isinstance(evidence, dict) or '_verified_adjusted_history' not in evidence:
-        return rows
+        return rows, None
     if evidence.get('as_of') != as_of.isoformat() or evidence.get('_verified_adjusted_ticker') != ticker:
         raise EvidenceRecoveryError('PRICE_RECOVERY_AS_OF_MISMATCH')
     bars = evidence['_verified_adjusted_history']
     if not isinstance(bars, list) or len(bars) != 260 or _digest(bars) != evidence.get('price_history_sha256'):
         raise EvidenceRecoveryError('PRICE_RECOVERY_HISTORY_MISMATCH')
-    # Prevent a stale/substituted provider mark being used with a different
-    # source security. The exchange's completed history remains authoritative.
-    if not rows or rows[-1].get('date') != as_of.isoformat():
+    # The recovered NSE history remains the calculation authority. Require a
+    # same-session provider mark, but do not let a small close-methodology
+    # difference replace otherwise hash-verified exchange candles.
+    if (not isinstance(rows, (list, tuple)) or not rows or
+            not isinstance(rows[-1], dict) or
+            rows[-1].get('date') != as_of.isoformat()):
         raise EvidenceRecoveryError('PRICE_RECOVERY_PROVIDER_SESSION_MISMATCH')
+    if provider is not None and provider not in ('UPSTOX', 'FYERS', 'NSE'):
+        raise EvidenceRecoveryError('PRICE_RECOVERY_PROVIDER_UNVERIFIED')
     try:
-        actual, official = Decimal(str(rows[-1]['close'])), Decimal(str(bars[-1]['close']))
-        if not actual.is_finite() or actual <= 0 or abs(actual-official) > max(Decimal('.10'), official * Decimal('.002')):
-            raise EvidenceRecoveryError('PRICE_RECOVERY_LATEST_MARK_DISAGREES')
-    except (KeyError, TypeError, ArithmeticError):
+        actual = Decimal(str(rows[-1]['close']))
+        official = Decimal(str(bars[-1]['close']))
+        official_low = Decimal(str(bars[-1]['low']))
+        official_high = Decimal(str(bars[-1]['high']))
+        if (not all(value.is_finite() for value in
+                    (actual, official, official_low, official_high)) or
+                actual <= 0 or official <= 0 or
+                official_low <= 0 or official_high < official_low or
+                not official_low <= official <= official_high):
+            raise ValueError()
+        # A provider close outside the official NSE session range is not a
+        # closing-methodology difference; it remains a hard evidence failure.
+        if not official_low <= actual <= official_high:
+            raise EvidenceRecoveryError('PRICE_RECOVERY_PROVIDER_MARK_OUTSIDE_NSE_RANGE')
+    except EvidenceRecoveryError:
+        raise
+    except (KeyError, TypeError, ArithmeticError, ValueError):
         raise EvidenceRecoveryError('PRICE_RECOVERY_LATEST_MARK_INVALID') from None
-    return [dict(row) for row in bars]
+    difference = abs(actual - official)
+    tolerance = max(Decimal('.10'), official * Decimal('.002'))
+    return [dict(row) for row in bars], {
+        'provider': provider or 'UNSPECIFIED',
+        'provider_close': str(actual),
+        'nse_verified_close': str(official),
+        'absolute_difference': str(difference),
+        'difference_pct': str(difference / official * Decimal(100)),
+        'allowed_difference': str(tolerance),
+        'status': ('MATCH' if difference <= tolerance else
+                   'WITHIN_NSE_SESSION_RANGE_DIFFERENCE'),
+    }
+
+
+def normalized_history(ticker, rows, as_of, evidence):
+    """Strict recovered history view used by non-ORB consumers."""
+    bars, mark_check = _verified_history_with_mark_check(
+        ticker, rows, as_of, evidence)
+    if mark_check is not None and mark_check['status'] != 'MATCH':
+        raise EvidenceRecoveryError('PRICE_RECOVERY_LATEST_MARK_DISAGREES')
+    return bars
+
+
+def normalized_history_for_orb(ticker, rows, as_of, evidence, *, provider):
+    """ORB-only NSE-authoritative history with an explicit provider mark audit.
+
+    The recovered NSE candles are accepted only after the same provenance,
+    hash, ticker, session and official-day-range checks as the strict view.
+    The Upstox close difference is carried into the ORB candidate for review;
+    positional consumers continue using normalized_history() and its
+    original strict close-match requirement.
+    """
+    return _verified_history_with_mark_check(
+        ticker, rows, as_of, evidence, provider=provider)
 
 
 def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin):

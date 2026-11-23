@@ -96,9 +96,12 @@ def benchmark(day, index, vix):
 def daily_candidate(ticker, doc, as_of, audit, event,
                     *, expected_sessions=None):
     """Return rank evidence for exactly one official Nifty 500 stock."""
-    from .positional_evidence_recovery import normalized_history
+    from .positional_evidence_recovery import normalized_history_for_orb
+    provider_mark_check = None
     if isinstance(doc, dict) and isinstance(doc.get('bars'), list):
-        doc = {**doc, 'bars': normalized_history(ticker, doc['bars'], as_of, audit)}
+        normalized, provider_mark_check = normalized_history_for_orb(
+            ticker, doc['bars'], as_of, audit, provider=doc.get('provider'))
+        doc = {**doc, 'bars': normalized}
     rows = _history(doc, as_of, 51)
     if expected_sessions is not None and [
             row[0].isoformat() for row in rows[-51:]] != list(
@@ -130,7 +133,7 @@ def daily_candidate(ticker, doc, as_of, audit, event,
         raise ORBGeminiError("ORB_DATED_NSE_ELIGIBILITY_UNVERIFIED")
     if not isinstance(event, dict) or event.get("clear") is not True:
         raise ORBGeminiError("ORB_FUTURE_EVENTS_UNVERIFIED_OR_BLOCKED")
-    return {
+    candidate = {
         "ticker": ticker, "as_of": as_of.isoformat(),
         "sector": audit["sector"],
         "prev_close": float(close), "stock_sma50": float(sma50),
@@ -140,6 +143,9 @@ def daily_candidate(ticker, doc, as_of, audit, event,
         "nse_event_clear": True, "orders_possible": False,
         "strategy_version": PROFILE,
     }
+    if provider_mark_check is not None:
+        candidate["provider_mark_check"] = provider_mark_check
+    return candidate
 
 
 def validate_nightly(market, selection):

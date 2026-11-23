@@ -134,6 +134,23 @@ class PriceAdjustmentTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'DISAGREES'):er.normalized_history('AAA.NS',[{**rows,'close':200}],DAY,e)
   bars[0]['close']=1
   with self.assertRaisesRegex(ValueError,'HISTORY_MISMATCH'):er.normalized_history('AAA.NS',[rows],DAY,e)
+
+ def test_orb_view_uses_nse_history_and_records_close_method_difference(self):
+  bars,_=self.make()
+  e={'as_of':str(DAY),'_verified_adjusted_ticker':'AAA.NS',
+     '_verified_adjusted_history':bars,'price_history_sha256':er._digest(bars)}
+  rows=[{'date':str(DAY),'open':100,'high':110,'low':90,
+         'close':100.23,'volume':1000}]
+  normalized,check=er.normalized_history_for_orb(
+      'AAA.NS',rows,DAY,e,provider='UPSTOX')
+  self.assertEqual(normalized[-1]['close'],bars[-1]['close'])
+  self.assertEqual(check['status'],'WITHIN_NSE_SESSION_RANGE_DIFFERENCE')
+  self.assertEqual(check['provider_close'],'100.23')
+  with self.assertRaisesRegex(ValueError,'DISAGREES'):
+   er.normalized_history('AAA.NS',rows,DAY,e)
+  with self.assertRaisesRegex(ValueError,'OUTSIDE_NSE_RANGE'):
+   er.normalized_history_for_orb(
+       'AAA.NS',[{**rows[-1],'close':120}],DAY,e,provider='UPSTOX')
  def test_legacy_history_without_recovery_is_unchanged(self):
   rows=[{'date':str(DAY),'close':100}];self.assertIs(er.normalized_history('AAA.NS',rows,DAY,{}),rows)
  def test_base_hash_and_future_capture_are_checked(self):

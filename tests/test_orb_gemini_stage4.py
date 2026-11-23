@@ -8,6 +8,7 @@ from decimal import Decimal
 from unittest import TestCase
 
 from india_trader.core import IST
+from india_trader import positional_evidence_recovery as er
 from india_trader.orb_gemini import (
     PROFILE, ORBGeminiError, actual_bracket, atr14, benchmark,
     daily_candidate, entry_quote, first_signal, risk_room, trailing)
@@ -211,6 +212,27 @@ class GeminiORBDailyAndRisk(TestCase):
             daily_candidate(
                 "TEST1.NS", daily(as_of),
                 as_of, bad, {"clear": True, "blackout": []})
+
+    def test_candidate_uses_nse_recovered_close_and_exposes_upstox_difference(self):
+        as_of = date(2026, 11, 13)
+        provider_doc = daily(as_of)
+        recovered = [dict(row) for row in provider_doc["bars"]]
+        provider_doc["bars"][-1]["close"] += 1.5
+        evidence = audit(as_of)
+        evidence.update({
+            "_verified_adjusted_ticker": "TEST1.NS",
+            "_verified_adjusted_history": recovered,
+            "price_history_sha256": er._digest(recovered),
+        })
+        row = daily_candidate(
+            "TEST1.NS", provider_doc, as_of, evidence,
+            {"clear": True, "blackout": []})
+        self.assertEqual(row["prev_close"], recovered[-1]["close"])
+        self.assertEqual(
+            row["provider_mark_check"]["status"],
+            "WITHIN_NSE_SESSION_RANGE_DIFFERENCE")
+        self.assertEqual(
+            row["provider_mark_check"]["provider"], "UPSTOX")
 
     def test_two_names_one_sector_and_25_percent_notional(self):
         candidate = order()
