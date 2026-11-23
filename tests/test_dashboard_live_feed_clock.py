@@ -31,5 +31,7 @@ class FeedReadClockTests(unittest.TestCase):
     clock.now.side_effect=[at]+[written]*20
     live=snapshot(root)
     self.assertEqual(live['providers']['full_rotation']['status'],'CONNECTED')
+    self.assertEqual(live['providers']['stream_status'],'CONNECTED')
+    self.assertEqual(live['providers']['full_rotation']['protected_live_depth'],0)
     frozen=snapshot(root,now=at)
     self.assertIsNone(frozen['providers']['full_rotation'])

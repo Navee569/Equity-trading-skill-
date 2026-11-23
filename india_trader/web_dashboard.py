@@ -231,18 +231,20 @@ def snapshot(root, now=None):
     feed_now = datetime.now(IST) if live_snapshot else now
     recent_rotation_quotes = fresh_research_quotes(rotation, feed_now)
     nifty500_source = nifty500_status(root, now=now)
-    stream_status = (stream.get("status") if stream_age is not None and
+    depth_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
+    stream_status = rotation["status"] if rotation is not None else depth_status
     stream_path = root / "trader/state/market-stream-quotes.json"
-    stream_quotes = (sum(fresh_stream_quote(stream_path, ticker, feed_now, snapshot=stream)
+    depth_quotes = (sum(fresh_stream_quote(stream_path, ticker, feed_now, snapshot=stream)
                          is not None for ticker in stream["quotes"])
-                     if stream_status == "CONNECTED" else 0)
+                     if depth_status == "CONNECTED" else 0)
+    stream_quotes = len(recent_rotation_quotes) if rotation is not None else depth_quotes
     protected_pinned = (rotation["pinned"][:rotation["protected"]]
                         if rotation is not None else [])
     protected_live_depth = (sum(
         fresh_stream_quote(stream_path, ticker, feed_now, snapshot=stream) is not None
         for ticker in protected_pinned)
-        if stream_status == "CONNECTED" else 0)
+        if depth_status == "CONNECTED" else 0)
     credentials = provider_token_status(root, now=now, compose_dir="/run/secrets")
     from .ai_credentials import status as ai_key_status
     from .paper_portfolios import list_portfolios
