@@ -63,6 +63,15 @@ class ControlsTests(unittest.TestCase):
   self.assertEqual(before,(self.root/controls.PATH).read_bytes())
  def test_stage_and_next_session_entry_roundtrip_reconciles(self):
   self.staged();s,b,out=self.execute();self.assertTrue(s['positions'],out);p=s['positions'][0];self.assertEqual(p['strategy_version'],PARTICIPATION);self.assertIsNone(p['target_inr']);self.assertEqual(p['stop_inr'],90);self.assertEqual(p['participation_entry_session'],'2026-11-23');self.assertEqual(reconcile(s)['status'],'BALANCED');self.assertLessEqual(p['quantity']*p['average_cost_inr'],.25*400000);self.assertEqual(self.state()['positions'],s['positions'])
+ def test_verified_quote_without_instrument_id_can_enter(self):
+  class NormalProviderQuote(Tape):
+   def fetch_quote(self,ticker,**kw):
+    quote=super().fetch_quote(ticker,**kw);quote.pop('instrument_id');return quote
+  self.staged();s,b,out=self.execute(NormalProviderQuote())
+  self.assertTrue(s['positions'],out)
+  self.assertEqual(s['orders'][0]['instrument_id'],'NSE:DEMO-EQ')
+  self.assertEqual(reconcile(s)['status'],'BALANCED')
+
  def test_disabled_staged_buys_cancel_without_fill(self):
   self.staged();before=self.state()['cash_inr'];self.config(enabled=False);s=self.state();self.assertEqual(s['overnight_batches'][0]['status'],'CANCELLED');self.assertEqual(s['cash_inr'],before);self.assertFalse(s['positions']);self.assertFalse(self.execute()[0]['positions'])
  def test_partial_fill_then_profile_change_keeps_holding_and_releases_buy(self):
