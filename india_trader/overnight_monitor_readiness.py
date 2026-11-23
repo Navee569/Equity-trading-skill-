@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .market_scanner import NSE_HOLIDAYS
 
-OPEN, CLOSE = time(9, 15), time(15, 15)
+OPEN, CLOSE = time(9, 15), time(15, 30)
 VALID_STATUSES = frozenset((
     "MONITOR_OK", "MONITOR_DEGRADED", "MARKET_CLOSED", "ACCOUNT_NOT_INITIALIZED"))
 
@@ -75,9 +75,12 @@ def assess(root, strategy, doc, clock):
     account_present = account.is_file()
     from .market_scanner import session as nse_session
     bounds = nse_session(clock.date(), now=clock, root=root)
+    execution_active = bool(bounds and bounds[0] <= clock.time() < bounds[1])
+    from .overnight_session import monitoring_window
+    bounds = monitoring_window(root, clock, bounds)
     active = bool(bounds and bounds[0] <= clock.time() < bounds[1])
     expected_but_unverified = _scheduled_session_unverified(
-        root, clock, currently_active=active)
+        root, clock, currently_active=execution_active)
     # F-04: an off-session heartbeat is not proof that an EOD stop breach
     # was resolved. Inspect the isolated durable paper ledger read-only;
     # require explicit, consistent evidence rather than stale status text.

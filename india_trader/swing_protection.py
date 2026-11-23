@@ -98,7 +98,7 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
     result["last_exit_trigger_at"] = checked.isoformat()
     result["last_exit_source_quote_at"] = crossed["source_quote_at"]
     result["pending_exits"].append({
-        "ticker": ticker, "remaining": order["quantity"],
+        "ticker": ticker, "order_id": order["id"], "remaining": order["quantity"],
         "status": "JOURNALED_TRIGGER_AWAITING_FRESH_EXECUTABLE_DATA"})
     _save(path, state)
     return True
@@ -124,7 +124,7 @@ def _quote(manager, ticker, observed_at, *, real_time=False):
     return doc, stamp
 
 
-def _bar(manager, ticker, observed_at, quote_at, *, real_time=False):
+def _bar(manager, ticker, observed_at, quote_at, *, real_time=False, root=None):
     manager.now = None if real_time else observed_at
     doc = manager.fetch_candles(ticker, "1d", interval=1,
                                 require_entry_ready=True, allow_yahoo=False)
@@ -135,12 +135,129 @@ def _bar(manager, ticker, observed_at, quote_at, *, real_time=False):
     at = _stamp(row["timestamp"])
     end = at + timedelta(minutes=1)
     volume = row["volume"]
-    if (at.date() != observed_at.date() or not 0 <=
+    bounds = nse_session(observed_at.date(), now=validated_at,
+                         root=root if root is not None else getattr(manager, "root", "."))
+    if (not bounds or at.time() < bounds[0] or end.time() > bounds[1] or
+            at.date() != observed_at.date() or not 0 <=
             (validated_at - end).total_seconds() <= 120 or
             end > quote_at or type(volume) not in (int, float) or
             not math.isfinite(volume) or volume <= 0):
         raise OvernightError("SWING_COMPLETED_CANDLE_UNAVAILABLE")
     return float(volume), at.isoformat()
+
+
+def _observe_without_execution(root, strategy, manager, observed, result, *, real_time=False):
+    """Observe published cash hours without inventing auction/fresh-fill proof."""
+    started = clock_time.monotonic()
+    path = _path(root, strategy)
+    result.update(observation_only=True, execution_authorized=False,
+                  latency_telemetry_status="NOT_APPLICABLE_NO_EXECUTION")
+    if not path.is_file():
+        result["status"] = "ACCOUNT_NOT_INITIALIZED"
+        _persist_health(root, result)
+        return result
+    if manager is None:
+        manager = MarketDataManager(root=root,
+            stream_cache_path=root / "trader/state/market-stream-quotes.json")
+    with _state_lock(path):
+        state = _load(path, strategy)
+        broker = LocalPaperBroker(state, {**_broker_settings(state),
+                                         "session_root": str(root)})
+        from .strategy_controls import apply as apply_controls
+        try:
+            apply_controls(state, strategy, root, observed)
+        except (ValueError, OSError):
+            result["alerts"].append({"ticker": "ALL",
+                                     "status": "STRATEGY_CONTROLS_UNAVAILABLE"})
+        # Expiring BUY remainders must still release reservations at CTS close.
+        if strategy == "swing":
+            from .swing_entry_session import expire_if_due
+        else:
+            from .positional_entry_session import expire_if_due
+        try:
+            expired = expire_if_due(path, state, broker, observed)
+            if expired:
+                result["entry_events"].append(expired)
+        except (ValueError, OSError, KeyError, TypeError):
+            # A failed entry-calendar/expiry check must not prevent us from
+            # observing holdings and persisting an independently proven stop.
+            result["alerts"].append({"ticker": "ALL",
+                                     "status": "ENTRY_EXPIRY_UNAVAILABLE"})
+        result["positions_seen"] = len(state["positions"])
+        for position in list(state["positions"]):
+            ticker = position["ticker"]
+            try:
+                manager.now = None if real_time else observed
+                quote = manager.fetch_quote(ticker, require_fresh=False,
+                                            max_age_seconds=MAX_QUOTE_AGE)
+                checked = datetime.now(IST) if real_time else observed
+                from .overnight_session import monitoring_window
+                bounds = monitoring_window(root, checked, None)
+                at = _stamp(quote["time"])
+                values = [quote.get(k) for k in ("price", "bid", "ask")]
+                if (quote.get("ticker") != ticker or
+                        quote.get("provider") not in ("UPSTOX", "FYERS") or
+                        checked.date() != observed.date() or not bounds or
+                        not bounds[0] <= checked.time() < bounds[1] or
+                        not bounds[0] <= at.time() < bounds[1] or
+                        at.date() != checked.date() or
+                        not 0 <= (checked-at).total_seconds() <= MAX_QUOTE_AGE or
+                        at < _stamp(position["opened_at"]) or
+                        any(type(v) not in (int,float) or not math.isfinite(v)
+                            or v <= 0 for v in values) or
+                        quote["bid"] > quote["ask"] or
+                        abs(quote["price"] / ((quote["bid"]+quote["ask"])/2)-1) > .02):
+                    raise OvernightError("OBSERVATION_QUOTE_UNVERIFIED")
+                prior = state["last_marks"].get(ticker, {})
+                if prior.get("at") and at < _stamp(prior["at"]):
+                    raise OvernightError("OBSERVATION_QUOTE_OUT_OF_ORDER")
+                state["last_marks"][ticker] = {
+                    "price_inr": quote["price"], "at": quote["time"],
+                    "provider": quote["provider"],
+                    "mark_kind": "BROKER_OBSERVATION_ONLY",
+                    "execution_authorized": False}
+                from .overnight_trigger_journal import capture_crossings
+                capture_crossings(root / "trader/state", quote, checked)
+                from .strategy_contracts import CANDIDATES
+                if not (strategy == "positional" and position.get(
+                        "strategy_version") == CANDIDATES["positional"]):
+                    if not broker.pending(ticker, "SELL"):
+                        _latch_recorded_crossing_without_quote(
+                            path, root, state, broker, position, checked,
+                            result, strategy)
+                result["alerts"].append({"ticker": ticker,
+                    "status": "OBSERVATION_ONLY_EXECUTION_SESSION_UNAVAILABLE"})
+            except (FeedUnavailable, OvernightError, ValueError, KeyError,
+                    TypeError, IndexError, OSError):
+                result["alerts"].append({"ticker": ticker,
+                                         "status": "OBSERVATION_DATA_UNAVAILABLE"})
+            for order in broker.pending(ticker, "SELL"):
+                if not any(p.get("order_id") == order["id"]
+                           for p in result["pending_exits"]):
+                    result["pending_exits"].append({"ticker": ticker,
+                        "order_id": order["id"],
+                        "remaining": order["quantity"]-order["filled_quantity"],
+                        "status": "AWAITING_EXECUTABLE_CONTINUOUS_SESSION"})
+        result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or
+                            result["pending_exits"] else "MARKET_CLOSED")
+        from .overnight_monitor_readiness import assess
+        finished = datetime.now(IST) if real_time else observed
+        result["at"] = finished.isoformat()
+        result["cycle_duration_ms"] = round((clock_time.monotonic()-started)*1000,2)
+        readiness = assess(root, strategy, result, finished)
+        previous = state.get(strategy+"_protection") or {}
+        state[strategy+"_protection"] = {**previous, **readiness,
+            "at": finished.isoformat(), "status": result["status"],
+            "cycle_duration_ms": result["cycle_duration_ms"],
+            "last_exit_trigger_at": result.get("last_exit_trigger_at") or previous.get("last_exit_trigger_at"),
+            "last_exit_source_quote_at": result.get("last_exit_source_quote_at") or previous.get("last_exit_source_quote_at"),
+            "observation_only": True, "execution_authorized": False,
+            "alerts": result["alerts"][-20:], "fills": 0,
+            "pending_exits": result["pending_exits"][-20:]}
+        reconcile(state)
+        _save(path, state)
+    _persist_health(root, result)
+    return result
 
 
 def _persist_health(root, result):
@@ -185,6 +302,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         raise OvernightError("INVALID_TRAILING_STOP_SETTING")
     window = nse_session(observed.date(), now=observed, root=root)
     session = window is not None
+    from .overnight_session import monitoring_window
+    monitor_bounds = monitoring_window(root, observed, window)
+    if (monitor_bounds and monitor_bounds[0] <= observed.time() < monitor_bounds[1]
+            and (not session or not window[0] <= observed.time() < window[1])):
+        return _observe_without_execution(root, strategy, manager, observed, result,
+                                          real_time=now is None and clock_fn is None)
     if not session or not window[0] <= observed.time() < window[1]:
         # Finish the opted-in next-session entry batch without fetching
         # data after cash close; never manufacture an end-of-day fill.
@@ -231,6 +354,9 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
 
     def _complete_latency(row, since):
         row["position_elapsed_ms"] = _elapsed(since)
+
+    def bar_loader(manager, ticker, at, quote_at, *, real_time=False):
+        return _bar(manager, ticker, at, quote_at, real_time=real_time, root=root)
 
     with _state_lock(path):
         state = _load(path, strategy)
@@ -368,7 +494,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     continue
                 order = owned[0]
                 try:
-                    volume, bar_start = _bar(
+                    volume, bar_start = bar_loader(
                         manager, ticker, _clock(real_clock()), stamp,
                         real_time=real_time)
                     fill_at = _clock(real_clock())
@@ -470,7 +596,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     _complete_latency(metric, position_started)
                     continue
                 try:
-                    volume, bar_start = _bar(
+                    volume, bar_start = bar_loader(
                         manager, ticker, _clock(real_clock()), stamp,
                         real_time=real_time)
                     filled_at = _clock(real_clock())
@@ -660,7 +786,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             try:
                 # Only spend the depth from the observed quote if the required
                 # completed minute is available and quote remains fresh.
-                volume, bar_start = _bar(manager, ticker, _clock(real_clock()), stamp, real_time=real_time)
+                volume, bar_start = bar_loader(manager, ticker, _clock(real_clock()), stamp, real_time=real_time)
                 metric["candle_fetch_ms"] = _elapsed(candle_request_started)
                 fill_at = _clock(real_clock())
                 fill = broker.fill(order, fill_at, doc, volume, bar_start)
@@ -708,7 +834,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             from .positional_entry_session import process as process_entry_batch
         result["entry_events"] = process_entry_batch(
             path, state, broker, manager, observed, real_clock,
-            _quote, _bar, real_time=real_time)
+            _quote, bar_loader, real_time=real_time)
         result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or result["pending_exits"]
                             or any(e.get("status") in ("DATA_UNAVAILABLE", "ENTRY_HALT",
                                                       "EXECUTABLE_EVIDENCE_UNAVAILABLE")

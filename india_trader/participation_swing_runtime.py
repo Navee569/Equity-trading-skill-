@@ -88,7 +88,8 @@ def admit(report,state,clock,*,root):
  from .overnight_paper import _date,_stamp
  if state.get('active_strategy_version')!=PARTICIPATION or report.get('strategy_version')!=PARTICIPATION or report.get('status')!='SCANNED' or report.get('orders_possible') is not False:raise ValueError('INVALID_PARTICIPATION_REPORT')
  source=_date(report['as_of']);created=_stamp(report['generated_at']);target=weekly_entry_day(source,root=root,now=clock);cover=report.get('universe_coverage',{})
- if created>clock or created<datetime.combine(source,time(18),IST) or source!=clock.date():raise ValueError('STALE_PARTICIPATION_SIGNAL')
+ if created>clock or created<datetime.combine(source,time(18),IST):raise ValueError('STALE_PARTICIPATION_SIGNAL')
+ if target is not None and clock>=datetime.combine(target,time(9,15),IST):raise ValueError('PARTICIPATION_RESEARCH_AFTER_ENTRY_SESSION_OPEN')
  if not cover.get('complete') or not cover.get('paper_staging_eligible') or cover.get('valid')!=cover.get('total'):raise ValueError('PARTICIPATION_COMPLETE_PEER_SOURCE_REQUIRED')
  if target is None:return source,created,[]
  if report.get('entry_session')!=target.isoformat():raise ValueError('PARTICIPATION_ENTRY_SESSION_MISMATCH')
@@ -183,8 +184,9 @@ def process(path,state,broker,manager,now,real_clock,quote_loader,bar_loader,*,r
   if order and order['status'] not in ('PENDING','PARTIAL'):continue
   if order is None and (broker.position(ticker) is not None or len(state['positions'])>=4):continue
   # All exits, including a same-session stop, establish a real five-session cooldown.
-  exited=[e for e in state['events'] if e.get('kind')=='SIMULATED_FILL' and e.get('side')=='SELL' and e.get('ticker')==ticker]
-  if order is None and exited and normal_sessions(date.fromisoformat(exited[-1]['at'][:10]),target,root=root,now=now)<=5:continue
+  orders_by_id={o['id']:o for o in state['orders']}
+  exited=[e for e in state['events'] if e.get('kind')=='SIMULATED_FILL' and orders_by_id.get(e.get('order_id'),{}).get('side')=='SELL' and e.get('ticker')==ticker]
+  if order is None and exited and normal_sessions(date.fromisoformat(max(e['at'] for e in exited)[:10]),target,root=root,now=now)<=5:continue
   checked=real_clock().astimezone(IST)
   if checked.date()!=target or not time(9,16)<=checked.time()<time(9,20):break
   try:
@@ -217,32 +219,44 @@ def inspect_eod(root,state,broker,manager,cutoff,clock):
  from .overnight_paper import snapshot
  # Do not reenter the ledger lock via snapshot(). Construct the read-only view.
  snap={'active_strategy_version':PARTICIPATION,'cash':state['cash_inr'],'positions':{p['ticker']:p['quantity'] for p in state['positions']},'position_records':state['positions']}
+ # Peer/index failures must not suppress an independently proven held stop,
+ # completed-close trail, or calendar time exit. Breadth/rank exits still
+ # require the entire verified peer scan and are never inferred on outage.
+ report=None
  try:
-  report=collect(sorted(current_nifty500_master(root,now=clock)),root=root,now=clock,as_of=cutoff,paper_snapshot=snap,manager=manager)
-  if report['status']!='SCANNED':raise ValueError('PARTICIPATION_PEER_SOURCE_INCOMPLETE')
- except (ValueError,OSError,KeyError,TypeError):return {'status':'BLOCKED_PARTICIPATION_EOD_SOURCE'}
- _atomic_bytes(Path(root)/'trader/state/overnight/research/participation-eod.json',json.dumps(report,sort_keys=True,allow_nan=False).encode())
+  candidate=collect(sorted(current_nifty500_master(root,now=clock)),root=root,now=clock,as_of=cutoff,paper_snapshot=snap,manager=manager)
+  if candidate['status']=='SCANNED':report=candidate
+ except (ValueError,OSError,KeyError,TypeError):pass
+ if report is not None:
+  _atomic_bytes(Path(root)/'trader/state/overnight/research/participation-eod.json',json.dumps(report,sort_keys=True,allow_nan=False).encode())
  if state.get('participation_last_eod')==cutoff.isoformat():return {'status':'ALREADY_MONITORED_PARTICIPATION_EOD'}
- held_frames={}
- try:
-  for p in positions:
-   doc=manager.fetch_daily_history(p['ticker'],cutoff)
-   if doc.get('provider') not in ('UPSTOX','FYERS','NSE'):raise ValueError('HELD_SOURCE_UNVERIFIED')
-   held_frames[p['ticker']]=(doc,features(doc['bars'],cutoff))
- except (ValueError,KeyError,TypeError,OSError):return {'status':'BLOCKED_PARTICIPATION_HELD_SOURCE'}
- ranked=report['participation']['ranked'];queued=[]
+ ranked=report['participation']['ranked'] if report is not None else {};queued=[];missing=[]
  for p in positions:
   if broker.pending(p['ticker'],'SELL'):continue
-  ticker=p['ticker'];doc,f=held_frames[ticker]
-  close=dec(f['close'].iloc[-1]);priorstop=max(dec(p['stop_inr']),dec(p.get('trailing_stop_inr',p['stop_inr'])));lastbar=doc['bars'][-1];elapsed=normal_sessions(date.fromisoformat(p['opened_at'][:10]),cutoff,root=root,now=clock);weak=ranked.get(ticker,{})
-  reason=None
-  if dec(lastbar['low'])<=priorstop:reason='STOP_OR_TRAIL'
-  elif report['participation']['market_exit']:reason='PARTICIPATION_MARKET_EXIT'
-  elif elapsed>=34:reason='PARTICIPATION_TIME_35_EXIT' # queue for the next session's opening
-  elif date.fromisoformat(doc['bars'][-2]['date']).isocalendar()[:2]!=cutoff.isocalendar()[:2] and elapsed>=10 and weak.get('peer_rank',1)<.5 and weak.get('previous_peer_rank',1) is not None and weak.get('previous_peer_rank',1)<.5:reason='PARTICIPATION_WEAK_WEEKLY_RANK_EXIT'
-  high=max(dec(p.get('participation_close_high_inr',p['average_cost_inr'])),close);p['participation_close_high_inr']=float(high);p['trailing_stop_inr']=float(max(priorstop,money(high*dec('.9'))));state['last_marks'][ticker]={'price_inr':float(close),'at':clock.isoformat(),'provider':doc['provider'],'mark_kind':'COMPLETED_EOD'}
+  ticker=p['ticker'];reason=None;elapsed=None
+  try:
+   elapsed=normal_sessions(date.fromisoformat(p['opened_at'][:10]),cutoff,root=root,now=clock)
+   if elapsed>=34:reason='PARTICIPATION_TIME_35_EXIT'
+  except (ValueError,OSError,KeyError,TypeError):
+   missing.append(ticker)
+  try:
+   doc=manager.fetch_daily_history(ticker,cutoff)
+   if doc.get('provider') not in ('UPSTOX','FYERS','NSE'):raise ValueError('HELD_SOURCE_UNVERIFIED')
+   from .swing_corporate_adjust import adjusted_daily_history
+   rows=adjusted_daily_history(doc['bars'],p);f=features(rows,cutoff)
+   close=dec(f['close'].iloc[-1]);priorstop=max(dec(p['stop_inr']),dec(p.get('trailing_stop_inr',p['stop_inr'])));lastbar=rows[-1];weak=ranked.get(ticker,{})
+   if dec(lastbar['low'])<=priorstop:reason='STOP_OR_TRAIL'
+   elif report is not None and report['participation']['market_exit']:reason='PARTICIPATION_MARKET_EXIT'
+   elif reason is None and report is not None and date.fromisoformat(rows[-2]['date']).isocalendar()[:2]!=cutoff.isocalendar()[:2] and elapsed is not None and elapsed>=10 and weak.get('peer_rank',1)<.5 and weak.get('previous_peer_rank',1) is not None and weak['previous_peer_rank']<.5:reason='PARTICIPATION_WEAK_WEEKLY_RANK_EXIT'
+   high=max(dec(p.get('participation_close_high_inr',p['average_cost_inr'])),close);p['participation_close_high_inr']=float(high);p['trailing_stop_inr']=float(max(priorstop,money(high*dec('.9'))));state['last_marks'][ticker]={'price_inr':float(close),'at':clock.isoformat(),'provider':doc['provider'],'mark_kind':'COMPLETED_EOD'}
+  except (ValueError,OSError,KeyError,TypeError,IndexError):
+   missing.append(ticker) # A verified time exit remains valid without a price.
   if reason:
    identifier='SWINGM|'+p['signal_id']+'|'+reason+'|'+p['opened_at']
    if not any(o['id']==identifier for o in state['orders']):
     broker.submit({'id':identifier,'ticker':ticker,'instrument_id':p['instrument_id'],'signal_id':p['signal_id'],'side':'SELL','quantity':p['quantity'],'reserved_inr':0.,'source_strategy':'swing','reason':reason,'risk_fingerprint':identifier,'execution_model':'MARKET_HOURS_PAPER_DEPTH'},clock);queued.append(ticker)
+ if missing or report is None:
+  # Do not mark partial monitoring complete: retry missing held/peer evidence
+  # on the next EOD pass while existing durable SELLs remain idempotent.
+  return {'status':'PARTICIPATION_EXITS_QUEUED' if queued else 'BLOCKED_PARTICIPATION_EOD_SOURCE','queued':queued,'peer_source_complete':report is not None,'missing_held_sources':sorted(set(missing)),'independent_held_checks':True}
  state['participation_last_eod']=cutoff.isoformat();return {'status':'PARTICIPATION_EXITS_QUEUED' if queued else 'PARTICIPATION_EOD_MONITORED','queued':queued}

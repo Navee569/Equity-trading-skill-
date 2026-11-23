@@ -24,7 +24,7 @@ from .paper_lifecycle import _state_lock
 from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan
 from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
-from .strategy_contracts import CANDIDATES
+from .strategy_contracts import CANDIDATES, PARTICIPATION
 
 STATE = Path('trader/state/overnight/universe')
 # A completed history collection is not a completed swing screen.
@@ -213,7 +213,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         requested = ('swing',) if swing_only else ('swing', 'positional')
         verified_only = any(
             cfg[strategy]['enabled'] and _path(root, strategy).is_file() and
-            snapshot(root, strategy).get('active_strategy_version') == CANDIDATES[strategy]
+            snapshot(root, strategy).get('active_strategy_version') in (CANDIDATES[strategy], PARTICIPATION if strategy == 'swing' else CANDIDATES[strategy])
             for strategy in requested)
         eligible = {strategy for strategy in requested
                     if cfg['automation_enabled'] and cfg[strategy]['enabled']
@@ -222,7 +222,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                          _positional_due(root, day, now, cfg))}
         evidence_sensitive = {strategy for strategy in eligible
                               if snapshot(root, strategy).get('active_strategy_version')
-                              == CANDIDATES[strategy]}
+                              in (CANDIDATES[strategy], PARTICIPATION if strategy == 'swing' else CANDIDATES[strategy])}
         from .positional_sector_recovery import revision
         evidence_revision = revision(root, day) if evidence_sensitive else None
         recovery_refresh = False
