@@ -71,6 +71,7 @@ def read_latency(path, *, now=None, max_age_seconds=90):
                     return None
         if type(doc.get("pending_full", 0)) is not int or not 0 <= doc["pending_full"] <= 2000:
             return None
+        now = now() if callable(now) else now
         if now is not None:
             seconds = (now.astimezone(IST) - stamp).total_seconds()
             if not 0 <= seconds <= max_age_seconds:

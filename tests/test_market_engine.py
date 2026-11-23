@@ -112,6 +112,22 @@ class MarketEngineTests(unittest.TestCase):
                     self.assertEqual(candidate['quote_provider'], 'UPSTOX')
                     self.assertEqual(engine.state['signals'], [])
 
+    def test_macro_blocks_keep_exact_reason_without_claiming_feed_failure(self):
+        from india_trader.strategy_contracts import CANDIDATES
+        from india_trader.orb_macro_blackout import MacroBlackoutError
+        for reason in ('ORB_RBI_MPC_POLICY_DAY', 'ORB_UNION_BUDGET_DAY', 'ORB_UNION_BUDGET_ADJACENT_DAY', 'ORB_ADJACENT_MIDWEEK_NSE_HOLIDAY', 'ORB_ADJACENT_EXCHANGE_CALENDAR_UNVERIFIED'):
+            with self.subTest(reason=reason):
+                engine = self._engine(intraday_strategy_version=CANDIDATES['intraday'])
+                engine.state['candidates']['RELIANCE.NS'] = {'ticker': 'RELIANCE.NS'}
+                engine.state['premarket'] = {'status': 'READY', 'watchlist': [{'ticker': 'RELIANCE.NS'}]}
+                with patch('india_trader.market_session_runtime.current_window', return_value={'kind':'NORMAL'}), patch('india_trader.orb_macro_blackout.entry_clear', side_effect=MacroBlackoutError(reason)):
+                    self.assertIsNone(engine._detail_one('RELIANCE.NS', NOW))
+                row = engine.state['candidates']['RELIANCE.NS']
+                self.assertEqual(row['status'], 'DATA_UNAVAILABLE' if reason.endswith('UNVERIFIED') else 'QUALITY_BLOCKED')
+                self.assertEqual(row['checks'], [reason])
+                self.assertEqual(row['quote_provider'], 'UPSTOX')
+                self.assertEqual(engine.state['signals'], [])
+
     def test_gemini_ready_premarket_report_is_a_mapping_not_a_tuple(self):
         from india_trader.strategy_contracts import CANDIDATES
         report = {'research_date': '2026-10-27', 'entry_date': NOW.date().isoformat(),

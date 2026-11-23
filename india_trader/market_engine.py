@@ -446,6 +446,7 @@ class ContinuousMarketEngine:
 
     def _detail_one(self, ticker, now, *, live=False):
         from .orb_gemini import ORBGeminiError
+        from .orb_macro_blackout import MacroBlackoutError
         candidate = self.state["candidates"][ticker]
         try:
             self._pace()
@@ -615,6 +616,18 @@ class ContinuousMarketEngine:
                                  five_minute_reason=str(exc), checks=[str(exc)])
                 candidate.pop("last_error_type", None)
                 candidate.pop("feed_details", None)
+                return None
+            if isinstance(exc, MacroBlackoutError):
+                reason = str(exc)
+                blocked = reason in (
+                    "ORB_RBI_MPC_POLICY_DAY", "ORB_UNION_BUDGET_DAY",
+                    "ORB_UNION_BUDGET_ADJACENT_DAY",
+                    "ORB_ADJACENT_MIDWEEK_NSE_HOLIDAY")
+                candidate.update(status="QUALITY_BLOCKED" if blocked else "DATA_UNAVAILABLE",
+                                 five_minute_status="BLOCKED", five_minute_reason=reason,
+                                 trigger_at=None, checks=[reason])
+                candidate.pop("feed_details", None)
+                candidate.pop("last_error_type", None)
                 return None
             candidate["status"] = "DATA_UNAVAILABLE"
             candidate["five_minute_status"] = None

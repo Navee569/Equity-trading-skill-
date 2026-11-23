@@ -79,6 +79,7 @@ def snapshot(root, now=None):
     root = Path(root)
     from .paper_portfolios import recover_transition
     recover_transition(root)
+    live_snapshot = now is None
     now = datetime.now(IST) if now is None else now.astimezone(IST)
     day = now.date().isoformat()
     open_day, calendar_reason = trading_day(now.date(), now=now, root=root)
@@ -223,21 +224,23 @@ def snapshot(root, now=None):
             return "STALE"
         return "RUNNING" if market_open else "IDLE_MARKET_CLOSED"
     stream = read_stream_snapshot(root / "trader/state/market-stream-quotes.json")
-    stream_age = _age(stream.get("updated_at"), now) if stream else None
-    latency = read_latency(root / "trader/state/market-stream-latency.json", now=now)
-    rotation = read_rotation_snapshot(root / "trader/state/market-full-rotation.json", now=now)
-    recent_rotation_quotes = fresh_research_quotes(rotation, now)
+    feed_clock = (lambda: datetime.now(IST)) if live_snapshot else now
+    stream_age = _age(stream.get("updated_at"), feed_clock() if live_snapshot else now) if stream else None
+    latency = read_latency(root / "trader/state/market-stream-latency.json", now=feed_clock)
+    rotation = read_rotation_snapshot(root / "trader/state/market-full-rotation.json", now=feed_clock)
+    feed_now = datetime.now(IST) if live_snapshot else now
+    recent_rotation_quotes = fresh_research_quotes(rotation, feed_now)
     nifty500_source = nifty500_status(root, now=now)
     stream_status = (stream.get("status") if stream_age is not None and
                      0 <= stream_age <= 60 else "STALE" if stream else "UNAVAILABLE")
     stream_path = root / "trader/state/market-stream-quotes.json"
-    stream_quotes = (sum(fresh_stream_quote(stream_path, ticker, now, snapshot=stream)
+    stream_quotes = (sum(fresh_stream_quote(stream_path, ticker, feed_now, snapshot=stream)
                          is not None for ticker in stream["quotes"])
                      if stream_status == "CONNECTED" else 0)
     protected_pinned = (rotation["pinned"][:rotation["protected"]]
                         if rotation is not None else [])
     protected_live_depth = (sum(
-        fresh_stream_quote(stream_path, ticker, now, snapshot=stream) is not None
+        fresh_stream_quote(stream_path, ticker, feed_now, snapshot=stream) is not None
         for ticker in protected_pinned)
         if stream_status == "CONNECTED" else 0)
     credentials = provider_token_status(root, now=now, compose_dir="/run/secrets")

@@ -67,6 +67,8 @@ def read_rotation_snapshot(path, *, now=None, max_age_seconds=90):
                 not isinstance(doc["last_switch_at"], str)):
             return None
         checked = _at(doc["updated_at"])
+        # Live readers sample their clock after the atomic file read.
+        now = now() if callable(now) else now
         if now is not None and not 0 <= (
                 now.astimezone(IST) - checked).total_seconds() <= max_age_seconds:
             return None
