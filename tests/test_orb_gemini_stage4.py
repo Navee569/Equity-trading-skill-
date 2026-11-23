@@ -215,7 +215,7 @@ class GeminiORBDailyAndRisk(TestCase):
 
     def test_candidate_uses_nse_recovered_close_and_exposes_upstox_difference(self):
         as_of = date(2026, 11, 13)
-        provider_doc = daily(as_of)
+        provider_doc = daily(as_of, n=260)
         recovered = [dict(row) for row in provider_doc["bars"]]
         provider_doc["bars"][-1]["close"] += 1.5
         evidence = audit(as_of)
