@@ -178,6 +178,17 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
     root = Path(root)
     now = datetime.now(IST) if now is None else now.astimezone(IST)
     cfg = settings_load(root)
+    from .strategy_controls import explicit, synchronize
+    preferences=explicit(root)
+    if preferences is not None:
+        for horizon in ('swing','positional'):
+            synchronize(root,horizon,now)
+            cfg[horizon]={**cfg[horizon],'enabled':preferences[horizon]['enabled']}
+        cfg['automation_enabled']=True
+
+    requested_horizons = ('swing',) if swing_only else ('swing','positional')
+    if preferences is not None and not research_only and not any(cfg[h]['enabled'] for h in requested_horizons):
+        return {'status':'DISABLED','paper_only':True,'orders_possible':False}
     if not cfg['universe_enabled']:
         return {'status': 'DISABLED', 'paper_only': True, 'orders_possible': False}
     if now.time() < time(0, 0):
@@ -216,6 +227,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         evidence_revision = revision(root, day) if evidence_sensitive else None
         recovery_refresh = False
         staged_before = {}
+        versions = {h:snapshot(root,h).get('active_strategy_version') for h in requested if _path(root,h).is_file()}
         if manifest_path.is_symlink():
             raise ValueError('UNIVERSE_CHECKPOINT_SYMLINK')
         if manifest_path.is_file():
@@ -242,7 +254,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             # Reuse the completed symbol cache rather than silently skipping
             # the newly eligible strategy's paper/research step.
             staged_before = manifest.get('staging', {})
-            recovery_refresh = bool(evidence_sensitive and
+            saved_versions = manifest.get('strategy_versions', {})
+            profile_changed = (preferences is not None and 'strategy_versions' not in manifest) or any(h in saved_versions and saved_versions[h] != v for h,v in versions.items())
+            recovery_refresh = profile_changed or bool(evidence_sensitive and
                 manifest.get('status') == 'COMPLETE' and
                 manifest.get('eligibility_evidence_revision') != evidence_revision)
             if (manifest.get('status') == 'COMPLETE' and not recovery_refresh and
@@ -448,6 +462,7 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                 staged[strategy] = 'SCREEN_' + report['status']
         if evidence_sensitive:
             manifest['eligibility_evidence_revision'] = evidence_revision
+        manifest['strategy_versions'] = versions
         manifest['staging'] = staged
         if incomplete and (not partial_swing_allowed or 'swing' not in staged):
             manifest['staging']['reason'] = 'MISSING_VERIFIED_HISTORY_NO_PAPER_STAGING'

@@ -207,6 +207,7 @@ class ContinuousMarketEngine:
             stream_cache_path=self.state_path.with_name("market-stream-quotes.json"))
         self.broad_fetch = broad_fetch or self._fetch_broad
         self.daily_fetch = daily_fetch or daily_scan.scan_nse_daily
+        self._configured_settings = dict(settings)
         self.settings = _settings(**settings)
         self.state = _read_state(self.state_path)
         self._last_provider_call = None
@@ -671,6 +672,17 @@ class ContinuousMarketEngine:
         now = now.astimezone(IST)
         if self.state["day"] != now.date().isoformat():
             self.state = _empty(now.date().isoformat())
+        from .strategy_controls import explicit
+        preferences = explicit(self.state_path.parents[2])
+        strategy_enabled = preferences is None or preferences["intraday"]["enabled"]
+        if preferences is not None:
+            selected = preferences["intraday"]["strategy_version"]
+            if selected != self.settings["intraday_strategy_version"]:
+                self.settings = _settings(**{**self._configured_settings, "intraday_strategy_version": selected})
+                self.state["candidates"] = {}
+                self.state["premarket"] = {"status": "NOT_RUN"}
+                self.state["last_broad_slot"] = None
+        self.state["strategy_enabled"] = strategy_enabled
         expired = self._expire(now)
         runtime_root = self.state_path.parent.parent.parent
         window = scanner.session(now.date(), now=now, root=runtime_root)
@@ -687,11 +699,11 @@ class ContinuousMarketEngine:
                        timedelta(minutes=5)).time()
         if opening == SESSION_OPEN:
             last_signal = min(last_signal, LAST_NEW_SIGNAL)
-        active = eligible and opening <= now.time() < closing
+        active = strategy_enabled and eligible and opening <= now.time() < closing
         from .strategy_contracts import CANDIDATES
         candidate_profile = (self.settings["intraday_strategy_version"] ==
                              CANDIDATES["intraday"])
-        if eligible and (
+        if strategy_enabled and eligible and (
                 (time(8, 30) <= now.time() < opening and
                  self.state.get("premarket", {}).get("status") == "NOT_RUN") or
                 (candidate_profile and opening <= now.time() < time(13, 30)
@@ -726,6 +738,8 @@ class ContinuousMarketEngine:
                                                "verified_live": detail["verified_live"]}
         status = ("MARKET_CLOSED" if not eligible else "WAIT_SESSION" if not active else
                   "MONITORING" if now.time() < last_signal else "NEW_SIGNALS_CLOSED")
+        if not strategy_enabled:
+            status = "DISABLED"
         last_broad = self.state.get("last_broad") or {}
         last_broad_counts = last_broad.get("counts") or {}
         coverage_clock = datetime.now(IST) if live else now

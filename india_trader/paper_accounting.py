@@ -41,7 +41,7 @@ def reconcile(state):
         if not isinstance(event, dict) or event.get("order_id") not in by_id:
             raise AccountingError("event without matching order")
         if event.get("kind") == "CORPORATE_SHARE_MULTIPLIER":
-            from .strategy_contracts import CANDIDATES
+            from .strategy_contracts import CANDIDATES, PARTICIPATION
             order = by_id[event["order_id"]]
             ticker = event.get("ticker")
             numerator, denominator = (
@@ -50,8 +50,8 @@ def reconcile(state):
             before, after = event.get("shares_before"), event.get("shares_after")
             if (order.get("ticker") != ticker or
                     order.get("side") != "BUY" or
-                    order.get("strategy_version") != CANDIDATES["swing"] or
-                    event.get("strategy_version") != CANDIDATES["swing"] or
+                    order.get("strategy_version") not in (CANDIDATES["swing"],PARTICIPATION) or
+                    event.get("strategy_version") != order.get("strategy_version") or
                     type(numerator) is not int or type(denominator) is not int or
                     not 1 <= numerator <= 1000 or
                     not 1 <= denominator <= 1000 or

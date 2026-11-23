@@ -14,7 +14,7 @@ from .paper_lifecycle import load_config as load_paper_config
 
 FILES = {"ai": "ai_committee.json", "paper": "paper_lifecycle.json",
          "market": "market_engine.json", "notifications": "notifications.json",
-         "overnight": "overnight_automation.json"}
+         "overnight": "overnight_automation.json", "strategies": "strategies.json"}
 DEFAULTS = {"ai": Path("examples/ai_committee_config.json"),
             "paper": Path("examples/paper_lifecycle_config.json")}
 NOTIFICATION_DEFAULT = {"browser_events": False, "show_feed_warnings": True}
@@ -55,18 +55,40 @@ def _read(path, max_bytes=64_000):
 
 
 def load_settings(root, kind):
+    if kind == "strategies":
+        from .strategy_controls import load
+        return load(root)
     if kind == "overnight":
         from .overnight_settings import load
-        return load(root)
+        result=load(root)
+        from .strategy_controls import explicit
+        preferences=explicit(root)
+        if preferences is not None:
+            result["automation_enabled"]=True
+            for horizon in ("swing","positional"):
+                result[horizon]={**result[horizon],"enabled":preferences[horizon]["enabled"]}
+        return result
     if kind == "ai":
         return load_ai_config(effective_path(root, kind))
     if kind == "paper":
         source = effective_path(root, kind)
         validated = load_paper_config(source)
+        from .strategy_controls import explicit
+        from .strategy_contracts import CANDIDATES
+        preferences=explicit(root)
+        if preferences is not None:
+            validated["intraday_strategy_version"]=preferences["intraday"]["strategy_version"]
+            if validated["intraday_strategy_version"]==CANDIDATES["intraday"]:
+                validated["ai_debate_enabled"]=False
         return {key: value for key, value in validated.items() if key != "_risk"}
     custom = effective_path(root, kind)
     if kind == "market":
-        return validate_market_settings(**_read(custom)) if custom else validate_market_settings()
+        values=_read(custom) if custom else {}
+        from .strategy_controls import explicit
+        preferences=explicit(root)
+        if preferences is not None:
+            values["intraday_strategy_version"]=preferences["intraday"]["strategy_version"]
+        return validate_market_settings(**values)
     if kind == "notifications":
         return _read(custom) if custom else dict(NOTIFICATION_DEFAULT)
     raise SettingsError("unknown settings section")
@@ -75,7 +97,10 @@ def load_settings(root, kind):
 def _validate(kind, payload, temporary):
     if not isinstance(payload, dict):
         raise SettingsError("settings must be a JSON object")
-    if kind == "overnight":
+    if kind == "strategies":
+        from .strategy_controls import validate
+        validate(payload)
+    elif kind == "overnight":
         from .overnight_settings import validate
         validate(payload)
     elif kind == "ai":

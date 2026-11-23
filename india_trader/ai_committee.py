@@ -643,6 +643,19 @@ class AICommittee:
             raise CommitteeError("INVALID_CLOCK")
         now = now.astimezone(IST)
         state = _state(self.state_path, now.date().isoformat())
+        from .strategy_controls import explicit
+        from .strategy_contracts import CANDIDATES
+        root = (self.state_path.parents[2] if self.state_path.parent.name=="state" and self.state_path.parent.parent.name=="trader" else Path.cwd())
+        try:
+            preferences=explicit(root)
+            disabled=preferences is not None and (not preferences["intraday"]["enabled"] or preferences["intraday"]["strategy_version"]==CANDIDATES["intraday"])
+        except (ValueError,OSError):
+            disabled=True
+        if disabled:
+            result={"at":now.isoformat(),"status":"DISABLED","candidate_count":0,"decisions":[],"orders_possible":False}
+            state["last_run"]=result
+            _save(self.state_path,state)
+            return result
         if not Path(engine_path).is_file():
             result = {"at": now.isoformat(), "status": "WAIT_ENGINE",
                       "candidate_count": 0, "decisions": [], "orders_possible": False}

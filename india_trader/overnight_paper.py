@@ -210,7 +210,10 @@ def initialize(root, strategy, capital, *, now=None):
 
 
 def _report_actions(report, strategy, state, clock, *, root="."):
-    from .strategy_contracts import CANDIDATES
+    from .strategy_contracts import CANDIDATES, PARTICIPATION
+    if strategy == "swing" and isinstance(report,dict) and report.get("strategy_version") == PARTICIPATION:
+        from .participation_swing_runtime import admit
+        return admit(report,state,clock,root=root)
     if (strategy == "swing" and isinstance(report, dict) and
             report.get("strategy_version") == CANDIDATES["swing"]):
         from .swing_donchian_stage import admit
@@ -364,8 +367,14 @@ def stage(root, strategy, report, *, now=None):
     clock = _clock(now)
     with _state_lock(path):
         state = _load(path, strategy)
+        from .strategy_controls import apply as apply_controls
+        if apply_controls(state,strategy,root,clock):
+            _save(path,state)
         session, source_created, actions = _report_actions(
             report, strategy, state, clock, root=root)
+        from .strategy_controls import allows_buy
+        if not allows_buy(root,strategy,report.get("strategy_version")):
+            actions=[a for a in actions if a.get("side")!="BUY"]
         from .strategy_contracts import stamp
         stamp(report, strategy)
         if any(item["side"] == "BUY" for item in actions):
@@ -415,12 +424,13 @@ def stage(root, strategy, report, *, now=None):
             # Capture the strategy-specific execution mode at staging.
             # No existing batch is converted when settings change.
             from .overnight_settings import load as load_overnight_settings
+            from .strategy_contracts import PARTICIPATION
             batch["execution_model"] = (
                 "NEXT_SESSION_INTRADAY_PAPER" if (
                     strategy == "positional" and
                     batch["strategy_version"] == CANDIDATES["positional"]) or (
                     strategy == "swing" and
-                    batch["strategy_version"] == CANDIDATES["swing"])
+                    batch["strategy_version"] in (CANDIDATES["swing"],PARTICIPATION))
                 else load_overnight_settings(root)[strategy + "_entry_model"])
             if (strategy == "positional" and
                     batch["strategy_version"] == CANDIDATES["positional"]):
@@ -659,6 +669,8 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
     cutoff = swing_scan._cutoff(clock)
     with _state_lock(path):
         state = _load(path, strategy)
+        from .strategy_controls import apply as apply_controls
+        if apply_controls(state,strategy,root,clock):_save(path,state)
         staged = [b for b in state["overnight_batches"] if b["status"] == "STAGED"]
         if not staged:
             return {"status": "NO_STAGED_BATCH", "strategy": strategy,
@@ -748,7 +760,7 @@ def settle(root, strategy, *, manager=None, now=None, replay_sessions=None):
             return {"status": "BLOCKED", "strategy": strategy,
                     "reason": str(exc), "orders_possible": False, "paper_only": True}
         working = copy.deepcopy(state)
-        broker = LocalPaperBroker(working, _broker_settings(working))
+        broker = LocalPaperBroker(working, {**_broker_settings(working), "session_root": str(root)})
         result = {"status": "SETTLED", "strategy": strategy, "batch_id": batch["id"],
                   "session": session.isoformat(), "fills": [], "skipped": list(skipped_buys),
                   "sizing_reductions": [], "_protective_remainders": [],
@@ -850,6 +862,13 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             return risk
     with _state_lock(path):
         state=_load(path,strategy)
+        from .strategy_contracts import PARTICIPATION
+        if strategy == "swing" and any(p.get("strategy_version")==PARTICIPATION for p in state["positions"]):
+            from .participation_swing_runtime import inspect_eod
+            audit=inspect_eod(root,state,LocalPaperBroker(state,{**_broker_settings(state),"session_root":str(root)}),manager or MarketDataManager(now=clock,root=root),cutoff,clock)
+            _save(path,state)
+            if audit["status"].startswith("BLOCKED") or all(p.get("strategy_version")==PARTICIPATION for p in state["positions"]):
+                return {**audit,"strategy":strategy,"orders_possible":False,"paper_only":True}
         if strategy == "swing" and (
                 state.get("active_strategy_version") == CANDIDATES["swing"] or
                 any(p.get("strategy_version") == CANDIDATES["swing"]
@@ -869,7 +888,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                         "paper_only": True}
             feed_for_swing = (manager if manager is not None
                               else MarketDataManager(now=clock, root=root))
-            swing_broker = LocalPaperBroker(state, _broker_settings(state))
+            swing_broker = LocalPaperBroker(state, {**_broker_settings(state), "session_root": str(root)})
             swing_audit = inspect_and_queue(
                 root, state, swing_broker, feed_for_swing, cutoff, clock)
             _save(path, state)  # exits never wait for a later index outage
@@ -961,7 +980,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
             quote=quotes[pos["ticker"]]
             last=quote["close"]
             if (strategy == "swing" and
-                    pos.get("strategy_version") == CANDIDATES["swing"]):
+                    pos.get("strategy_version") in (CANDIDATES["swing"],PARTICIPATION)):
                 # EOD ATR/10-day-low/time exits were independently and
                 # durably handled before staged and pending-order priority.
                 continue
@@ -1024,7 +1043,7 @@ def monitor_eod(root, strategy, *, manager=None, now=None, trailing_pct=8,
                 "paper_only": True,
             }
             from .positional_momentum_eod import enqueue_risk_exits
-            broker = LocalPaperBroker(working, _broker_settings(working))
+            broker = LocalPaperBroker(working, {**_broker_settings(working), "session_root": str(root)})
             momentum_queue = enqueue_risk_exits(
                 working, broker, momentum_plan, clock)
             if momentum_queue["blocked"]:

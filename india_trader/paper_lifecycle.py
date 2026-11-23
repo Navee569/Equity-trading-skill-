@@ -359,6 +359,7 @@ class PaperLifecycle:
     def __init__(self, cfg, state_path=DEFAULT_STATE, manager=None, now_fn=None,
                  broker_factory=None, sector_resolver=None):
         self.cfg, self.state_path = cfg, Path(state_path)
+        self._configured_ai_debate = cfg["ai_debate_enabled"]
         self.manager = manager or MarketDataManager(
             stream_cache_path=self.state_path.with_name("market-stream-quotes.json"))
         self.now_fn = now_fn or (lambda: datetime.now(IST))
@@ -947,6 +948,18 @@ class PaperLifecycle:
         now = (self.now_fn() if now is None else now).astimezone(IST)
         state = _state(self.state_path, self.cfg)
         from .strategy_contracts import CANDIDATES, LEGACY, active_contract_for_ledger
+        from .strategy_controls import explicit, apply as apply_strategy_control
+        preferences_error = False
+        try:
+            preferences = explicit(self.state_path.parents[2])
+        except (ValueError,OSError):
+            preferences = None
+            preferences_error = True
+        if preferences is not None:
+            self.cfg["intraday_strategy_version"] = preferences["intraday"]["strategy_version"]
+            self.cfg["ai_debate_enabled"] = (False if preferences["intraday"]["strategy_version"] == CANDIDATES["intraday"] else self._configured_ai_debate)
+            if apply_strategy_control(state, "intraday", self.state_path.parents[2], now):
+                _save(self.state_path, state)
         active = self.cfg["intraday_strategy_version"]
         if state.get("active_strategy_version", LEGACY["intraday"]) != active:
             # Explicit configuration is the only new-profile activation.
@@ -988,6 +1001,8 @@ class PaperLifecycle:
             report["entry_blocked"].append(
                 {"reason": "NIFTY500_CURRENT_MEMBERSHIP_UNAVAILABLE"})
         control = read_control(control_path(self.state_path))
+        if preferences_error or preferences is not None and not preferences["intraday"]["enabled"]:
+            control = {**control, "halted": True, "reason": "STRATEGY_CONTROLS_UNAVAILABLE" if preferences_error else "INTRADAY_DISABLED"}
         report["entry_control"] = control
         provider_gate = (self.manager.entry_provider_status(now)
                          if hasattr(self.manager, "entry_provider_status") else None)
@@ -1072,7 +1087,7 @@ class PaperLifecycle:
                     KeyError, IndexError, OSError) as exc:
                 report["entry_wait"].append({"ticker": order["ticker"],
                                              "reason": type(exc).__name__})
-        if (not no_provider and
+        if (not no_provider and not control["halted"] and
                 not read_control(control_path(self.state_path))["halted"] and
                 bounds is not None and
                 max(bounds[0], time(9, 30)) <= now.time() < self._flat_by(now)):
@@ -1297,6 +1312,7 @@ def main(argv=None):
                 # this worker is running; other risk settings keep their
                 # existing restart boundary.
                 controller.cfg["ai_debate_enabled"] = load_config(args.config)["ai_debate_enabled"]
+                controller._configured_ai_debate = controller.cfg["ai_debate_enabled"]
             result = controller.cycle(engine_path=args.engine_state,
                                       committee_path=args.committee_state)
             print(json.dumps(result, allow_nan=False), flush=True)

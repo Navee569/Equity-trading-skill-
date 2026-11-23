@@ -164,7 +164,17 @@ class LocalPaperBroker:
                         blocked_entry_ids=sorted(to_block), cancelled_order_ids=cancelled)
         return cancelled
 
+    def _strategy_buy_allowed(self, order):
+        from .strategy_controls import allows_buy
+        from .strategy_contracts import horizon_for_ledger, LEGACY
+        root = self.settings.get("session_root")
+        horizon = horizon_for_ledger(self.state)
+        version = order.get("strategy_version", LEGACY[horizon])
+        return root is None or (version == self.state.get("active_strategy_version",LEGACY[horizon]) and allows_buy(root,horizon,version))
+
     def submit(self, order, now):
+        if order.get("side") == "BUY" and not self._strategy_buy_allowed(order):
+            raise ValueError("STRATEGY_DISABLED_OR_CHANGED")
         # Local paper orders always use whole shares and finite,
         # non-negative reservations. Never let a malformed BUY reservation
         # inflate available cash for a later independent entry.
@@ -193,12 +203,13 @@ class LocalPaperBroker:
         if order["side"] == "BUY" and (
                 order.get("strategy_version", LEGACY[horizon]) != LEGACY[horizon]):
             from .strategy_contracts import CANDIDATES
-            candidate = CANDIDATES.get(horizon)
+            from .strategy_contracts import PARTICIPATION
+            candidate = (PARTICIPATION if horizon == "swing" and order.get("strategy_version") == PARTICIPATION else CANDIDATES.get(horizon))
             overnight = (
                 horizon in ("swing", "positional") and
                 self.state.get("account_kind") == "OVERNIGHT_PAPER" and
                 order.get("source_strategy") == horizon and
-                order.get("execution_model") == "NEXT_SESSION_INTRADAY_PAPER")
+                order.get("execution_model") in ("NEXT_SESSION_INTRADAY_PAPER", "PARTICIPATION_WEEKLY_OPEN_PAPER"))
             intraday = (
                 horizon == "intraday" and
                 self.state.get("account_kind") != "OVERNIGHT_PAPER" and
@@ -305,6 +316,9 @@ class LocalPaperBroker:
         return order
 
     def fill(self, order, now, quote, bar_volume, bar_start):
+        if order.get("side") == "BUY" and not self._strategy_buy_allowed(order):
+            self.cancel(order, now, "STRATEGY_DISABLED_OR_CHANGED")
+            return None
         if order["status"] not in ("PENDING", "PARTIAL"):
             raise ValueError("paper order is not pending")
         from .strategy_contracts import CANDIDATES
@@ -642,6 +656,13 @@ class LocalPaperBroker:
                 except ValueError as exc:
                     order["pending_reason"] = str(exc)
                     return None
+        from .strategy_contracts import PARTICIPATION
+        if order["side"] == "BUY" and order.get("strategy_version") == PARTICIPATION:
+            from .participation_swing_runtime import fill_room
+            allowed, reason = fill_room(self.state, self, order, now, quote, px, qty, fee)
+            if allowed < qty:
+                order["pending_reason"] = reason
+                return None  # never resize without recomputing the exact incremental fee
         if gemini_orb:
             from .orb_gemini import risk_room as orb_room
             try:
@@ -756,7 +777,9 @@ class LocalPaperBroker:
                         else dec(order["stop_inr"]))
             if gemini_orb:
                 stop = candidate_stop
-            target = (None if positional_momentum or swing_donchian
+            from .strategy_contracts import PARTICIPATION
+            participation = order.get("strategy_version") == PARTICIPATION
+            target = (None if positional_momentum or swing_donchian or participation
                       else candidate_target if gemini_orb else
                       dec(order["target_inr"]))
             if not stop < px or (target is not None and px >= target):
@@ -789,6 +812,12 @@ class LocalPaperBroker:
                 from .strategy_contracts import horizon_for_ledger, stamp
                 stamp(position, horizon_for_ledger(self.state), source=order)
                 self.state["positions"].append(position)
+            from .strategy_contracts import PARTICIPATION
+            if order.get("strategy_version") == PARTICIPATION:
+                position.setdefault("participation_source_date", order["source_date"])
+                position.setdefault("participation_entry_session", now.date().isoformat())
+                position.setdefault("participation_close_high_inr", float(px))
+                position["exit_mode"] = "PARTICIPATION_COMPLETED_CLOSE_TRAIL"
             previous = position["quantity"]
             position["cost_basis_inr"] = float(money(
                 dec(position.get("cost_basis_inr", dec(position["average_cost_inr"]) * previous)) +

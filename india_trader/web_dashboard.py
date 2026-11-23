@@ -124,7 +124,7 @@ def snapshot(root, now=None):
         except (OSError, ValueError, TypeError, KeyError) as exc:
             errors.append("paper strategy contract: " + type(exc).__name__)
     settings = {}
-    for kind in ("ai", "paper", "market", "notifications", "overnight"):
+    for kind in ("ai", "paper", "market", "notifications", "overnight", "strategies"):
         try:
             settings[kind] = load_settings(root, kind)
         except (OSError, ValueError, TypeError, KeyError) as exc:

@@ -15,7 +15,7 @@ from .gemini_costs_stage5 import (
     POLICY, SCHEDULE, D, rup, _calc, _checked_schedule, _time,
     CostEvidenceError,
 )
-from .strategy_contracts import CANDIDATES, horizon_for_ledger
+from .strategy_contracts import uses_stage5_profile, CANDIDATES, horizon_for_ledger
 
 EFFECTIVE = date(2026, 3, 1)
 EVENT_FIELD = "stage5_execution_fee_policy"
@@ -40,7 +40,7 @@ def mark_new_order(state, order, when):
         raise CostEvidenceError("EXTERNALLY_SUPPLIED_EFFECTIVE_FEE_MARKER")
     # Leave the legacy submit contract byte-for-byte identical: this F01
     # safety check is intentionally scoped to new Gemini orders only.
-    if order.get("strategy_version") != CANDIDATES[horizon]:
+    if not uses_stage5_profile(horizon, order.get("strategy_version")):
         return order
     _paper(state)
     timestamp = when.isoformat() if isinstance(when, datetime) else when
@@ -144,7 +144,7 @@ def executed_order_fees(state, order, quantity, price, when, legacy_schedule,
         raise CostEvidenceError("UNKNOWN_EFFECTIVE_PAPER_FEE_POLICY")
     if marker == POLICY:
         horizon = horizon_for_ledger(state)
-        if order.get("strategy_version") != CANDIDATES[horizon]:
+        if not uses_stage5_profile(horizon, order.get("strategy_version")):
             raise CostEvidenceError("NEW_FEE_POLICY_ON_LEGACY_STRATEGY")
         return modeled_fees(
             state, horizon, order["side"], order["ticker"],
@@ -200,7 +200,7 @@ def anticipated_fees(state, horizon, version, side, ticker, quantity, price,
             prior_brokerage, not history, prior_notional)
     if order_id is not None:
         raise CostEvidenceError("ORDER_ID_REQUIRES_VERIFIED_PENDING_ORDER")
-    if version == CANDIDATES.get(horizon) and at.date() >= EFFECTIVE:
+    if uses_stage5_profile(horizon, version) and at.date() >= EFFECTIVE:
         return modeled_fees(state, horizon, side, ticker, quantity, price, at)
     if legacy_schedule is None:
         raise CostEvidenceError("LEGACY_FEE_SCHEDULE_REQUIRED")

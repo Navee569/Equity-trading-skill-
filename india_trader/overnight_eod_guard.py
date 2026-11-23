@@ -164,16 +164,18 @@ def observe_staged_eod_risk(root, strategy, *, manager=None, now=None,
                 verified = _verified_daily(feed, ticker, cutoff)
                 if verified["session"] != cutoff:
                     raise OvernightError("EOD_RISK_REQUIRES_EXACT_SESSION")
-                previous_high = _num(position["high_water_inr"], "high_water")
+                from .strategy_contracts import PARTICIPATION
+                participation = position.get("strategy_version") == PARTICIPATION
+                previous_high = _num(position.get("participation_close_high_inr",position["high_water_inr"]) if participation else position["high_water_inr"], "high_water")
                 base = _num(position["stop_inr"], "stop")
                 prior_stop = max(
                     base, _num(position.get("trailing_stop_inr", base), "trail"),
-                    money(previous_high * (1 - dec(trailing_pct) / 100)),
+                    money(previous_high * (1 - dec(10 if participation else trailing_pct) / 100)),
                 )
                 close = verified["close"]
                 new_high = max(previous_high, close)
                 prospective_stop = max(
-                    prior_stop, money(new_high * (1 - dec(trailing_pct) / 100)),
+                    prior_stop, money(new_high * (1 - dec(10 if participation else trailing_pct) / 100)),
                 )
                 reason = ("EOD_GAP_STOP_BREACH" if verified["open"] <= prior_stop else
                           "EOD_INTRADAY_STOP_BREACH" if verified["low"] <= prior_stop else

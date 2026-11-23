@@ -173,6 +173,11 @@ def process(root, state, broker, manager, now, real_clock, quote_loader,
             state.get("mode") != "PAPER_ONLY") or (
             state.get("orders_possible") is not False):
         raise OvernightError("POSITIONAL_ACCOUNT_ISOLATION_VIOLATION")
+    from .strategy_controls import apply as apply_controls
+    try:
+        if apply_controls(state,"positional",_application_root(root),now):_save(root,state)
+    except (ValueError,OSError):
+        return [{"status":"STRATEGY_CONTROLS_UNAVAILABLE_NO_BUYS"}]
     batch = _pending_batch(state)
     if batch is None:
         return []

@@ -463,7 +463,15 @@ export interface OvernightView {
   };
 }
 
+export interface StrategyControls {
+  mode: 'PAPER_ONLY';
+  intraday: {enabled:boolean;strategy_version:string};
+  swing: {enabled:boolean;strategy_version:string};
+  positional: {enabled:boolean;strategy_version:string};
+}
+
 export interface Settings {
+  strategies?: StrategyControls | null;
   ai: AIConfig | null;
   paper: PaperConfig | null;
   market: MarketConfig | null;

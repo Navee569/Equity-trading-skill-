@@ -1,0 +1,5 @@
+.strategy-settings-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:22px 0}.strategy-settings-card{min-width:0;padding:18px;border:1px solid var(--border,#334155);border-radius:14px}.strategy-settings-card h4{margin:0;font-size:18px}.strategy-settings-card select{width:100%;max-width:100%;min-width:0}.strategy-settings-card .strategy-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.strategy-research-note{padding:18px;border-left:4px solid #d3a653;border-radius:8px;margin:18px 0;background:rgba(211,166,83,.08)}.strategy-research-note p{margin:10px 0}@media(max-width:900px){.strategy-settings-grid{grid-template-columns:1fr}}
+
+.settings-area-strategies .settings-main>section:not(.strategy-settings){display:none}
+
+.strategy-selected-name{overflow-wrap:anywhere;font-size:.82rem;line-height:1.55;margin:9px 0;color:var(--text,#e5f5f2)}

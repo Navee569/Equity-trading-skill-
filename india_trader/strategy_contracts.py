@@ -31,6 +31,11 @@ CANDIDATES = {
     "swing": "swing-donchian-gemini-v1",
     "positional": "positional-momentum-gemini-v1",
 }
+PARTICIPATION = "swing-four-stock-participation-v1"
+
+def uses_stage5_profile(horizon, version):
+    return version == CANDIDATES.get(horizon) or (horizon == "swing" and version == PARTICIPATION)
+
 PROFILES = {
     "intra-orb-legacy-v1": {
         "strategy_id": "INTRA_ORB", "strategy_version": "intra-orb-legacy-v1",
@@ -78,11 +83,19 @@ PROFILES = {
         "exit_policy_version": "positional-eod-regime-gemini-v1",
     },
 }
+PROFILES[PARTICIPATION] = {
+    "strategy_id": "FOUR_STOCK_PARTICIPATION_SWING",
+    "strategy_version": PARTICIPATION,
+    "risk_policy_version": "swing-participation-risk-v1",
+    "cost_policy_version": "delivery-cost-participation-v1",
+    "exit_policy_version": "swing-participation-exit-v1",
+}
 PROFILE_HORIZON = {profile: horizon for horizon, pair in (
     ("intraday", (LEGACY["intraday"], CANDIDATES["intraday"])),
     ("swing", (LEGACY["swing"], CANDIDATES["swing"])),
     ("positional", (LEGACY["positional"], CANDIDATES["positional"])),
 ) for profile in pair}
+PROFILE_HORIZON[PARTICIPATION] = "swing"
 
 
 class ContractError(ValueError):
@@ -103,7 +116,7 @@ def contract(horizon: str, profile: str | None = None, *,
         raise ContractError("UNKNOWN_OR_CROSS_HORIZON_STRATEGY_VERSION")
     selected = deepcopy(PROFILES[version])
     if execution_fee_policy is not None:
-        if execution_fee_policy != STAGE5_COST_POLICY or version != CANDIDATES[horizon]:
+        if execution_fee_policy != STAGE5_COST_POLICY or not uses_stage5_profile(horizon, version):
             raise ContractError("UNSUPPORTED_CANDIDATE_COST_POLICY")
         selected["cost_policy_version"] = STAGE5_COST_POLICY
     return selected
@@ -123,7 +136,7 @@ def active_contract_for_ledger(state: Mapping, horizon: str,
         horizon, version,
         execution_fee_policy=(STAGE5_COST_POLICY if
             schema == NEW_CONTRACT_SCHEMA and
-            version == CANDIDATES[horizon] else None))
+            uses_stage5_profile(horizon, version) else None))
 
 
 def _selected(row: Mapping, horizon: str) -> dict:
@@ -145,7 +158,7 @@ def _selected(row: Mapping, horizon: str) -> dict:
         raise ContractError("UNSUPPORTED_CONTRACT_SCHEMA")
     marker = row.get(FEE_MARKER)
     if marker is not None and (marker != STAGE5_COST_POLICY or
-                                version != CANDIDATES[horizon]):
+                                not uses_stage5_profile(horizon, version)):
         raise ContractError("INVALID_EFFECTIVE_EXECUTION_COST_MARKER")
     if schema == NEW_CONTRACT_SCHEMA:
         candidate = contract(horizon, version,
@@ -201,7 +214,7 @@ def align_uncommitted_exit_plan(order: dict, position: Mapping | None,
             position.get("contract_schema_version") != NEW_CONTRACT_SCHEMA):
         return order
     version=position.get("strategy_version")
-    if version != CANDIDATES.get(horizon):
+    if not uses_stage5_profile(horizon, version):
         return order
     old=contract(horizon,version)
     plan_schema=order.get("contract_schema_version",SCHEMA_VERSION)
@@ -228,7 +241,7 @@ def promote_new_order_cost_identity(order: dict, horizon: str) -> dict:
         raise ContractError("INVALID_PAPER_ORDER_PROVENANCE")
     if order.get(FEE_MARKER) != STAGE5_COST_POLICY:
         return order
-    if order.get("strategy_version") != CANDIDATES.get(horizon):
+    if not uses_stage5_profile(horizon, order.get("strategy_version")):
         raise ContractError("NEW_COST_POLICY_REQUIRES_GEMINI_ORDER")
     schema=order.get("contract_schema_version")
     if type(schema) is not int:

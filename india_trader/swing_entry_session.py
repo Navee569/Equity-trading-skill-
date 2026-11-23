@@ -81,9 +81,14 @@ def expire_if_due(root, state, broker, now, *, strategy="swing",
     account_root = _application_root(root)
     target_day = first_session(_date(batch["source_date"]),
                                now=now, root=account_root)
+    from .strategy_contracts import PARTICIPATION
+    if batch.get("strategy_version") == PARTICIPATION:
+        from .participation_swing import weekly_entry_day
+        target_day = _date(batch["actions"][0]["entry_session"])
     bounds = nse_session(target_day, now=now, root=account_root)
     from .strategy_contracts import CANDIDATES
-    closing = (datetime.strptime("09:25", "%H:%M").time()
+    from .strategy_contracts import PARTICIPATION
+    closing = (datetime.strptime("09:20", "%H:%M").time() if batch.get("strategy_version") == PARTICIPATION else datetime.strptime("09:25", "%H:%M").time()
                if batch.get("strategy_version") == CANDIDATES["swing"] else
                bounds[1] if bounds else
                datetime.strptime(END_OF_SESSION, "%H:%M").time())
@@ -155,7 +160,17 @@ def _budget(state, broker, plan, quote):
 def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loader,
             *, real_time=False):
     """Called under the isolated Swing ledger lock, after protective exits."""
+    from .strategy_controls import apply as apply_controls
+    try:
+        if apply_controls(state,"swing",_application_root(root),now):_save(root,state)
+    except (ValueError,OSError):
+        return [{"status":"STRATEGY_CONTROLS_UNAVAILABLE_NO_BUYS"}]
     batch = _pending_batch(state)
+    if batch is not None:
+        from .strategy_contracts import PARTICIPATION
+        if batch.get("strategy_version") == PARTICIPATION:
+            from .participation_swing_runtime import process as process_participation
+            return process_participation(root,state,broker,manager,now,real_clock,quote_loader,bar_loader,real_time=real_time)
     if batch is None:
         return []
     from .strategy_contracts import CANDIDATES

@@ -70,11 +70,11 @@ def _scan(root,strategy,config,now,manager=None,history_fetcher=None,*,as_of=Non
     # index; never let manual configuration widen new EOD BUY selection.
     from .nifty500_universe import current_nifty500_master
     members = current_nifty500_master(root, now=now)
-    from .strategy_contracts import CANDIDATES
+    from .strategy_contracts import CANDIDATES, PARTICIPATION
     if ((strategy == "positional" and
             held.get("active_strategy_version") == CANDIDATES["positional"]) or
         (strategy == "swing" and
-            held.get("active_strategy_version") == CANDIDATES["swing"])):
+            held.get("active_strategy_version") in (CANDIDATES["swing"],PARTICIPATION))):
         # Both new profiles research every verified Nifty 500 member, never
         # a user-configured two-ticker legacy sublist.
         eligible = sorted(members)
@@ -102,6 +102,14 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
     cfg=load_settings(root) if settings is None else settings
     from .overnight_settings import validate
     cfg=validate(cfg)
+    from .strategy_controls import explicit, synchronize
+    preferences=explicit(root)
+    if preferences is not None:
+        for horizon in STRATEGIES:
+            synchronize(root,horizon,clock)
+            cfg[horizon]={**cfg[horizon],"enabled":preferences[horizon]["enabled"]}
+        cfg["automation_enabled"]=True
+
     path=root/ROOT_STATE
     with _state_lock(path):
         state=_restore(path)
@@ -164,10 +172,10 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                     ("SWING_INTRADAY_ENTRY_PENDING" if strategy=="swing" else
                      "POSITIONAL_INTRADAY_REBALANCE_PENDING")})
                 continue
-            from .strategy_contracts import CANDIDATES
+            from .strategy_contracts import CANDIDATES, PARTICIPATION
             candidate_holding_requires_monitor = (
                 strategy in ("swing", "positional") and any(
-                    p.get("strategy_version") == CANDIDATES[strategy]
+                    p.get("strategy_version") in (CANDIDATES[strategy],PARTICIPATION)
                     for p in _load(_path(root, strategy), strategy)["positions"]))
             if not cfg["monitor_stops"] and not candidate_holding_requires_monitor:
                 # Never create a new holding whose protective EOD monitor is

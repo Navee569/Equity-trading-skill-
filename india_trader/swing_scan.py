@@ -244,7 +244,16 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     clock = _clock(now)
     cutoff = _cutoff(clock, as_of)
     tickers = _universe(symbols)
-    from .strategy_contracts import CANDIDATES
+    from .strategy_contracts import CANDIDATES, PARTICIPATION
+    if isinstance(paper_snapshot, dict) and paper_snapshot.get("active_strategy_version") == PARTICIPATION:
+        from .participation_swing_runtime import collect
+        try:
+            return collect(tickers,root=root or getattr(manager,"root","."),now=clock,as_of=cutoff,paper_snapshot=paper_snapshot,manager=manager,history_fetcher=history_fetcher)
+        except (ValueError,TypeError,KeyError,OSError,IndexError) as exc:
+            from .strategy_contracts import stamp
+            blocked={"status":"BLOCKED","mode":"PAPER_RESEARCH_ONLY","strategy":"FOUR_STOCK_PARTICIPATION_SWING","as_of":cutoff.isoformat(),"generated_at":clock.isoformat(),"signals":[],"ranked":0,"skipped":[],"source_quality":{},"regime":None,"orders_possible":False,"entry_ready":False,"backtest_ready":False,"paper_only":True,"reason":str(exc) if isinstance(exc,ValueError) and str(exc).replace("_","").isalnum() else "PARTICIPATION_SOURCE_UNAVAILABLE"}
+            stamp(blocked,"swing",source={"strategy_version":PARTICIPATION})
+            return blocked
     if (isinstance(paper_snapshot, dict) and
             paper_snapshot.get("active_strategy_version") == CANDIDATES["swing"]):
         from .swing_donchian_scan import screen as screen_donchian

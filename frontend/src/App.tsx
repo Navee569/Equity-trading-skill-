@@ -9,6 +9,7 @@ import type { CredentialState, AIKeyStatus, AIModel, AIProviderName } from './ap
 import type { AIConfig, Candidate, Decision, MarketConfig, NotificationConfig, PaperConfig, Position, Snapshot } from './types';
 import OvernightDesk from './OvernightDesk';
 import OvernightSettings from './OvernightSettings';
+import StrategySettings, { strategyLabel } from './StrategySettings';
 import NextNseSession from './NextNseSession';
 import DailyPulseChart from './DailyPulseChart';
 import StrategyComparison from './StrategyComparison';
@@ -329,19 +330,19 @@ function Dashboard({ data, onNavigate, token }: { data: Snapshot; onNavigate: (t
       <button className="strategy-lane intraday" onClick={() => onNavigate('trading')}>
         <span className="strategy-lane-icon">⌁</span><span className="strategy-lane-body">
           <small>01 / MARKET SESSION</small><strong>Intraday</strong>
-          <em>{data.settings.paper?.ai_debate_enabled === false ? 'Rules + risk, no AI' : 'AI-assisted paper review'}</em>
+          <em>{data.settings.strategies?.intraday.enabled === false ? 'New BUYs disabled · exits continue' : data.settings.strategies ? strategyLabel(data.settings.strategies.intraday.strategy_version) : 'Paper intraday research'}</em>
         </span><span className="strategy-arrow" aria-hidden="true">↗</span>
       </button>
       <button className="strategy-lane swing" onClick={() => onNavigate('swing')}>
         <span className="strategy-lane-icon">↗</span><span className="strategy-lane-body">
           <small>02 / MULTI-DAY</small><strong>Swing</strong>
-          <em>{overnight?.swing.enabled && overnight.automation_enabled ? 'Automatic EOD research enabled' : 'Research paused'}</em>
+          <em>{overnight?.swing.enabled && overnight.automation_enabled ? strategyLabel(data.settings.strategies?.swing.strategy_version) : 'Research paused · exits continue'}</em>
         </span><span className="strategy-arrow" aria-hidden="true">↗</span>
       </button>
       <button className="strategy-lane positional" onClick={() => onNavigate('positional')}>
         <span className="strategy-lane-icon">◈</span><span className="strategy-lane-body">
           <small>03 / LONGER HORIZON</small><strong>Positional</strong>
-          <em>{overnight?.positional.enabled && overnight.automation_enabled ? 'Weekly research enabled' : 'Research paused'}</em>
+          <em>{overnight?.positional.enabled && overnight.automation_enabled ? strategyLabel(data.settings.strategies?.positional.strategy_version) : 'Research paused · exits continue'}</em>
         </span><span className="strategy-arrow" aria-hidden="true">↗</span>
       </button>
     </section>
@@ -551,8 +552,9 @@ function NumberField({ label, value, onChange, min = 0, max, step = 1, disabled 
     {fieldHelp[label] && <small className="field-help">{fieldHelp[label]}</small>}</label>;
 }
 
-type SettingsArea = 'guide' | 'data' | 'ai' | 'intraday' | 'overnight' | 'alerts' | 'access';
+type SettingsArea = 'strategies' | 'guide' | 'data' | 'ai' | 'intraday' | 'overnight' | 'alerts' | 'access';
 const settingsAreas: { id: SettingsArea; title: string; detail: string; icon: string }[] = [
+  { id: 'strategies', title: 'Strategies', detail: 'Enable desks and choose rules', icon: '⇄' },
   { id: 'guide', title: 'Start here', detail: 'What the desk is doing', icon: '✧' },
   { id: 'data', title: 'Market data', detail: 'Prices and scanning', icon: '⌁' },
   { id: 'ai', title: 'AI helpers', detail: 'Keys, models and limits', icon: '✦' },
@@ -809,6 +811,7 @@ function SettingsScreen({ data, token, onTokenChange }: { data: Snapshot; token:
       onClick={() => { setArea(item.id); setMessage(''); }}><span className="settings-nav-icon">{item.icon}</span>
       <span><strong>{item.title}</strong><small>{item.detail}</small></span></button>)}</nav>
     <div className="settings-main">
+    {area === 'strategies' && <StrategySettings data={data} token={token} />}
     {area === 'guide' && <section className="card panel settings-guide"><span className="eyebrow">YOUR PAPER DESK</span>
       <h2>Here is the simple version</h2><div className="guide-grid">
         <div><span>01</span><h3>Find ideas</h3><p>The scanner checks market prices and history. A candidate is only an idea, not a buy.</p></div>

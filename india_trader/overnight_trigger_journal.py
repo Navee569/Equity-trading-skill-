@@ -234,6 +234,9 @@ def _event_for(position, strategy, quote, received, running_high):
             max(float(position['stop_inr']),
                 float(position.get('trailing_stop_inr', position['stop_inr'])),
                 round(running_high * (1 - TRAILING_PCT / 100), 2)))
+    from .strategy_contracts import PARTICIPATION
+    if position.get('strategy_version') == PARTICIPATION:
+        stop = max(float(position['stop_inr']), float(position.get('trailing_stop_inr',position['stop_inr'])))
     bid = float(quote['bid'])
     if bid <= stop:
         reason = 'SWING_CATASTROPHE' if donchian else 'STOP_OR_TRAIL'

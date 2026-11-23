@@ -15,10 +15,19 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
   },[data.settings.overnight,config]);
   if(!config)return null;
   const modes:OvernightKind[]=['swing','positional'];
+  async function saveEntrySwitches(next:OvernightAutomationConfig|null){
+    if(!next || !data.settings.strategies)return;
+    await saveSettings(token,'strategies',{
+      ...data.settings.strategies,
+      swing:{...data.settings.strategies.swing,enabled:next.automation_enabled && next.swing.enabled},
+      positional:{...data.settings.strategies.positional,enabled:next.automation_enabled && next.positional.enabled}
+    });
+  }
   async function save(){
     setBusy(true);setMessage('');
     try{
       const outcome=await saveSettings(token,'overnight',config);
+      await saveEntrySwitches(config);
       setMessage(outcome);
     } catch(error){setMessage(error instanceof Error?error.message:'Settings unavailable');}
     finally {setBusy(false);}
@@ -42,6 +51,7 @@ export default function OvernightSettings({data,token}:{data:Snapshot;token:stri
       await saveSettings(token,'paper',{
         ...data.settings.paper,ai_debate_enabled:false});
       await saveSettings(token,'overnight',preferred);
+      await saveEntrySwitches(preferred);
       setConfig(preferred);
       setMessage('Preferred profile saved: AI off; NIFTY 500 Swing and Positional research on. Paper account initialization remains an explicit separate step.');
     }catch(error){

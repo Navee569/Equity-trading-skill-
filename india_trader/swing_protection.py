@@ -501,12 +501,14 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             original = _num(position["stop_inr"], "stop")
             prior = _num(position.get("trailing_stop_inr", original), "trail")
             previous_high = _num(position["high_water_inr"], "high_water")
+            from .strategy_contracts import PARTICIPATION
+            participation = position.get("strategy_version") == PARTICIPATION
             # Recover peaks seen between 15s polls; never let a newer stream
             # observation alter an earlier executable quote's trailing level.
             from .overnight_trigger_journal import persisted_high_water, JournalError
             try:
-                previous_high = max(previous_high, dec(persisted_high_water(
-                    root / "trader/state", strategy, position, stamp)))
+                previous_high = (previous_high if participation else max(previous_high, dec(persisted_high_water(
+                    root / "trader/state", strategy, position, stamp))))
             except (JournalError, ValueError, TypeError, KeyError, OSError) as exc:
                 result["alerts"].append({
                     "ticker": ticker, "status": "TRAILING_PEAK_UNAVAILABLE",
@@ -516,11 +518,13 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 metric["outcome"] = "QUOTE_UNUSABLE"
                 _complete_latency(metric, position_started)
                 continue
+            from .strategy_contracts import PARTICIPATION
+            participation = position.get("strategy_version") == PARTICIPATION
             high = previous_high
-            if stamp >= _stamp(position["opened_at"]):
+            if not participation and stamp >= _stamp(position["opened_at"]):
                 high = max(high, dec(doc["price"]))
-            effective = money(max(original, prior,
-                                  money(high * (1 - dec(trailing_pct) / 100))))
+            effective = (money(max(original,prior)) if participation else
+                         money(max(original, prior, money(high * (1 - dec(trailing_pct) / 100)))))
             position["high_water_inr"] = float(money(high))
             position["trailing_stop_inr"] = float(effective)
             state["last_marks"][ticker] = {
@@ -582,8 +586,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "ticker": ticker, "status": "SYNTHETIC_3R_NOT_EXECUTABLE"})
             pending = broker.pending(ticker, "SELL")
             order = pending[0] if pending else None
+            if participation and order and order.get("reason","").startswith("PARTICIPATION_") and reason is None and checked_window[0] != time(9,15):
+                result["pending_exits"].append({"ticker":ticker,"remaining":order["quantity"]-order["filled_quantity"],"status":"WAIT_NORMAL_SESSION_FOR_PARTICIPATION_EXIT"})
+                _complete_latency(metric,position_started)
+                continue
             if order and (reason == "STOP_OR_TRAIL" and
-                    order.get("reason") in ("TARGET", "TARGET_T1") or
+                    (order.get("reason") in ("TARGET", "TARGET_T1") or participation and order.get("reason","").startswith("PARTICIPATION_")) or
                     reason == "TARGET" and order.get("reason") == "TARGET_T1"):
                 broker.cancel(order, checked, "HIGHER_PRIORITY_EXIT_SUPERSEDES_TARGET")
                 _save(path, state)

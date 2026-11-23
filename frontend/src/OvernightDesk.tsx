@@ -1,3 +1,4 @@
+import { strategyLabel } from './StrategySettings';
 import { useEffect, useState } from 'react';
 import { cancelOvernightBatch, cancelPendingOvernightBuys } from './api';
 import type { OvernightKind, Snapshot } from './types';
@@ -184,8 +185,7 @@ export default function OvernightDesk({data,strategy,token}:{
             but the monitor heartbeat is missing or stale. Verify the worker before new positions open.</p>}
         <p className="hint">Last monitor: {stamp(protection?.at)} · Status: {protection?.status||'NOT_RUN'} ·
           Readiness: {monitorReadiness}.
-          {strategy==='positional'?' Weekly Clenow rankings continue after EOD; protective stops run independently.':' Swing signals still use the original EOD rules.'}
-          The legacy next-completed-close execution model remains the default.
+           Selected strategy: {strategyLabel(data.settings.strategies?.[strategy].strategy_version)}. Existing holdings retain their entry strategy’s exit policy.
           Quotes are not guaranteed executable, and pending exits are not completed sales.</p>
         <p className="hint">Last protective trigger: {stamp(protection?.last_exit_trigger_at)} ·
           Quote time: {stamp(protection?.last_exit_source_quote_at)} ·

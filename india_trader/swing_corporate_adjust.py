@@ -32,7 +32,7 @@ from .positional_nse_actions import collect as nse_actions
 from .positional_upstox_actions import (
     _download as upstox_action_download, classify as upstox_classify)
 from .provider_credentials import resolve_credentials
-from .strategy_contracts import CANDIDATES
+from .strategy_contracts import CANDIDATES, PARTICIPATION
 
 
 class CorporateNormalizationError(ValueError):
@@ -215,7 +215,7 @@ PRICE_KEYS = (
     "average_cost_inr", "stop_inr", "trailing_stop_inr", "high_water_inr",
     "initial_fill_inr", "initial_atr14", "initial_risk_inr",
     "initial_stop_inr", "catastrophe_stop_inr",
-    "highest_completed_close_inr",
+    "highest_completed_close_inr", "participation_close_high_inr",
 )
 
 
@@ -226,7 +226,7 @@ def apply(state, position, *, when, official, provider_sha256, factor):
     Unsupported events/partial entitlements block before any mutation.
     """
     from .paper_accounting import reconcile
-    if (position.get("strategy_version") != CANDIDATES["swing"] or
+    if (position.get("strategy_version") not in (CANDIDATES["swing"],PARTICIPATION) or
             state.get("account_kind") != "OVERNIGHT_PAPER" or
             state.get("overnight_strategy") != "swing" or
             state.get("mode") != "PAPER_ONLY" or
@@ -259,7 +259,7 @@ def apply(state, position, *, when, official, provider_sha256, factor):
     source_order = next((row for row in state["orders"]
                          if row["id"] == position["signal_id"] and
                          row.get("ticker") == name and row.get("side") == "BUY"
-                         and row.get("strategy_version") == CANDIDATES["swing"]),
+                         and row.get("strategy_version") == position.get("strategy_version")),
                         None)
     if source_order is None:
         raise CorporateNormalizationError("CAPITAL_EVENT_SOURCE_FILL_UNKNOWN")
@@ -330,7 +330,7 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
         # discard ALL earlier symbol adjustments from this attempted pass.
         working = copy.deepcopy(state)
         holdings = [p for p in working["positions"]
-                    if p.get("strategy_version") == CANDIDATES["swing"]]
+                    if p.get("strategy_version") in (CANDIDATES["swing"],PARTICIPATION)]
         if not holdings:
             return {"status": "NO_DONCHIAN_HOLDINGS", "paper_only": True}
         tickers = [p["ticker"] for p in holdings]
