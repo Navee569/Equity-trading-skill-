@@ -68,5 +68,6 @@ def weekly_entry_day(source,*,root,now):
    bounds=session(target,now=now,root=root)
    if bounds is None:raise ValueError('PARTICIPATION_CONTINUOUS_SESSION_UNVERIFIED')
    if bounds and bounds[0]==time(9,15) and bounds[1] in (time(15,15),time(15,30)):
-    return target if source.isocalendar()[:2]!=target.isocalendar()[:2] else None
+    if target.isocalendar()[:2] != source.isocalendar()[:2]:
+     return target
  raise ValueError('PARTICIPATION_NEXT_NORMAL_SESSION_UNAVAILABLE')

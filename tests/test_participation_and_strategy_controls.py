@@ -210,5 +210,8 @@ class SignalTests(unittest.TestCase):
   def trading(d,**kw):return (d.weekday()<5 and d!=date(2026,11,23)) or d==date(2026,11,21),'SYNTHETIC_TEST_CALENDAR'
   def session(d,**kw):return (time(18),time(19)) if d==date(2026,11,21) else None if d==date(2026,11,23) else (time(9,15),time(15,30)) if d.weekday()<5 else None
   with patch('india_trader.market_scanner.trading_day',side_effect=trading),patch('india_trader.market_scanner.session',side_effect=session):self.assertEqual(weekly_entry_day(date(2026,11,20),root='.',now=SOURCE),date(2026,11,24))
+ def test_weekly_entry_skips_remainder_of_source_week(self):
+  source=date(2026,11,23);clock=datetime(2026,11,23,18,15,tzinfo=IST)
+  self.assertEqual(weekly_entry_day(source,root='.',now=clock),date(2026,11,30))
 
 if __name__=='__main__':unittest.main()
