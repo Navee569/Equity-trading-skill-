@@ -156,8 +156,10 @@ source .venv/bin/activate
 # .venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install -r requirements-web.txt -r requirements-market-data.txt -r requirements-swing.txt -r requirements-positional.txt
+python -m pip install -r requirements-web.txt -r requirements-market-data.txt
 ```
+
+Install any additional strategy-specific requirement files that are present in your checked-out branch. The Docker image installs the requirement groups declared by its Dockerfile.
 
 Run the local checks from the repository root:
 
