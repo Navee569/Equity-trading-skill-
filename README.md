@@ -1,150 +1,176 @@
+<div align="center">
+
 # Day Trader India
 
-**A research-first, paper-trading system for Indian equities.**
+### Evidence-first market research and paper trading for Indian equities
 
-Day Trader India brings market research, versioned trading strategies, risk controls, simulated portfolios, AI-assisted review, and a mobile-friendly operations dashboard into one Python application. It is built around NSE cash-equity workflows, source-aware market data, and a persistent Linux deployment.
+A Python-based research platform combining versioned intraday, swing and positional strategies with source-aware market data, deterministic risk controls, simulated portfolios and a private mobile-friendly operations dashboard.
 
-<p align="left">
-  <strong>Paper trading only</strong> · NSE NIFTY 500 focus · Intraday · Swing · Positional · Python · Docker
-</p>
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Deployment-Docker%20Compose-2496ED?logo=docker&logoColor=white)
+![Market](https://img.shields.io/badge/Market-India%20Cash%20Equities-0F766E)
+![Mode](https://img.shields.io/badge/Mode-Paper%20Only-B45309)
 
-> **Important — no real-money trading.** The application is designed for research and paper simulation. It does not submit live broker orders or execute real trades. A signal, selection, staged paper entry, or simulated fill is not a recommendation, an exchange execution, or evidence of future profitability.
+</div>
+
+> [!IMPORTANT]
+> **Paper trading only.** This project is for market research and simulated trading. It has no live-money order-submission path. A scan, ranking, AI decision, staged paper entry or simulated fill is not an exchange execution, investment advice or evidence of future returns.
 
 ---
 
-## What the platform includes
+## At a glance
 
-| Area | Capability |
-| --- | --- |
-| **Market universe** | Verified official NIFTY 500 membership for new paper-buy eligibility |
-| **Intraday** | Opening Range Breakout (ORB) research, preselection, completed-bar confirmation, and market-session checks |
-| **Swing** | Versioned Donchian Swing and Four-Stock Participation Swing profiles, alongside preserved legacy profile support |
-| **Positional** | Versioned monthly momentum research and preserved legacy positional profile support |
-| **Risk and portfolio** | INR sizing, exposure limits, entry controls, simulated order lifecycle, holdings, costs, and P&L |
-| **Research context** | NSE filings, earnings, insider disclosures, market news, index context, and corporate-action checks where supported |
-| **AI review** | Configurable analyst providers and an independent AI judge workflow, subject to deterministic gates |
-| **Operations** | Responsive dashboard, event-driven workers, alerts, health checks, and Docker Compose deployment |
+| | |
+|---|---|
+| **Market focus** | Indian cash equities, with the integrated automated paper-buy workflow gated by verified NIFTY 500 membership |
+| **Trading horizons** | Intraday, swing and positional |
+| **Market-data approach** | Read-only provider adapters, NSE public sources, explicit timestamps and source-quality checks |
+| **Strategy framework** | Separately versioned strategy, risk, cost and exit policies |
+| **Portfolio engine** | Simulated orders, fills, holdings, cash, modeled charges and P&L |
+| **AI layer** | Optional analyst and judge workflow behind deterministic controls |
+| **Operations** | React/TypeScript dashboard, FastAPI backend and Docker Compose workers |
+
+## What it does
+
+Day Trader India is built around a controlled research-to-simulation workflow:
+
+1. **Establish the market context.** Resolve the NSE session and verify the eligible universe.
+2. **Collect evidence.** Load completed price history and the source, timestamp, corporate-action and event evidence required by the selected strategy.
+3. **Run a versioned strategy.** Produce dated rankings, signals, exclusions and an auditable report.
+4. **Review candidates.** Use the configured AI workflow when enabled. AI output cannot bypass missing evidence or deterministic controls.
+5. **Apply risk checks.** Revalidate entry conditions, sizing, exposure, cash, liquidity and portfolio limits.
+6. **Simulate and reconcile.** Record paper orders and fills in the local ledger, then monitor positions, exits, costs and P&L.
+
+Each stage has its own status. For example, `SCANNED` means research ran, and `STAGED` means a paper entry was staged. Neither means a simulated fill occurred. A simulated fill is never described as a real broker execution.
 
 ## Strategy horizons
 
-Strategies are selected and tracked by horizon. Each profile has versioned contracts for its strategy, risk, cost, and exit policies. Existing holdings and historical records retain their original policy identity; changing a profile is not intended to silently rewrite past trades.
+The project keeps strategy profiles separate by horizon and version. The active profile should always be read from the report or portfolio state rather than inferred from a dashboard label.
 
-### Intraday — Opening Range Breakout
+| Horizon | Strategy profiles |
+|---|---|
+| **Intraday** | Legacy Intraday ORB; Gemini Intraday ORB |
+| **Swing** | Legacy Momentum Swing; Gemini Donchian Swing; Four-Stock Participation Swing |
+| **Positional** | Legacy Clenow Positional; Gemini Monthly Momentum |
 
-The intraday workflow uses an end-of-day NIFTY 500 research preselection to prepare a bounded candidate list for a later session. A preselected name is not an entry signal. A new paper entry requires the relevant live-session checks, including validated completed broker candles, fresh quote and bid/ask evidence, volume and spread checks, and verified NSE session status.
+### Intraday
 
-The continuous scanner is deliberately bounded by provider request budgets. A subscribed market-data stream or a dashboard price display does not mean every constituent has been individually confirmed for an entry.
+The Opening Range Breakout workflow prepares a bounded candidate list and then requires confirmation from completed market data. A preselected symbol is not an entry signal. Paper entry checks can require a verified NSE session, completed broker candles, fresh quote and bid/ask evidence, positive volume, acceptable spread and independent risk approval.
 
-### Swing — Donchian and Four-Stock Participation
+### Swing
 
-The swing horizon has multiple versioned profiles:
+Swing research includes Donchian and momentum-based profiles, plus the Four-Stock Participation profile. The latter uses completed-session relative strength, volume pressure and market-breadth conditions to rank eligible securities, with a four-position participation limit and a rule-based future entry session.
 
-- **Gemini Donchian Swing** — a daily, source-verified swing research and paper workflow with instrument eligibility and scheduled-event checks.
-- **Four-Stock Participation Swing** — ranks eligible securities using completed-session momentum, volume pressure, and market-breadth conditions. It limits this profile to four holdings and uses a next-week entry-session rule.
-- **Legacy Momentum Swing** — retained as a separate version for existing portfolios and explicit profile selection.
+A swing candidate is not bought merely because it appears in a ranking. The entry session, current price action, fresh execution-quality evidence, portfolio capacity and the selected profile's gates still apply.
 
-A completed scan can produce candidates for a future entry session. It does not mean that a buy has already happened. Entry timing, current market conditions, fresh execution-quality evidence, portfolio controls, and the selected profile all remain relevant.
+### Positional
 
-### Positional — Monthly Momentum
+The positional horizon includes monthly momentum research and a separately preserved legacy profile. Its screening schedule and evidence requirements differ from intraday and swing. A month-end or periodic ranking is research output—not an automatic order.
 
-The positional horizon includes a versioned monthly momentum profile and a preserved legacy Clenow positional profile. The current monthly research path uses completed market sessions and explicit universe, price-history, eligibility, and calendar evidence. A month-end scan or ranked list is research output—not an automatic exchange order.
+### Strategy authorship
 
-### Profile selection
+The strategy designs and trading rules maintained in this project are developed by the repository owner. Strategy profiles are versioned so that results can be tied to the exact rules and policy set used for a run.
 
-Available versioned profiles include:
+## Data and evidence
 
-| Horizon | Profile |
-| --- | --- |
-| Intraday | Legacy Intraday ORB; Gemini Intraday ORB |
-| Swing | Legacy Momentum Swing; Gemini Donchian Swing; Four-Stock Participation Swing |
-| Positional | Legacy Clenow Positional; Gemini Monthly Momentum |
+The system keeps provider identity and timestamps attached to market evidence. It does not silently merge conflicting feeds or treat every configured source as equally reliable.
 
-The active selection and enabled state are stored per horizon. Review the dashboard's strategy settings and the corresponding versioned report before interpreting any output.
+| Source | Role | Important limitation |
+|---|---|---|
+| **Upstox** | Read-only market-data integration for quotes, candles and stream workflows | A configured token does not prove that it is valid, fresh or sufficiently permissioned |
+| **FYERS** | Optional read-only market-data and historical-candle adapter | Requires a separately configured data account and current token |
+| **Yahoo Finance** | Fallback for selected research and historical-data tasks | Unofficial; may be delayed, incomplete, rate-limited or unavailable. It is not broker-verified entry evidence |
+| **NSE public sources** | Index membership, calendars, filings, daily reports and corporate-event research | Public endpoints and archives can be incomplete, change format or become unavailable |
 
-## Universe, data, and evidence controls
+The integrated automated paper-buy workflow is restricted to a verified official NIFTY 500 universe. If membership cannot be verified, the system should block new entries rather than widen the universe silently.
 
-### NIFTY 500 scope
+Data-quality gates may block a scan, exclude an affected security or prevent staging. Corporate-action and price-adjustment reviews are security-specific: an unresolved price series must not be treated as verified. Existing holdings are retained in the portfolio record even when a security becomes ineligible for new entries.
 
-The integrated paper-buy workflow uses the verified official NIFTY 500 constituent list. If current membership cannot be verified, new paper buys are blocked rather than silently widening the universe or relying on an unverified substitute.
+**Configured does not mean validated.** Provider credentials, permissions, expiry, instrument coverage, market-hour behavior and data freshness must be checked in the actual deployment. Never commit tokens, API keys, dashboard access keys or Codex login files.
 
-This restriction applies to new paper-buy eligibility. Existing holdings are not erased merely because a constituent leaves the index; they remain in their portfolio records and may have separate protective-monitoring limitations.
+## Risk and paper portfolio controls
 
-### Provider roles
+The paper engine models the lifecycle of an order without sending it to an exchange. Controls include:
 
-Provider availability depends on the credentials and services configured in the deployment.
+- Available cash, reserved cash, order sizing, position limits and portfolio exposure.
+- Entry windows, price movement, spread, volume and participation constraints.
+- Stop, target, trailing and time-based exit policies where supported by the active profile.
+- Duplicate-signal and duplicate-order protection.
+- Modeled brokerage, statutory charges, slippage and other configured costs.
+- A stop-new-entries control that blocks additional paper buys while preserving protective monitoring.
 
-- **Upstox** — supported read-only market-data access, including the Full-mode market stream used by the deployed NIFTY 500 workflow.
-- **FYERS** — optional read-only market-data and historical-candle adapter.
-- **Yahoo Finance** — unofficial fallback for selected research tasks. Its data may be delayed, incomplete, rate-limited, or unavailable; it is not a substitute for broker-verified entry evidence.
-- **NSE public sources** — supported sources for relevant membership, calendars, daily reports, filings, and corporate-event research.
+The **JSON paper ledger is authoritative** for simulated cash, orders, fills, holdings and P&L. The operations database supports worker coordination, health and event records; it is not the portfolio ledger.
 
-The system keeps source identity and timestamps visible and does not treat unlike providers as interchangeable. Missing, stale, misaligned, or conflicting evidence can block a scan, exclude an affected security, or prevent staging. Corporate-action and price-adjustment review is security-specific: one unresolved stock should not be silently treated as a verified price series.
-
-**A provider marked “configured” is not necessarily working.** Credentials, permissions, expiry, live-market behavior, instrument coverage, and data quality must be checked in the actual deployment. Never commit API keys, access tokens, dashboard keys, or Codex login files.
-
-## From research to a paper position
-
-The intended workflow is:
-
-1. **Refresh the universe and session context.** Confirm the current NIFTY 500 membership and the relevant NSE trading session.
-2. **Collect and validate evidence.** Check history, timestamps, provider identity, liquidity inputs, corporate actions, scheduled events, and source coverage required by the selected strategy.
-3. **Run the strategy.** Generate a dated report with rankings, signals, exclusions, and the active strategy version.
-4. **Review the candidate.** Apply the selected AI workflow when enabled, then recheck deterministic entry and risk requirements. AI output cannot override missing data or risk blocks.
-5. **Stage and simulate.** The paper engine applies portfolio and order controls before recording any simulated order or fill.
-6. **Monitor the portfolio.** Keep paper holdings, exits, modeled costs, data freshness, worker status, and warnings visible.
-
-A status such as `SCANNED`, `READY`, or `STAGED` describes a workflow stage. It does not, by itself, mean a simulated fill occurred. A simulated fill is not an exchange fill.
-
-## Risk, execution simulation, and portfolio integrity
-
-The project includes separate controls for strategy eligibility, hypothetical sizing, portfolio exposure, order limits, entry windows, and simulated execution. Depending on the selected workflow, checks can include:
-
-- available paper cash, reserved cash, per-order limits, position limits, and portfolio exposure;
-- stop and target plans, daily risk limits, and protective exit rules;
-- fresh market evidence, spread and volume constraints, and NSE session eligibility;
-- duplicate-signal and duplicate-order protection;
-- modeled brokerage, statutory charges, slippage, and participation assumptions;
-- a control to halt new paper entries while preserving protective monitoring.
-
-The paper ledger remains authoritative for simulated cash, orders, fills, holdings, and P&L. The deployment's operations database supports worker coordination and run records; it is not a live broker database. A data outage can leave a paper holding without a fresh mark or confirmed simulated exit. The system must report that condition rather than inventing a fill.
+When fresh exit evidence is unavailable, an open paper position must remain visibly unresolved. The system must not invent a quote, mark or simulated fill to make the portfolio look complete. Modeled costs and marks are assumptions or estimates, not broker contract-note values.
 
 ## AI-assisted research
 
-The optional AI committee supports independently configured analysts and an AI judge. Provider options documented by the project include Gemini, GroqCloud, Mistral, Codex CLI, Ollama, and LM Studio, subject to the adapter, model, and deployment configuration.
+The optional AI committee supports independently configured analysts and a separate judge workflow. Provider adapters documented by the project include Gemini, GroqCloud, Mistral, Codex CLI, Ollama and LM Studio, subject to the selected model and local configuration.
 
-AI is an analysis layer—not an execution authority. A model selection does not bypass the strategy contract, source validation, entry confirmation, Time Machine checks where required, or independent risk review. Provider quotas and availability vary by account; a failed or rate-limited provider must not silently trigger an unapproved paid fallback.
+AI is an analysis layer—not an execution authority. Model output remains subject to strategy contracts, source validation, entry confirmation, historical-replay gates where required and independent risk checks. Provider limits and free-tier eligibility are account-specific. The project does not silently switch to an unapproved paid fallback.
 
-See [AI providers and paper portfolios](AI_PROVIDERS_AND_PORTFOLIOS.md) for configuration, usage limits, key storage, analyst settings, and portfolio setup.
+Configuration and portfolio setup: [AI Providers and Portfolios](AI_PROVIDERS_AND_PORTFOLIOS.md).
 
-## Dashboard and server deployment
+## Dashboard and operations
 
-The responsive dashboard is designed for desktop and mobile use. It brings together:
+The responsive React and TypeScript dashboard connects to a FastAPI backend and presents the research and paper account state in a browser. Depending on the configured services, it provides:
 
-- account, holdings, paper P&L, market session, feed status, and worker freshness;
-- scanner coverage, ranked candidates, source quality, and research handoffs;
-- AI debate and decision records;
-- trading, swing, and positional portfolio views;
-- strategy, provider, risk, and notification settings.
+- Account cash, holdings, modeled P&L, session status and feed freshness.
+- Scanner coverage, ranked candidates, source quality and research reports.
+- AI analyst decisions, debate records, risks and expiry.
+- Paper orders, simulated fills, open positions, closed trades and costs.
+- Strategy, data-provider, risk and notification settings.
 
-The Linux deployment uses Docker Compose and separate services for the database/operations journal, orchestrator, session runtime, market stream, scanner, AI committee, paper workers, universe research, monitoring, backend, frontend, and notifications. The paper ledger remains in persistent storage.
+Optional background browser alerts are delivered by a separate notification worker. Delivery depends on browser permission, push-service availability and the server remaining online; push notifications are not an emergency or trading-control channel.
 
-The frontend is bound to host loopback by default. For private phone access, follow the documented Tailscale Serve setup; do not publish the dashboard or API directly to the public internet.
+## Deployment
 
-**Deployment guide:** [Stage 7 — Private Linux deployment](STAGE7_SERVER_DEPLOYMENT.md)  
-**Dashboard guide:** [Stage 6 — Mobile dashboard](STAGE6_MOBILE_FRONTEND.md)  
-**Acceptance procedure:** [Paper-trading validation checklist](VALIDATION_CHECKLIST.md)
+The primary server deployment uses Docker Compose on a persistent Linux host. The frontend is bound to host loopback by default; the documented phone-access route uses private Tailscale Serve rather than exposing the dashboard directly to the public internet.
 
-## Quick start — inspect and validate locally
+### Start the default stack
 
-### Requirements
+On a Linux host with Docker Engine and the Compose plugin installed:
 
-- Python 3.11
-- Windows or Linux
-- Git
-- Optional provider credentials for workflows that require account-based market data
-- Node.js only when building the frontend locally
+```bash
+git clone https://github.com/Navee569/Equity-trading-skill-.git
+cd Equity-trading-skill-
 
-Install the project requirement groups needed for the Python application:
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+```
+
+Check application and worker status:
+
+```bash
+docker compose exec backend python -m india_trader deploy status
+docker compose logs --tail=100 backend scanner committee paper
+```
+
+The default dashboard address on the host is:
+
+```text
+http://127.0.0.1:8787
+```
+
+The stack can start without provider credentials, but it cannot create fresh broker-verified paper entries until the required read-only market-data access is configured and passes validation. Follow the deployment guide for dashboard authentication, provider secrets, Codex setup, backups, health checks and private phone access.
+
+- [Stage 7 — Private Linux Deployment](STAGE7_SERVER_DEPLOYMENT.md)
+- [Stage 6 — Mobile Dashboard](STAGE6_MOBILE_FRONTEND.md)
+- [Provider Validation](B1_PROVIDER_VALIDATION.md)
+- [Provider Cross-check](B2_PROVIDER_CROSSCHECK.md)
+
+### Optional deployment components
+
+- **Upstox:** use `compose.upstox.yaml` with the documented secret-file setup.
+- **FYERS:** use `compose.fyers.yaml` with its non-trading app credentials.
+- **PostgreSQL:** use `compose.postgres.yaml` for the operations database. The JSON paper ledger remains authoritative.
+
+Do not place credentials in Git, screenshots, chat messages, Docker command history or public issue reports. Do not publish the dashboard port or enable Tailscale Funnel.
+
+## Local development and checks
+
+The project targets Python 3.11. Install only the optional dependency groups required by the part of the application you are running. For example:
 
 ```bash
 python -m venv .venv
@@ -156,81 +182,69 @@ source .venv/bin/activate
 # .venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install -r requirements-web.txt -r requirements-market-data.txt
+python -m pip install -r requirements-web.txt
 ```
 
-Install any additional strategy-specific requirement files that are present in your checked-out branch. The Docker image installs the requirement groups declared by its Dockerfile.
+For the read-only provider SDKs, install `requirements-market-data.txt`. For the optional PostgreSQL operations database, install `requirements-postgres.txt`. The Docker image defines its own runtime dependencies.
 
-Run the local checks from the repository root:
+Run the offline regression suite and basic checks from the repository root:
 
 ```bash
-python -m unittest discover -s tests -v
 python -m compileall -q india_trader
+python -m unittest discover -s tests -v
 python -m india_trader doctor
 python -m india_trader --help
 ```
 
-The test suite is a software regression check. It is not a strategy-performance report or proof of live provider coverage.
-
-### Start the Linux Docker deployment
-
-On a Linux host with Docker Engine and the Compose plugin installed:
-
-```bash
-cp .env.example .env
-docker compose up -d --build
-docker compose ps
-```
-
-Inspect the deployed service status:
-
-```bash
-docker compose exec backend python -m india_trader deploy status
-```
-
-The default dashboard port is bound to `127.0.0.1:8787`. Follow the [server deployment guide](STAGE7_SERVER_DEPLOYMENT.md) for dashboard authentication, optional Upstox/FYERS secret configuration, Codex authentication, private Tailscale phone access, backups, and service health checks.
+These commands check software behavior in the environment where they run. They do not prove that a provider account works, that a live market feed is complete, that a Linux deployment is healthy or that a strategy is profitable.
 
 ## Backtesting and validation
 
-Historical replay and backtesting tools are included for supported workflows. Coverage is strategy-specific: do not assume that a backtest for one horizon validates another profile or that all currently selectable profiles have a complete, independently verified performance history.
+Backtesting and replay coverage is **strategy- and version-specific**. Do not assume that a test or replay for one strategy validates every profile in the repository.
 
-Before interpreting a result, inspect:
+Before interpreting any result, record:
 
-- the exact strategy ID and version;
-- the research date and information cutoff;
-- the source provider, data timestamps, completeness, and exclusions;
-- corporate-action and price-adjustment treatment;
-- entry, exit, fill, cost, slippage, and liquidity assumptions;
-- whether the result is synthetic, historical, simulated, or observed in a live data session.
+- Strategy ID and version, selected profile and portfolio configuration.
+- Data source, exchange session, timestamps, information cutoff and universe membership.
+- Missing data, excluded securities and corporate-action treatment.
+- Entry and exit timing, fill assumptions, costs, slippage and liquidity constraints.
+- Whether the result uses synthetic fixtures, historical data, simulated execution or an observed paper session.
 
-Synthetic fixtures are for testing code paths, not real market history. A good unit-test result does not establish profitability. Review the [QA report](QA_REPORT.md), [provider validation](B1_PROVIDER_VALIDATION.md), [provider cross-check](B2_PROVIDER_CROSSCHECK.md), and [provider fixture guide](B3_PROVIDER_FIXTURES.md) for the scope and limits of the recorded checks.
+The A6 autonomous replay uses saved **synthetic fixtures** and a mocked AI adapter. It is an integration regression—not a calibrated historical strategy backtest. Unit-test success is not evidence of performance on real NSE sessions.
+
+Useful references:
+
+- [A6 — Autonomous Replay](A6_AUTONOMOUS_REPLAY.md)
+- [Paper-trading Validation Checklist](VALIDATION_CHECKLIST.md)
+- [QA Report and Recorded Validation Limits](QA_REPORT.md)
+- [Paper Engine Accounting](PAPER_ENGINE_ACCOUNTING.md)
+- [Changelog](CHANGELOG.md)
 
 ## Project documentation
 
-| Guide | Contents |
-| --- | --- |
-| [Stage 1 audit](STAGE1_AUDIT.md) | Versioned strategy contracts and policy identity |
-| [Stage 2 data integration](STAGE2_DATA_INTEGRATION.md) | Market-data providers and source integration |
-| [Stage 3 market engine](STAGE3_MARKET_ENGINE.md) | Continuous scanner and market-data stream |
-| [Stage 4 AI committee](STAGE4_AI_COMMITTEE.md) | Analyst review and decision workflow |
-| [Stage 5 paper lifecycle](STAGE5_PAPER_LIFECYCLE.md) | Simulated orders, fills, risk, exits, and accounting |
-| [Stage 6 mobile frontend](STAGE6_MOBILE_FRONTEND.md) | Dashboard screens, settings, and browser alerts |
-| [Stage 7 server deployment](STAGE7_SERVER_DEPLOYMENT.md) | Docker Compose and private Linux hosting |
-| [Automatic company context](AUTOMATIC_COMPANY_CONTEXT.md) | Filings, earnings, news, and source verification |
-| [Paper accounting](PAPER_ENGINE_ACCOUNTING.md) | Paper ledger, charges, and reconciliation |
-| [AI providers and portfolios](AI_PROVIDERS_AND_PORTFOLIOS.md) | AI configuration and paper-account setup |
-| [Validation checklist](VALIDATION_CHECKLIST.md) | End-to-end paper-session checks |
-| [QA report](QA_REPORT.md) | Recorded software and workflow validation |
-| [Changelog](CHANGELOG.md) | Project changes |
+| Guide | What it covers |
+|---|---|
+| [Stage 1 — Strategy Contracts](STAGE1_AUDIT.md) | Versioned strategy, risk, cost and exit-policy identity |
+| [Stage 2 — Data Integration](STAGE2_DATA_INTEGRATION.md) | Market-data providers and source handling |
+| [Stage 3 — Market Engine](STAGE3_MARKET_ENGINE.md) | Scanner, market session and stream workflows |
+| [Stage 4 — AI Committee](STAGE4_AI_COMMITTEE.md) | Analyst review and AI decision workflow |
+| [Stage 5 — Paper Lifecycle](STAGE5_PAPER_LIFECYCLE.md) | Simulated orders, fills, risk, exits and accounting |
+| [Stage 6 — Mobile Frontend](STAGE6_MOBILE_FRONTEND.md) | Browser dashboard and settings |
+| [Stage 7 — Server Deployment](STAGE7_SERVER_DEPLOYMENT.md) | Persistent Docker Compose hosting |
+| [AI Providers and Portfolios](AI_PROVIDERS_AND_PORTFOLIOS.md) | AI provider configuration and paper-account setup |
+| [Automatic Company Context](AUTOMATIC_COMPANY_CONTEXT.md) | Earnings, filings, news and issuer context |
+| [Validation Checklist](VALIDATION_CHECKLIST.md) | End-to-end paper-session acceptance criteria |
+| [QA Report](QA_REPORT.md) | Recorded software checks and open validation gaps |
+| [Changelog](CHANGELOG.md) | Chronological project changes |
 
-Additional workflow specifications, audit records, and Codex skills are available in the repository's `.agents/skills/` and documentation directories.
-
-## Ownership, third-party notices, and licensing
-
-**Strategy authorship:** The Indian-equity strategy rules and strategy profiles maintained in this project—including the intraday, swing, and positional logic—are the work of the repository owner. Strategy authorship is distinct from the licensing of source code, libraries, SDKs, or other third-party material.
-
-The repository preserves third-party license notices separately in [`UPSTREAM_LICENSE.txt`](UPSTREAM_LICENSE.txt). Those notices must be respected for the specific material to which they apply; they do not, by themselves, attribute authorship of this project's strategy logic to a third party. Dependencies and other included components may carry their own licenses and obligations. Review the applicable notices before copying or redistributing any material.
+Additional specifications, workflow audits and repository-local agent skills are maintained in `.agents/`.
 
 ---
 
-**Day Trader India** — transparent Indian-equity research, versioned strategy workflows, and controlled paper simulation.
+<div align="center">
+
+**Day Trader India**
+
+*Research with evidence. Validate every gate. Simulate with discipline.*
+
+</div>
