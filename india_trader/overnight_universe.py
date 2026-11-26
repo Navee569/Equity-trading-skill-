@@ -50,6 +50,55 @@ def _save(path, value):
     _atomic_bytes(path, json.dumps(value, sort_keys=True, allow_nan=False).encode())
 
 
+def _history_digest(value):
+    raw = json.dumps(value, sort_keys=True, allow_nan=False,
+                     separators=(',', ':')).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _publish_refreshed_history(folder, ticker, day, old_doc, new_doc,
+                               reason, now):
+    """Atomically replace one cached history only after the caller verified it."""
+    path = Path(folder) / (ticker.replace('.', '_') + '.json')
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
+        raise ValueError('HISTORY_REFRESH_CACHE_UNAVAILABLE')
+    record = json.loads(path.read_text(encoding='utf-8'))
+    if (record.get('ticker') != ticker or record.get('date') != day.isoformat()
+            or not isinstance(record.get('history'), dict)
+            or not isinstance(old_doc, dict)):
+        raise ValueError('HISTORY_REFRESH_CACHE_IDENTITY_MISMATCH')
+    if (not isinstance(new_doc, dict) or
+            new_doc.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or
+            new_doc.get('orders_possible') is not False or
+            not isinstance(new_doc.get('bars'), list) or
+            not new_doc['bars'] or
+            not isinstance(new_doc['bars'][-1], dict) or
+            new_doc['bars'][-1].get('date') != day.isoformat()):
+        raise ValueError('HISTORY_REFRESH_SOURCE_INVALID')
+
+    old_hash = _history_digest(old_doc)
+    current_hash = _history_digest(record['history'])
+    new_hash = _history_digest(new_doc)
+    if current_hash == new_hash:
+        return False  # Idempotent if another worker already published this refresh.
+    if current_hash != old_hash:
+        raise ValueError('HISTORY_REFRESH_CACHE_CHANGED_DURING_RETRY')
+
+    backup = path.with_name(path.name + '.pre-refresh-' + old_hash[:12] + '.bak')
+    if backup.is_symlink():
+        raise ValueError('HISTORY_REFRESH_BACKUP_UNSAFE')
+    if not backup.exists():
+        _save(backup, record)
+    record['history'] = new_doc
+    record['history_refresh_audit'] = {
+        'at': now.isoformat(), 'reason': reason,
+        'previous_sha256': old_hash, 'replacement_sha256': new_hash,
+        'provider': new_doc['provider'],
+    }
+    _save(path, record)
+    return True
+
+
 def _save_research_attempt(report_path, report, day, now):
     """Preserve the last usable Swing result when a fresh attempt is blocked.
 
@@ -65,6 +114,10 @@ def _save_research_attempt(report_path, report, day, now):
         'reason': report.get('reason'),
         'benchmark_error_category': report.get('benchmark_error_category'),
         'benchmark_provider_attempts': report.get('benchmark_provider_attempts', []),
+        'error_category': report.get('error_category'),
+        'skipped': report.get('skipped', []) if isinstance(report.get('skipped'), list) else [],
+        'rank_universe_exclusions': report.get('rank_universe_exclusions', {}),
+        'source_quality_count': len(report.get('source_quality', {})) if isinstance(report.get('source_quality'), dict) else 0,
         'universe_coverage': report.get('universe_coverage'),
     }
     if report.get('as_of') not in (None, day.isoformat()):
@@ -390,6 +443,13 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                     continue
             common = {'manager': cached, 'history_fetcher': cached_history,
                       'now': now, 'as_of': research_day}
+            if (strategy == 'swing' and
+                    held.get('active_strategy_version') == PARTICIPATION):
+                common['history_refresher'] = fetch
+                common['history_cache_writer'] = (
+                    lambda ticker, cutoff, old_doc, new_doc, reason:
+                    _publish_refreshed_history(
+                        folder, ticker, cutoff, old_doc, new_doc, reason, now))
             if strategy == 'swing':
                 report = swing_scan.screen_swing(
                     available, capital=held['initial_capital_inr'],

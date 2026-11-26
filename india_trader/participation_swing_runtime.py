@@ -24,7 +24,7 @@ def _documented_adjustment_exclusion(meta, isin, as_of):
                  for key in ('corporate_action_evidence_sha256','nse_corporate_action_evidence_sha256')))
 
 
-def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher=None,**unused):
+def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher=None,history_refresher=None,history_cache_writer=None,**unused):
  from .market_data_manager import MarketDataManager
  from .positional_eligibility import load as eligibility_load
  from .swing_scan import _validated_rows
@@ -44,8 +44,25 @@ def collect(symbols,*,root,now,as_of,paper_snapshot,manager=None,history_fetcher
     if _documented_adjustment_exclusion(meta,members[ticker],as_of):
      rank_exclusions[ticker]='CORPORATE_ACTION_ADJUSTMENT_REVIEW';histories[ticker]=rows;continue
     raise ValueError('ADJUSTED_PRICES_UNVERIFIED')
-   from .positional_evidence_recovery import normalized_history
-   rows=normalized_history(ticker,rows,as_of,meta);frame=features(rows,as_of)
+   from .positional_evidence_recovery import EvidenceRecoveryError,normalized_history
+   try:
+    rows=normalized_history(ticker,rows,as_of,meta)
+   except EvidenceRecoveryError as exc:
+    if str(exc)!='PRICE_RECOVERY_LATEST_MARK_DISAGREES':
+     raise
+    refresh=history_refresher or MarketDataManager(now=now,root=root).fetch_daily_history
+    refreshed=refresh(ticker,as_of)
+    if (not isinstance(refreshed,dict) or
+        refreshed.get('provider') not in ('UPSTOX','FYERS','NSE') or
+        refreshed.get('orders_possible') is not False):
+     raise ValueError('VERIFIED_HISTORY_REFRESH_REQUIRED')
+    refreshed_rows=refreshed['bars']
+    features(refreshed_rows,as_of)
+    rows=normalized_history(ticker,refreshed_rows,as_of,meta)
+    if history_cache_writer is not None:
+     history_cache_writer(ticker,as_of,doc,refreshed,str(exc))
+    doc=refreshed
+   frame=features(rows,as_of)
    sector=meta.get('sector')
    if not isinstance(sector,str) or len(sector.strip())<2:
     rank_exclusions[ticker]='SECTOR_UNVERIFIED';histories[ticker]=rows;continue

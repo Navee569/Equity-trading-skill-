@@ -233,7 +233,8 @@ def _universe(symbols) -> list[str]:
 def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
                  as_of=None, capital=500_000, risk_pct=1.0, max_signals=30,
                  archive=None, held_tickers=None,
-                 paper_snapshot=None, root=None) -> dict:
+                 paper_snapshot=None, root=None,
+                 history_refresher=None, history_cache_writer=None) -> dict:
     """End-of-day, long-only screen. All output is NON-EXECUTABLE research.
 
     One session of NSE index history is sufficient only if the original
@@ -248,7 +249,7 @@ def screen_swing(symbols=None, *, manager=None, history_fetcher=None, now=None,
     if isinstance(paper_snapshot, dict) and paper_snapshot.get("active_strategy_version") == PARTICIPATION:
         from .participation_swing_runtime import collect
         try:
-            return collect(tickers,root=root or getattr(manager,"root","."),now=clock,as_of=cutoff,paper_snapshot=paper_snapshot,manager=manager,history_fetcher=history_fetcher)
+            return collect(tickers,root=root or getattr(manager,"root","."),now=clock,as_of=cutoff,paper_snapshot=paper_snapshot,manager=manager,history_fetcher=history_fetcher,history_refresher=history_refresher,history_cache_writer=history_cache_writer)
         except (ValueError,TypeError,KeyError,OSError,IndexError) as exc:
             from .strategy_contracts import stamp
             blocked={"status":"BLOCKED","mode":"PAPER_RESEARCH_ONLY","strategy":"FOUR_STOCK_PARTICIPATION_SWING","as_of":cutoff.isoformat(),"generated_at":clock.isoformat(),"signals":[],"ranked":0,"skipped":[],"source_quality":{},"regime":None,"orders_possible":False,"entry_ready":False,"backtest_ready":False,"paper_only":True,"reason":str(exc) if isinstance(exc,ValueError) and str(exc).replace("_","").isalnum() else "PARTICIPATION_SOURCE_UNAVAILABLE"}
