@@ -17,7 +17,7 @@ import urllib.request
 from .core import IST
 
 MAX_BYTES = 2_000_000
-BASE = "https://nsearchives.nseindia.com/content/cm/"
+BASE = "https://nsearchives.nseindia.com/archives/equities/mkt/"
 SCHEMA_URL = "https://www.nseindia.com/static/regulations/exchange-market-surveillance-actions"
 
 
@@ -35,6 +35,7 @@ def download(day, *, opener=None):
     url = url_for(day)
     request = urllib.request.Request(
         url, headers={"User-Agent": "Mozilla/5.0",
+                      "Referer": "https://www.nseindia.com/all-reports",
                       "Accept": "text/csv,text/plain"})
     fetch = opener if opener is not None else urllib.request.urlopen
     try:
