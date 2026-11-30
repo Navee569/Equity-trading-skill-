@@ -23,10 +23,28 @@ class CurrentDailyTests(unittest.TestCase):
             result = _upstox_completed_today(rows or [], "NSE_INDEX%7CNifty%20500", "test-token", now.date())
             return result, fetch.call_count
 
-    def test_surveillance_uses_current_official_report_directory(self):
+    def test_surveillance_uses_official_all_reports_api(self):
         from india_trader.positional_nse_surveillance import url_for
-        self.assertEqual(url_for(date(2026, 11, 17)),
-                         "https://nsearchives.nseindia.com/archives/equities/mkt/REG1_IND171126.csv")
+        from urllib.parse import parse_qs, urlsplit
+
+        url = url_for(date(2026, 11, 17))
+        parsed = urlsplit(url)
+        query = parse_qs(parsed.query)
+        self.assertEqual(parsed.scheme, "https")
+        self.assertEqual(parsed.netloc, "www.nseindia.in")
+        self.assertEqual(parsed.path, "/api/reports")
+        self.assertEqual(query["date"], ["17-Nov-2026"])
+        self.assertEqual(query["type"], ["equities"])
+        self.assertEqual(query["mode"], ["single"])
+        self.assertEqual(
+            json.loads(query["archives"][0]),
+            [{
+                "name": "Surveillance Indicator New",
+                "type": "daily-reports",
+                "category": "capital-market",
+                "section": "equities",
+            }],
+        )
 
     def test_current_daily_merged_only_after_close(self):
         candle = ["2026-11-17T00:00:00+05:30", 100, 102, 99, 101, 0]
