@@ -11,14 +11,24 @@ import csv
 from datetime import date, datetime, time
 import hashlib
 import io
+import json
 import re
 import urllib.request
+from http.cookiejar import CookieJar
+from urllib.parse import urlencode, urlsplit
 
 from .core import IST
 
 MAX_BYTES = 2_000_000
-BASE = "https://nsearchives.nseindia.com/archives/equities/mkt/"
+BASE = "https://www.nseindia.in/api/reports"
+PORTAL = "https://www.nseindia.in/all-reports"
 SCHEMA_URL = "https://www.nseindia.com/static/regulations/exchange-market-surveillance-actions"
+_ARCHIVE = [{
+    "name": "Surveillance Indicator New",
+    "type": "daily-reports",
+    "category": "capital-market",
+    "section": "equities",
+}]
 
 
 class SurveillanceUnavailable(ValueError):
@@ -28,25 +38,75 @@ class SurveillanceUnavailable(ValueError):
 def url_for(day):
     if not isinstance(day, date) or isinstance(day, datetime):
         raise SurveillanceUnavailable("NSE_REPORT_INVALID_DAY")
-    return BASE + "REG1_IND" + day.strftime("%d%m%y") + ".csv"
+    params = {
+        "archives": json.dumps(_ARCHIVE),
+        "date": day.strftime("%d-%b-%Y"),
+        "type": "equities",
+        "mode": "single",
+    }
+    return BASE + "?" + urlencode(params)
 
 
 def download(day, *, opener=None):
+    """Download the dated surveillance CSV through NSE's All Reports API.
+
+    NSE redirects the public .com portal to .in and serves the report from
+    /api/reports after the portal has established its Akamai cookies. Keep a
+    cookie-aware opener for both requests; do not fall back to guessed archive
+    paths or treat an HTML/404 page as source evidence.
+    """
     url = url_for(day)
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0",
-                      "Referer": "https://www.nseindia.com/all-reports",
-                      "Accept": "text/csv,text/plain"})
-    fetch = opener if opener is not None else urllib.request.urlopen
+    if opener is None:
+        session = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(CookieJar())
+        )
+        fetch = session.open
+    else:
+        fetch = opener
+
     try:
-        with fetch(request, timeout=20) as response:
+        warmup = urllib.request.Request(
+            PORTAL,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        with fetch(warmup, timeout=20) as response:
+            response.read(256_000)
+            warmup_url = response.geturl()
+
+        warmup_parts = urlsplit(warmup_url)
+        if (warmup_parts.scheme != "https" or
+                warmup_parts.hostname != "www.nseindia.in" or
+                warmup_parts.path.rstrip("/") != "/all-reports"):
+            raise SurveillanceUnavailable("NSE_REPORT_PORTAL_REDIRECT_UNEXPECTED")
+
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Referer": PORTAL,
+                "Accept": "text/csv,text/plain,application/octet-stream,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        with fetch(request, timeout=30) as response:
             content = response.read(MAX_BYTES + 1)
             final_url = response.geturl()
+    except SurveillanceUnavailable:
+        raise
     except (OSError, ValueError, TimeoutError) as exc:
         raise SurveillanceUnavailable("NSE_REG1_DOWNLOAD_UNAVAILABLE") from exc
+
     if final_url != url or not 10_000 <= len(content) <= MAX_BYTES:
         raise SurveillanceUnavailable("NSE_REG1_UNEXPECTED_REDIRECT_OR_SIZE")
-    if content[:100].lower().lstrip().startswith((b"<html", b"<!doctype")):
+    first_line = content.lstrip(b"\\xef\\xbb\\xbf").splitlines()[0] if content else b""
+    if (b"Symbol" not in first_line or b"Status" not in first_line or
+            b"Series" not in first_line or b"GSM" not in first_line):
+        raise SurveillanceUnavailable("NSE_REG1_UNEXPECTED_REPORT_FORMAT")
+    if first_line.lstrip().lower().startswith((b"<html", b"<!doctype")):
         raise SurveillanceUnavailable("NSE_REG1_RECEIVED_HTML")
     return content
 
