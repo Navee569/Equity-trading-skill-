@@ -54,18 +54,28 @@ def _research_attempt(path):
     path = Path(path)
     if not path.is_file():
         return None
-    if path.is_symlink() or path.stat().st_size > 16_000:
+    if path.is_symlink() or path.stat().st_size > 128_000:
         raise ValueError("invalid research-attempt file")
     doc = json.loads(path.read_text(encoding="utf-8"))
     fields = {"requested_session", "attempted_at", "status", "as_of", "reason",
               "benchmark_error_category", "benchmark_provider_attempts", "universe_coverage"}
+    optional = {"error_category", "skipped", "rank_universe_exclusions", "source_quality_count"}
     if (not isinstance(doc, dict) or not fields <= set(doc) or
-            set(doc) - fields - {"mode", "paper_only", "orders_possible"} or
+            set(doc) - fields - optional - {"mode", "paper_only", "orders_possible"} or
             doc.get("orders_possible", False) is not False or
             doc.get("paper_only", True) is not True or doc.get("mode", "PAPER_ONLY") != "PAPER_ONLY" or
             not isinstance(doc.get("status"), str) or len(doc["status"]) > 100 or
             not isinstance(doc.get("benchmark_provider_attempts"), list) or
-            doc.get("universe_coverage") is not None and not isinstance(doc["universe_coverage"], dict) or
+            doc.get("universe_coverage") is not None and not isinstance(doc.get("universe_coverage"), dict) or
+            doc.get("error_category") is not None and
+            (not isinstance(doc.get("error_category"), str) or len(doc["error_category"]) > 100) or
+            "skipped" in doc and (not isinstance(doc["skipped"], list) or len(doc["skipped"]) > 495) or
+            "rank_universe_exclusions" in doc and
+            (not isinstance(doc["rank_universe_exclusions"], dict) or
+             len(doc["rank_universe_exclusions"]) > 495) or
+            "source_quality_count" in doc and
+            (type(doc["source_quality_count"]) is not int or
+             not 0 <= doc["source_quality_count"] <= 495) or
             _clock(doc.get("attempted_at")) is None):
         raise ValueError("invalid research-attempt diagnostics")
     from datetime import date
