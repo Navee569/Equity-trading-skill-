@@ -26,7 +26,7 @@ class CurrentDailyTests(unittest.TestCase):
     def test_surveillance_uses_current_official_report_directory(self):
         from india_trader.positional_nse_surveillance import url_for
         self.assertEqual(url_for(date(2026, 11, 17)),
-                         "https://nsearchives.nseindia.com/content/cm/REG1_IND171126.csv")
+                         "https://nsearchives.nseindia.com/archives/equities/mkt/REG1_IND171126.csv")
 
     def test_current_daily_merged_only_after_close(self):
         candle = ["2026-11-17T00:00:00+05:30", 100, 102, 99, 101, 0]
