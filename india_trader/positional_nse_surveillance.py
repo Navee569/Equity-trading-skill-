@@ -102,12 +102,12 @@ def download(day, *, opener=None):
 
     if final_url != url or not 10_000 <= len(content) <= MAX_BYTES:
         raise SurveillanceUnavailable("NSE_REG1_UNEXPECTED_REDIRECT_OR_SIZE")
-    first_line = content.lstrip(b"\\xef\\xbb\\xbf").splitlines()[0] if content else b""
+    first_line = content.splitlines()[0].lstrip(b"\xef\xbb\xbf") if content else b""
+    if first_line.lstrip().lower().startswith((b"<html", b"<!doctype")):
+        raise SurveillanceUnavailable("NSE_REG1_RECEIVED_HTML")
     if (b"Symbol" not in first_line or b"Status" not in first_line or
             b"Series" not in first_line or b"GSM" not in first_line):
         raise SurveillanceUnavailable("NSE_REG1_UNEXPECTED_REPORT_FORMAT")
-    if first_line.lstrip().lower().startswith((b"<html", b"<!doctype")):
-        raise SurveillanceUnavailable("NSE_REG1_RECEIVED_HTML")
     return content
 
 
