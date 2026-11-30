@@ -60,6 +60,33 @@ class DashboardTests(DashboardFixture):
         self.assertEqual(snapshot(self.root, now)['overnight']['swing']['status'], 'ACTIVE')
         self.assertEqual(ledger.read_bytes(), before)
 
+    def test_current_swing_attempt_writer_diagnostics_are_read_without_truncation(self):
+        from india_trader.web_dashboard import _research_attempt
+
+        now = datetime(2026, 11, 18, 12, 0, tzinfo=IST)
+        path = self.root / "trader/state/overnight/research/swing-latest-attempt.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic = {
+            "mode": "PAPER_ONLY", "paper_only": True, "orders_possible": False,
+            "requested_session": "2026-11-18", "attempted_at": now.isoformat(),
+            "status": "BLOCKED", "as_of": None, "reason": "SOURCE_REVIEW_REQUIRED",
+            "benchmark_error_category": None, "benchmark_provider_attempts": [],
+            "error_category": "SOURCE_QUALITY", "universe_coverage": None,
+            "skipped": [{"ticker": f"STOCK{i:03}.NS",
+                         "reason": "CORPORATE_ACTION_ADJUSTMENT_REVIEW"} for i in range(495)],
+            "rank_universe_exclusions": {f"STOCK{i:03}.NS": "REVIEW" for i in range(495)},
+            "source_quality_count": 0,
+        }
+        path.write_text(json.dumps(diagnostic), encoding="utf-8")
+        self.assertGreater(path.stat().st_size, 16_000)
+
+        loaded = _research_attempt(path)
+        self.assertEqual(loaded["status"], "BLOCKED")
+        self.assertEqual(loaded["error_category"], "SOURCE_QUALITY")
+        self.assertEqual(len(loaded["skipped"]), 495)
+        self.assertEqual(len(loaded["rank_universe_exclusions"]), 495)
+        self.assertEqual(loaded["source_quality_count"], 0)
+
     def test_missing_live_session_proof_is_not_labeled_market_closed(self):
         now = datetime(2026, 11, 11, 12, 25, tzinfo=IST)
         with patch("india_trader.web_dashboard.trading_day", return_value=(
