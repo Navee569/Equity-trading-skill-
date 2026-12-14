@@ -734,9 +734,15 @@ class MarketDataManager:
         _valid_ticker(ticker)
         now = _clock(self.now)
         attempts = []
-        tokens = credential_status(now=now)
+        tokens = credential_status(root=self.root, now=now)
         from . import intraday_sources as source
         for provider in PROVIDER_ORDER:
+            # These sources can never satisfy a fresh executable broker quote.
+            # Do not spend network time on them while held stocks need checks.
+            if require_fresh and provider in ("NSE", "YAHOO"):
+                attempts.append({"source": provider,
+                                 "status": "INELIGIBLE_FOR_FRESH_QUOTES"})
+                continue
             if provider == "UPSTOX":
                 configured = bool(get_credential("UPSTOX_ANALYTICS_TOKEN", now=now))
             elif provider == "FYERS":
@@ -900,8 +906,21 @@ class MarketDataManager:
                                     "age_seconds": round(age, 1),
                                     "allowed_age_seconds": max_age_seconds})
                 attempts.append(attempt)
+                codes = {
+                    "quote is stale or not eligible for fresh paper research": "QUOTE_STALE_OR_SESSION_UNVERIFIED",
+                    "quote expired during market-status verification": "QUOTE_EXPIRED_DURING_STATUS_CHECK",
+                    "quote symbol or currency mismatch": "QUOTE_IDENTITY_OR_CURRENCY_MISMATCH",
+                    "quote price or timestamp invalid": "QUOTE_PRICE_OR_TIMESTAMP_INVALID",
+                    "unusable Upstox quote for requested equity": "UPSTOX_QUOTE_SCHEMA_OR_IDENTITY_INVALID",
+                    "NIFTY500_MEMBERSHIP_REQUIRED": "INSTRUMENT_NOT_IN_CURRENT_UNIVERSE",
+                }
+                code = codes.get(str(exc))
+                if code:
+                    attempt["validation_code"] = code
+                if isinstance(exc, FeedUnavailable):
+                    attempt["validation_code"] = "BROKER_MARKET_STATUS_UNVERIFIED"
                 self._audit({"at": now.isoformat(), "kind": "provider_failed", "ticker": ticker,
-                             "capability": "quote", "provider": provider, "reason": category})
+                             "capability": "quote", **attempt, "provider": provider})
         raise FeedUnavailable(attempts)
 
 

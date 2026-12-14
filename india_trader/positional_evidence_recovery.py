@@ -5,6 +5,7 @@ Recovered evidence is available only from its actual capture time. Corporate
 prices are rebuilt from the exchange's raw OHLCV, never adjusted twice.
 """
 from __future__ import annotations
+from .positional_eligibility import audit_path, recovery_folder
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -58,13 +59,13 @@ def _publish(path, doc):
 
 
 def revision(root, as_of):
-    folder = _safe(Path(root) / DEST / as_of.isoformat())
-    paths = sorted(folder.glob('*.json'))
-    if len(paths) > 605:
+    folder = _safe(recovery_folder(root, DEST, as_of))
+    paths = sorted(folder.rglob('*.json'))
+    if len(paths) > 5000:
         raise EvidenceRecoveryError('SOURCE_RECOVERY_TOO_MANY_FILES')
     if not paths:
         return None
-    return _digest([(p.name, _digest(_read(p))) for p in paths])
+    return _digest([(str(p.relative_to(folder)), _digest(_read(p))) for p in paths])
 
 
 def _common(record, raw, now):
@@ -132,7 +133,7 @@ def _validate_sources(root, sources, count, as_of, *, bars=None):
 
 def apply(root, record, raw, items, *, now):
     """Overlay independently verified source proof, without rewriting base flags."""
-    folder = _safe(Path(root) / DEST / record['as_of'])
+    folder = _safe(recovery_folder(root, DEST, date.fromisoformat(record['as_of']), record))
     confirmed = folder / 'not-before.json'
     if confirmed.exists():
         confirmation = _read(confirmed)
@@ -179,6 +180,17 @@ def apply(root, record, raw, items, *, now):
                 if not isinstance(proof, dict) or type(proof.get('circuit_history_verified')) is not bool or not set(proof) <= {'circuit_history_verified', 'circuit_hits_126', 'circuit_hits_120', 'circuit_hits_5'}:
                     raise EvidenceRecoveryError('NSE_CIRCUIT_RECOVERY_FIELDS_INVALID')
                 if proof.get('circuit_history_verified') is not True:
+                    # A pre-listing session cannot be manufactured as a zero
+                    # hit. Surface the strategy lookback exclusion explicitly.
+                    listed = items[ticker].get('official_listing_date')
+                    if isinstance(listed, str) and days[0]['as_of'] < listed:
+                        items[ticker].update(
+                            circuit_history_block_reason='INSUFFICIENT_POST_LISTING_CIRCUIT_HISTORY',
+                            circuit_required_sessions=126,
+                            circuit_first_required_session=days[0]['as_of'],
+                            circuit_official_listing_date=listed)
+                    else:
+                        items[ticker]['circuit_history_block_reason'] = 'DATED_CIRCUIT_SOURCE_UNVERIFIED'
                     continue
                 counts = [proof.get('circuit_hits_' + str(n)) for n in (126, 120, 5)]
                 if not all(type(c) is int and 0 <= c <= n for c, n in zip(counts, (126, 120, 5))) or not counts[2] <= counts[1] <= counts[0] or counts[0]-counts[1] > 6:
@@ -202,6 +214,12 @@ def apply(root, record, raw, items, *, now):
                 not re.fullmatch('[0-9a-f]{64}', doc['upstox_sha256']) or
                 not re.fullmatch('[0-9a-f]{64}', doc.get('nse_actions_sha256', ''))):
             raise EvidenceRecoveryError('NSE_PRICE_RECOVERY_PROVENANCE_INVALID')
+        for factor in doc.get('factors', []):
+            if 'prior_proof' in factor:
+                _validate_archived_action(
+                    root, factor['prior_proof'], ticker, item['source_instrument_isin'],
+                    {**factor, 'as_of': record['as_of']}, factor['kind'],
+                    Fraction(factor['numerator'], factor['denominator']), now)
         _validate_sources(root, doc['sources'], 260, record['as_of'], bars=doc['bars'])
         from .positional_momentum import _bars
         _bars(doc['bars'], date.fromisoformat(record['as_of']), minimum=260)
@@ -289,7 +307,70 @@ def normalized_history_for_orb(ticker, rows, as_of, evidence, *, provider):
     return bars, mark_check
 
 
-def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin):
+
+def _validate_archived_action(root, reference, ticker, isin, event, kind, factor, now):
+    """An earlier genuine dual-source proof can outlive a provider event window."""
+    if not isinstance(reference, dict):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_REFERENCE_INVALID')
+    paths = []
+    for key in ('proof_path', 'base_audit_path'):
+        value = reference.get(key)
+        if (not isinstance(value, str) or
+                not value.startswith('trader/state/overnight/eligibility/') or
+                Path(value).is_absolute() or '..' in Path(value).parts):
+            raise EvidenceRecoveryError('ARCHIVED_ACTION_PATH_INVALID')
+        paths.append(_safe(Path(root)/value))
+    proof_path, base_path = paths
+    proof = _read(proof_path);base = _read(base_path);raw = base_path.read_bytes()
+    if (hashlib.sha256(proof_path.read_bytes()).hexdigest() != reference.get('proof_sha256')
+            or proof.get('kind') != 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY'
+            or proof.get('ticker') != ticker or proof.get('isin') != isin
+            or base.get('stocks', {}).get(ticker, {}).get('source_instrument_isin') != isin
+            or not event['ex_date'] <= proof.get('as_of', '') <= event['as_of']
+            or not _valid_common(proof, base, raw, now)
+            or proof.get('history_sha256') != _digest(proof.get('bars'))
+            or not re.fullmatch('[0-9a-f]{64}', proof.get('upstox_sha256', ''))
+            or not re.fullmatch('[0-9a-f]{64}', proof.get('nse_actions_sha256', ''))):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_PROVENANCE_INVALID')
+    matches = [a for a in proof.get('factors', [])
+               if a.get('ex_date') == event['ex_date'] and a.get('kind') == kind
+               and 'prior_proof' not in a]
+    if (len(matches) != 1 or
+            Fraction(matches[0]['numerator'], matches[0]['denominator']) != factor):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_RATIO_DISAGREES')
+    _validate_sources(root, proof['sources'], 260, proof['as_of'], bars=proof['bars'])
+    from .positional_momentum import _bars
+    _bars(proof['bars'], date.fromisoformat(proof['as_of']), minimum=260)
+    return proof
+
+
+def _archived_action(root, ticker, isin, event, kind, factor, now):
+    folder = _safe(Path(root)/DEST)
+    candidates = sorted(folder.rglob('price-'+ticker+'.json'), reverse=True)
+    if len(candidates) > 600:
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_SEARCH_OVERSIZED')
+    for path in candidates:
+        doc = _read(path)
+        if doc.get('as_of', '') > event['as_of']:
+            continue
+        bases = [Path(root)/'trader/state/overnight/eligibility'/(doc['as_of']+'.json')]
+        bases += list((Path(root)/'trader/state/overnight/eligibility/membership').glob('*/'+doc['as_of']+'.json'))
+        for base in bases:
+            if not base.is_file() or base.is_symlink():
+                continue
+            if hashlib.sha256(base.read_bytes()).hexdigest() != doc.get('base_audit_sha256'):
+                continue
+            ref = {'proof_path': str(path.relative_to(root)),
+                   'base_audit_path': str(base.relative_to(root)),
+                   'proof_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+            try:
+                _validate_archived_action(root, ref, ticker, isin, event, kind, factor, now)
+                return ref
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+    raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
+
+def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin, root=None, now=None):
     """Exact split/bonus factors independently agreed by NSE and Upstox.
 
     Rights, demergers, unknown actions and contradictory sources require
@@ -301,19 +382,33 @@ def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin):
     upstream = classify(provider, isin, first, as_of)
     events = [e for e in nse['stocks'][ticker] if first.isoformat() <= e['ex_date'] <= as_of.isoformat() and e['classification'] != 'NON_CAPITAL_EVENT' and e['purpose'].strip().casefold() not in ('buy back', 'buyback')]
     affected = upstream['events_requiring_rebuild']
-    if len(events) != len(affected):
+    if any(not any(e['ex_date'] == a['ex_date'] for e in events) for a in affected):
         raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
     factors = []
     for event in events:
         matches = [e for e in affected if e['ex_date'] == event['ex_date']]
-        if len(matches) != 1:
-            raise EvidenceRecoveryError('CAPITAL_EVENT_DATE_UNVERIFIED')
+        purpose = event['purpose'].casefold()
+        if 'demerg' in purpose:
+            raise EvidenceRecoveryError('DEMERGER_VERIFIED_PRICE_ADJUSTMENT_REQUIRED')
+        if 'rights' in purpose:
+            raise EvidenceRecoveryError('RIGHTS_VERIFIED_PRICE_ADJUSTMENT_REQUIRED')
         factor, kind = multiplier(event['purpose'])
-        if matches[0]['name'].casefold() != kind.casefold():
-            raise EvidenceRecoveryError('CAPITAL_EVENT_KIND_DISAGREES')
-        corroborated_upstox_ratio(provider, matches[0], kind, factor)
-        factors.append({'ex_date': event['ex_date'], 'numerator': factor.numerator,
-                        'denominator': factor.denominator, 'kind': kind})
+        reference = None
+        if len(matches) == 1:
+            if matches[0]['name'].casefold() != kind.casefold():
+                raise EvidenceRecoveryError('CAPITAL_EVENT_KIND_DISAGREES')
+            corroborated_upstox_ratio(provider, matches[0], kind, factor)
+        elif not matches and root is not None:
+            reference = _archived_action(
+                Path(root), ticker, isin, {**event, 'as_of': as_of.isoformat()},
+                kind, factor, now or datetime.now(IST))
+        else:
+            raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
+        item = {'ex_date': event['ex_date'], 'numerator': factor.numerator,
+                'denominator': factor.denominator, 'kind': kind}
+        if reference is not None:
+            item['prior_proof'] = reference
+        factors.append(item)
     result = []
     for report in raw_reports:
         observed = report['stocks'].get(ticker)
@@ -355,7 +450,7 @@ def _collect_listings(members, as_of, *, opener=None):
             'listing_dates': found}
 
 
-def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None):
+def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None, members=None):
     """Retryable source collection. Never creates a paper order or edits a ledger."""
     from .positional_upstox_actions import _download
     from .positional_nse_actions import collect as nse_collect
@@ -364,18 +459,18 @@ def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None
     def captured():
         return max(now, actual_clock().astimezone(IST))
     root = Path(root)
-    base_path = root / 'trader/state/overnight/eligibility' / (as_of.isoformat() + '.json')
+    base_path = audit_path(root, as_of, members)
     record = _read(base_path)
     if record.get('audit_method') != 'AUTOMATED_NSE_REG1_BHAVCOPY_BANDS_UPSTOX_ACTIONS':
         return {'status': 'EXTERNAL_AUDIT_NOT_AUTOMATICALLY_REWRITTEN'}
     raw = base_path.read_bytes()
-    folder = _safe(root / DEST / as_of.isoformat())
+    folder = _safe(recovery_folder(root, DEST, as_of, record))
     wanted = {t: row for t, row in record['stocks'].items() if row.get('adjusted_prices_verified') is not True and not (folder / ('price-' + t + '.json')).exists()}
     # Cache retryable failures outside the immutable evidence/revision path.
-    progress = root / 'trader/state/overnight' / ('source-recovery-' + as_of.isoformat() + '-latest.json')
+    progress = root / 'trader/state/overnight' / ('source-recovery-' + as_of.isoformat() + ('-' + record['universe_sha256'] if record.get('membership_revision') is True else '') + '-latest.json')
     if progress.is_file():
         last = _read(progress)
-        if last.get('schema') == 3 and now < datetime.fromisoformat(last['retry_after']):
+        if last.get('schema') == 4 and now < datetime.fromisoformat(last['retry_after']):
             return last
     if not token:
         raise EvidenceRecoveryError('READ_ONLY_UPSTOX_CREDENTIAL_REQUIRED')
@@ -409,7 +504,7 @@ def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None
     for ticker, item in sorted(wanted.items()):
         try:
             provider = _download(item['source_instrument_isin'], token, opener=opener)
-            bars, factors = adjusted_bars(ticker, raw_reports, nse, provider, days[0], as_of, isin=item['source_instrument_isin'])
+            bars, factors = adjusted_bars(ticker, raw_reports, nse, provider, days[0], as_of, isin=item['source_instrument_isin'], root=root, now=captured())
             _bars(bars, as_of, minimum=260)
             _publish(folder / ('price-' + ticker + '.json'), {
                 **_common(record, raw, captured()), 'kind': 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY',
@@ -422,12 +517,22 @@ def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None
             message = str(exc)
             failed[ticker] = message if re.fullmatch('[A-Z][A-Z0-9_]{2,120}', message) else type(exc).__name__
     finished = captured()
-    result = {'schema': 3, 'status': 'SOURCE_RECOVERY_CHECKED', 'as_of': as_of.isoformat(),
+    result = {'schema': 4, 'status': 'SOURCE_RECOVERY_CHECKED', 'as_of': as_of.isoformat(),
               'captured_at': finished.isoformat(), 'retry_after': (finished + timedelta(hours=6)).isoformat(),
               'listing_dates': listing_status,
               'price_recovered': recovered, 'price_blockers': failed,
               'circuit_verified': sum(v['circuit_history_verified'] for v in circuit.values()),
               'circuit_unknown': [t for t, v in circuit.items() if not v['circuit_history_verified']],
+              'circuit_gap_details': {
+                  t: {'status': ('INSUFFICIENT_POST_LISTING_CIRCUIT_HISTORY'
+                                 if listings.get(t) and days[-126].isoformat() < listings[t]
+                                 else 'DATED_CIRCUIT_SOURCE_UNVERIFIED'),
+                      'listing_date': listings.get(t),
+                      'required_sessions': 126,
+                      'unknown_sessions': [row['as_of'] for row in circuit_reports
+                                           if row['stocks'].get(t) is None]}
+                  for t, proof in circuit.items()
+                  if not proof['circuit_history_verified']},
               'paper_only': True, 'orders_possible': False}
     from .overnight_universe import _save
     _safe(progress)

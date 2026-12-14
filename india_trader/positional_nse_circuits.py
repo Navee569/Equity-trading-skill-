@@ -185,35 +185,66 @@ def _write_once(path, blob):
         temp.unlink(missing_ok=True)
 
 
+def _cached(path, day, members=None):
+    """Validate immutable cache contents before reuse, including old generations."""
+    if path.is_symlink():
+        raise CircuitUnavailable("CIRCUIT_CACHE_SYMLINK")
+    try:
+        if not 1 <= path.stat().st_size <= MAX_BYTES:
+            raise CircuitUnavailable("CIRCUIT_CACHE_OVERSIZED")
+        record = json.loads(path.read_bytes())
+        hits = record.get("hits") if isinstance(record, dict) else None
+        if not isinstance(hits, dict) or not hits:
+            raise CircuitUnavailable("CIRCUIT_CACHE_INCONSISTENT")
+        digest = hashlib.sha256("\n".join(sorted(hits)).encode()).hexdigest()
+        if (record.get("schema") != 1 or record.get("as_of") != day.isoformat()
+                or record.get("members_sha256") != digest
+                or any(v is not None and (type(v) is not int or v not in (0, 1))
+                       for v in hits.values())
+                or (members is not None and set(hits) != set(members))
+                or any(not isinstance(record.get(k), str) or len(record[k]) != 64
+                       or any(c not in "0123456789abcdef" for c in record[k])
+                       for k in ("band_sha256", "bhav_sha256"))):
+            raise CircuitUnavailable("CIRCUIT_CACHE_INCONSISTENT")
+        return record
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        if isinstance(exc, CircuitUnavailable):
+            raise
+        raise CircuitUnavailable("CIRCUIT_CACHE_UNREADABLE") from exc
+
+
 def collect_day(root, day, members, *, now=None, opener=None):
     stamp = datetime.now(IST) if now is None else now.astimezone(IST)
     if stamp < datetime.combine(day, time(17, 0), IST):
         raise CircuitUnavailable("CIRCUIT_DAY_NOT_COMPLETED")
     path = Path(root) / ROOT / (day.isoformat() + ".json")
     digest = hashlib.sha256("\n".join(sorted(members)).encode()).hexdigest()
-    if path.is_symlink():
+    version = Path(root) / ROOT / "membership" / digest / path.name
+    if any(p.is_symlink() for p in (path, version, *version.parents)):
         raise CircuitUnavailable("CIRCUIT_CACHE_SYMLINK")
+    if version.is_file():
+        return _cached(version, day, members)
     if path.is_file():
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if (record["schema"] != 1 or record["as_of"] != day.isoformat()
-                    or record["members_sha256"] != digest or
-                    set(record["hits"]) != set(members) or
-                    any(value not in (None, 0, 1) for value in
-                        record["hits"].values())):
-                raise CircuitUnavailable("CIRCUIT_CACHE_INCONSISTENT")
-            return record
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            if isinstance(exc, CircuitUnavailable):
-                raise
-            raise CircuitUnavailable("CIRCUIT_CACHE_UNREADABLE") from exc
+        legacy = _cached(path, day)
+        if legacy["members_sha256"] == digest:
+            return _cached(path, day, members)
+        # A valid cache for another membership is evidence, not corruption.
+        # Keep it immutable and obtain this membership from original NSE files.
+        path = version
     archive_date = day.strftime("%d%m%Y")
     band = _fetch(BAND_URL.format(date=archive_date), opener=opener)
     bhav = _fetch(BHAV_URL.format(date=archive_date), opener=opener)
     record = daily(band, bhav, members, day)
-    _write_once(path, (json.dumps(record, sort_keys=True,
-                                   allow_nan=False) + "\n").encode())
-    return record
+    try:
+        _write_once(path, (json.dumps(record, sort_keys=True,
+                                       allow_nan=False) + "\n").encode())
+    except (FileExistsError, CircuitUnavailable) as exc:
+        if isinstance(exc, CircuitUnavailable) and str(exc) != "CIRCUIT_CACHE_CONCURRENT_WRITE":
+            raise
+        # Concurrent workers may finish the same real collection. Validate the
+        # immutable winner; never overwrite it or turn a safe race into an outage.
+        return _cached(path, day, members)
+    return _cached(path, day, members)
 
 
 def rolling(root, days, members, *, now=None, opener=None):

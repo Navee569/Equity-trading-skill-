@@ -18,11 +18,52 @@ class EligibilityError(ValueError):
     pass
 
 
+
+def audit_path(root, as_of, members=None):
+    """Select immutable evidence for this exact membership, retaining old audits."""
+    folder = Path(root) / "trader/state/overnight/eligibility"
+    canonical = folder / (as_of.isoformat() + ".json")
+    if members is None:
+        # Historical recovery is bound to its recorded audit, not today's
+        # membership or credentials. Live callers pass their verified members.
+        if any(p.is_symlink() for p in (canonical, *canonical.parents)):
+            raise EligibilityError("ELIGIBILITY_AUDIT_SYMLINK")
+        return canonical
+    digest = hashlib.sha256("\n".join(sorted(members)).encode()).hexdigest()
+    version = folder / "membership" / digest / canonical.name
+    if any(p.is_symlink() for p in (canonical, version, *version.parents)):
+        raise EligibilityError("ELIGIBILITY_AUDIT_SYMLINK")
+    if version.is_file():
+        return version
+    if canonical.is_file():
+        if canonical.stat().st_size > 2_000_000:
+            raise EligibilityError("ELIGIBILITY_AUDIT_OVERSIZED")
+        record = json.loads(canonical.read_bytes())
+        if record.get("universe_sha256") != digest:
+            return version
+    return canonical
+
+
+def recovery_folder(root, destination, as_of, record=None):
+    """Keep overlays bound to the immutable membership revision they describe."""
+    if record is None:
+        path = audit_path(root, as_of)
+        record = json.loads(path.read_bytes()) if path.is_file() else {}
+    folder = Path(root) / destination / as_of.isoformat()
+    if record.get("membership_revision") is True:
+        digest = record["universe_sha256"]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise EligibilityError("INVALID_ELIGIBILITY_MEMBERSHIP_DIGEST")
+        folder = folder / "membership" / digest
+    if any(p.is_symlink() for p in (folder, *folder.parents)):
+        raise EligibilityError("ELIGIBILITY_RECOVERY_SYMLINK")
+    return folder
+
+
 def load(root, as_of, members, *, now=None):
     if not isinstance(as_of, date) or isinstance(as_of, datetime):
         raise EligibilityError("INVALID_ELIGIBILITY_DATE")
-    path = (Path(root) / "trader/state/overnight/eligibility" /
-            (as_of.isoformat() + ".json"))
+    path = audit_path(root, as_of, members)
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 2_000_000:
         raise EligibilityError("DATED_EXCHANGE_ELIGIBILITY_EVIDENCE_UNAVAILABLE")
     try:

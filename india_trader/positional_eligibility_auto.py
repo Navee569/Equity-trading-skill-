@@ -25,7 +25,7 @@ from .core import IST
 from .provider_credentials import FIELDS, EXPIRY_FIELDS, resolve_credentials
 from .nifty500_universe import current_nifty500_master, verified_industries
 from .market_data_manager import MarketDataManager
-from .positional_eligibility import load as load_eligibility
+from .positional_eligibility import load as load_eligibility, audit_path
 from .positional_momentum import _bars
 from . import positional_nse_surveillance as surveillance
 from . import positional_nse_circuits as circuits
@@ -109,8 +109,8 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
     if at < datetime.combine(as_of, time(17, 0), IST):
         raise AutoEligibilityError("NSE_EOD_NOT_FINAL")
     base = Path(root)
-    target = base / DEST / (as_of.isoformat() + ".json")
     members = current_nifty500_master(base, now=at)
+    target = audit_path(base, as_of, members)
     if target.is_symlink():
         raise AutoEligibilityError("ELIGIBILITY_AUDIT_SYMLINK")
     if target.is_file():
@@ -133,7 +133,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             feed = manager if manager is not None else MarketDataManager(now=at, root=base)
             try:
                 result['source_recovery'] = recover_sources(
-                    base, as_of, manager=feed, token=access, now=at, opener=opener)
+                    base, as_of, manager=feed, token=access, now=at, opener=opener, members=members)
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 result['source_recovery'] = {'status': 'BLOCKED',
                     'reason': str(exc) if re.fullmatch('[A-Z][A-Z0-9_]{2,120}', str(exc)) else type(exc).__name__}
@@ -154,7 +154,7 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
     if len(set(dates)) != 126 or dates[-1] != as_of:
         raise AutoEligibilityError("NIFTY500_OFFICIAL_DAILY_SESSIONS_MISSING")
     oldest = series[-260]["date"]
-    reg = surveillance.collect(as_of, members, now=at, opener=opener)
+    reg = surveillance.collect(as_of, members, now=at, opener=opener, root=base)
     circuit = circuits.rolling(base, dates, members, now=at, opener=opener)
     corporate = actions.all_members(
         base, members, oldest, as_of, token=access,
@@ -248,6 +248,13 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
         "sector_profile_failure_reasons": company_sectors["missing"],
         "exclusions": excluded, "stocks": stocks,
     }
+    if target.parent != base / DEST:
+        audit["membership_revision"] = True
+        audit["membership_observed_at"] = at.isoformat()
+        audit["historically_point_in_time_verified"] = False
+    # Refuse publication if a concurrent official universe refresh changed inputs.
+    if current_nifty500_master(base, now=_clock(now)) != members:
+        raise AutoEligibilityError("ELIGIBILITY_MEMBERSHIP_CHANGED_DURING_BUILD")
     _write_once(target, audit)
     loaded = load_eligibility(base, as_of, members, now=at)
     if len(loaded) != len(members):
@@ -260,6 +267,11 @@ def build(root, as_of, *, manager=None, now=None, opener=None,
             "reg1_sha256": reg["sha256"], "circuit_sha256": circuit["sha256"],
             "nse_actions_sha256": official_actions["sha256"],
             "path": str(target), "orders_possible": False, "paper_only": True}
+
+
+def _latest_completed_session(now):
+    from .overnight_universe import _source_day
+    return _source_day(now)
 
 
 def _existing_final_audit(root, now):
@@ -291,17 +303,9 @@ def main(argv=None):
         while True:
             try:
                 clock = datetime.now(IST)
-                target = _existing_final_audit(args.root, clock)
-                if clock.time() < time(17, 0) and args.as_of is None and target is None:
-                    outcome = {"status": "WAIT_FOR_FINAL_NSE_EOD",
-                               "paper_only": True, "orders_possible": False}
-                else:
-                    from . import swing_scan
-                    target = (date.fromisoformat(args.as_of) if args.as_of else
-                              target if clock.time() < time(17, 0) else swing_scan._cutoff(clock))
-                    outcome = build(
-                        args.root, target, now=clock,
-                        action_workers=args.action_workers)
+                target = date.fromisoformat(args.as_of) if args.as_of else _latest_completed_session(clock)
+                outcome = build(args.root, target, now=clock,
+                                action_workers=args.action_workers)
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 outcome = {"status": "BLOCKED", "reason": str(exc),
                            "paper_only": True, "orders_possible": False}
@@ -310,7 +314,7 @@ def main(argv=None):
     now = datetime.now(IST)
     try:
         from . import swing_scan
-        day = date.fromisoformat(args.as_of) if args.as_of else swing_scan._cutoff(now)
+        day = date.fromisoformat(args.as_of) if args.as_of else _latest_completed_session(now)
         root = Path(args.root)
         if args.command == "status":
             members = current_nifty500_master(root, now=now)

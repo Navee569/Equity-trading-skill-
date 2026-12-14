@@ -14,6 +14,9 @@ import io
 import json
 import re
 import urllib.request
+import urllib.error
+import time as clock_time
+from pathlib import Path
 from http.cookiejar import CookieJar
 from urllib.parse import urlencode, urlsplit
 
@@ -47,7 +50,7 @@ def url_for(day):
     return BASE + "?" + urlencode(params)
 
 
-def download(day, *, opener=None):
+def _download_once(day, *, opener=None):
     """Download the dated surveillance CSV through NSE's All Reports API.
 
     NSE redirects the public .com portal to .in and serves the report from
@@ -109,6 +112,28 @@ def download(day, *, opener=None):
             b"Series" not in first_line or b"GSM" not in first_line):
         raise SurveillanceUnavailable("NSE_REG1_UNEXPECTED_REPORT_FORMAT")
     return content
+
+
+def download(day, *, opener=None):
+    """Retry only transient real transport failures; malformed proof stays blocked."""
+    for attempt in range(3):
+        try:
+            return _download_once(day, opener=opener)
+        except SurveillanceUnavailable as exc:
+            cause = exc.__cause__
+            if (opener is not None or attempt == 2 or
+                    str(exc) != "NSE_REG1_DOWNLOAD_UNAVAILABLE"):
+                raise
+            if isinstance(cause, urllib.error.HTTPError):
+                if cause.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                retry = cause.headers.get("Retry-After") if cause.headers else None
+                if retry is not None:
+                    if not retry.isdigit() or int(retry) > 5:
+                        raise
+                    clock_time.sleep(int(retry))
+                    continue
+            clock_time.sleep((0.5, 1.0)[attempt])
 
 
 def _clean(token):
@@ -235,11 +260,67 @@ def parse(raw, day, members):
         raise SurveillanceUnavailable("NSE_REG1_UNREADABLE") from exc
 
 
-def collect(day, members, *, now=None, opener=None):
+def collect(day, members, *, now=None, opener=None, root=None):
     clock = datetime.now(IST) if now is None else now.astimezone(IST)
+    if not isinstance(day, date) or isinstance(day, datetime):
+        raise SurveillanceUnavailable("NSE_REPORT_INVALID_DAY")
     if clock < datetime.combine(day, time(17, 0), IST):
         raise SurveillanceUnavailable("NSE_REG1_NOT_COMPLETED_EOD")
-    return parse(download(day, opener=opener), day, members)
+    if root is None:
+        return parse(download(day, opener=opener), day, members)
+    path = (Path(root)/"trader/state/overnight/surveillance-evidence" /
+            (day.isoformat()+".json"))
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise SurveillanceUnavailable("NSE_REG1_CACHE_SYMLINK")
+
+    def cached():
+        try:
+            if not path.is_file() or not 1 <= path.stat().st_size <= MAX_BYTES*2:
+                raise SurveillanceUnavailable("NSE_REG1_CACHE_INVALID")
+            doc = json.loads(path.read_bytes())
+            if not isinstance(doc, dict) or not isinstance(doc.get("csv"), str):
+                raise SurveillanceUnavailable("NSE_REG1_CACHE_INVALID")
+            raw = doc["csv"].encode("utf-8")
+            captured = datetime.fromisoformat(doc["captured_at"])
+            if (doc.get("schema") != 1 or doc.get("as_of") != day.isoformat()
+                    or doc.get("source_url") != url_for(day)
+                    or doc.get("orders_possible") is not False
+                    or doc.get("paper_only") is not True
+                    or captured.tzinfo is None or
+                    not datetime.combine(day, time(17), IST) <= captured <= clock
+                    or hashlib.sha256(raw).hexdigest() != doc.get("sha256")):
+                raise SurveillanceUnavailable("NSE_REG1_CACHE_PROVENANCE_INVALID")
+            # Always reparse for the caller's actual membership; never reuse
+            # safe flags from a different universe or trust a cached count.
+            result = parse(raw, day, members)
+            result["cache_status"] = "VALIDATED_DATED_RAW_REPORT"
+            return result
+        except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+            if isinstance(exc, SurveillanceUnavailable):
+                raise
+            raise SurveillanceUnavailable("NSE_REG1_CACHE_UNREADABLE") from exc
+
+    if path.exists():
+        return cached()
+    raw = download(day, opener=opener)
+    result = parse(raw, day, members)
+    captured = max(clock, datetime.now(IST)) if opener is None else clock
+    document = {"schema": 1, "as_of": day.isoformat(),
+                "source_url": url_for(day), "sha256": result["sha256"],
+                "captured_at": captured.isoformat(), "paper_only": True,
+                "orders_possible": False, "csv": raw.decode("utf-8")}
+    blob = (json.dumps(document, sort_keys=True, allow_nan=False)+"\n").encode()
+    if len(blob) > MAX_BYTES*2:
+        raise SurveillanceUnavailable("NSE_REG1_CACHE_OVERSIZED")
+    from .positional_nse_circuits import _write_once, CircuitUnavailable
+    try:
+        _write_once(path, blob)
+    except (FileExistsError, CircuitUnavailable) as exc:
+        if isinstance(exc, CircuitUnavailable) and str(exc) != "CIRCUIT_CACHE_CONCURRENT_WRITE":
+            raise
+    # Re-read using publication time; never claim proof existed before capture.
+    clock = max(clock, captured)
+    return cached()
 
 
 def compare_operator_rows(audited, official):

@@ -123,6 +123,26 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 if enabled:
                     details.append({"strategy":strategy,"status":"ACCOUNT_NOT_INITIALIZED"})
                 continue
+            if strategy == "swing":
+                # Full held-policy protection precedes staged-entry/settlement
+                # waits and can recover a missed completed EOD after restart.
+                try:
+                    from .participation_swing_runtime import catchup_eod
+                    participation = catchup_eod(root, now=clock, manager=manager)
+                    if participation["status"] not in (
+                            "NO_PARTICIPATION_POSITIONS",
+                            "ALREADY_MONITORED_PARTICIPATION_EOD",
+                            "WAIT_COMPLETED_HELD_SESSION"):
+                        details.append({"strategy": strategy, **participation})
+                    if participation["status"].startswith("BLOCKED"):
+                        details.append({"strategy": strategy,
+                                        "status": "MONITOR_DATA_BLOCKED"})
+                        continue
+                except (ValueError, OSError, KeyError, TypeError) as exc:
+                    details.append({"strategy": strategy,
+                                    "status": "EOD_RISK_CHECK_FAILED",
+                                    "error_category": type(exc).__name__})
+                    continue
             if not completed:
                 details.append({"strategy":strategy,"status":"WAIT_FOR_FINAL_EOD"})
                 continue

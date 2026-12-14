@@ -232,6 +232,7 @@ def inspect_eod(root,state,broker,manager,cutoff,clock):
  from .paper_portfolios import _atomic_bytes
  positions=[p for p in state['positions'] if p.get('strategy_version')==PARTICIPATION]
  if not positions:return {'status':'NO_PARTICIPATION_POSITIONS'}
+ if state.get('participation_last_eod')==cutoff.isoformat():return {'status':'ALREADY_MONITORED_PARTICIPATION_EOD'}
  from .nifty500_universe import current_nifty500_master
  from .overnight_paper import snapshot
  # Do not reenter the ledger lock via snapshot(). Construct the read-only view.
@@ -239,14 +240,16 @@ def inspect_eod(root,state,broker,manager,cutoff,clock):
  # Peer/index failures must not suppress an independently proven held stop,
  # completed-close trail, or calendar time exit. Breadth/rank exits still
  # require the entire verified peer scan and are never inferred on outage.
- report=None
+ report=None;peer_status='UNAVAILABLE';peer_reason=None
  try:
   candidate=collect(sorted(current_nifty500_master(root,now=clock)),root=root,now=clock,as_of=cutoff,paper_snapshot=snap,manager=manager)
+  peer_status=candidate.get('status','UNAVAILABLE');peer_reason=candidate.get('reason')
   if candidate['status']=='SCANNED':report=candidate
- except (ValueError,OSError,KeyError,TypeError):pass
+ except (ValueError,OSError,KeyError,TypeError) as exc:
+  import re
+  peer_reason=str(exc) if re.fullmatch('[A-Z][A-Z0-9_]{2,120}',str(exc)) else type(exc).__name__
  if report is not None:
   _atomic_bytes(Path(root)/'trader/state/overnight/research/participation-eod.json',json.dumps(report,sort_keys=True,allow_nan=False).encode())
- if state.get('participation_last_eod')==cutoff.isoformat():return {'status':'ALREADY_MONITORED_PARTICIPATION_EOD'}
  ranked=report['participation']['ranked'] if report is not None else {};queued=[];missing=[]
  for p in positions:
   if broker.pending(p['ticker'],'SELL'):continue
@@ -275,5 +278,49 @@ def inspect_eod(root,state,broker,manager,cutoff,clock):
  if missing or report is None:
   # Do not mark partial monitoring complete: retry missing held/peer evidence
   # on the next EOD pass while existing durable SELLs remain idempotent.
-  return {'status':'PARTICIPATION_EXITS_QUEUED' if queued else 'BLOCKED_PARTICIPATION_EOD_SOURCE','queued':queued,'peer_source_complete':report is not None,'missing_held_sources':sorted(set(missing)),'independent_held_checks':True}
+  return {'status':'PARTICIPATION_EXITS_QUEUED' if queued else 'BLOCKED_PARTICIPATION_EOD_SOURCE','queued':queued,'peer_source_complete':report is not None,'peer_status':peer_status,'peer_reason':peer_reason,'missing_held_sources':sorted(set(missing)),'independent_held_checks':True}
  state['participation_last_eod']=cutoff.isoformat();return {'status':'PARTICIPATION_EXITS_QUEUED' if queued else 'PARTICIPATION_EOD_MONITORED','queued':queued}
+
+def catchup_eod(root, *, now, manager=None):
+ """Finish the latest completed held-position audit before any entry wait.
+
+ Uses actual capture/order timestamps. It never settles orders or fabricates
+ historical fills. Incomplete source checks remain retryable and block BUYs.
+ """
+ from .overnight_paper import _path, _load, _save, _broker_settings
+ from .paper_lifecycle import _state_lock
+ from .auto_paper_broker import LocalPaperBroker
+ from .overnight_universe import _source_day, _refresh_credentials, _usable_history_cache
+ from .market_data_manager import MarketDataManager
+ clock=now.astimezone(IST);path=_path(root,'swing')
+ with _state_lock(path):
+  state=_load(path,'swing')
+  original=hashlib.sha256(path.read_bytes()).hexdigest()
+ held=[p for p in state['positions'] if p.get('strategy_version')==PARTICIPATION]
+ if not held:return {'status':'NO_PARTICIPATION_POSITIONS'}
+ cutoff=_source_day(clock)
+ if state.get('participation_last_eod')==cutoff.isoformat():
+  return {'status':'ALREADY_MONITORED_PARTICIPATION_EOD','source_date':cutoff.isoformat()}
+ if any(date.fromisoformat(p['opened_at'][:10])>cutoff for p in held):
+  return {'status':'WAIT_COMPLETED_HELD_SESSION','source_date':cutoff.isoformat()}
+ if manager is None:
+  _refresh_credentials(root,clock)
+  live=MarketDataManager(now=clock,root=root)
+  class EodFeed:
+   def fetch_daily_history(self,ticker,day):
+    cached=Path(root)/'trader/state/overnight/universe'/day.isoformat()/(ticker.replace('.','_')+'.json')
+    if (not any(p.is_symlink() for p in cached.parents)
+        and _usable_history_cache(cached,ticker,day,verified_only=True)):
+     doc=json.loads(cached.read_bytes())['history']
+     if isinstance(doc,dict):return doc
+    return live.fetch_daily_history(ticker,day)
+  manager=EodFeed()
+ result=inspect_eod(root,state,LocalPaperBroker(state,{**_broker_settings(state),'session_root':str(root)}),manager,cutoff,clock)
+ state['participation_eod_audit']={**result,'source_date':cutoff.isoformat(),
+     'at':datetime.now(IST).isoformat(),'paper_only':True,'orders_possible':False}
+ with _state_lock(path):
+  if hashlib.sha256(path.read_bytes()).hexdigest()!=original:
+   return {'status':'BLOCKED_PARTICIPATION_EOD_LEDGER_CHANGED',
+           'source_date':cutoff.isoformat(),'retryable':True}
+  _save(path,state)
+ return state['participation_eod_audit']

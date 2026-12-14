@@ -4,6 +4,7 @@ Recovery is available only after its real capture time. It cannot alter circuit,
 corporate-action, surveillance or trading policy fields in the original record.
 """
 from __future__ import annotations
+from .positional_eligibility import audit_path, recovery_folder
 from datetime import date, datetime, time
 import hashlib
 import json
@@ -41,10 +42,10 @@ def quality(items):
     }
 
 
-def _path(root, as_of, ticker):
+def _path(root, as_of, ticker, record=None):
     if not re.fullmatch(r'[A-Z0-9_.&-]+[.]NS', ticker):
         raise RecoveryError('SECTOR_RECOVERY_INVALID_TICKER')
-    path = Path(root) / DEST / as_of.isoformat() / (ticker + '.json')
+    path = recovery_folder(root, DEST, as_of, record) / (ticker + '.json')
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise RecoveryError('SECTOR_RECOVERY_SYMLINK_UNSAFE')
     return path
@@ -52,17 +53,24 @@ def _path(root, as_of, ticker):
 
 def revision(root, as_of):
     """Detect a new immutable recovery so premarket research can refresh."""
-    folder = Path(root) / DEST / as_of.isoformat()
+    folder = recovery_folder(root, DEST, as_of)
     if any(p.is_symlink() for p in (folder, *folder.parents)):
         raise RecoveryError('SECTOR_RECOVERY_SYMLINK_UNSAFE')
     digest = hashlib.sha256()
-    paths = sorted(folder.glob('*.NS.json'))
-    if len(paths) > 600:
+    base = audit_path(root, as_of)
+    if base.is_file():
+        digest.update(base.read_bytes())
+    for version in sorted((Path(root)/'trader/state/overnight/eligibility/membership').glob('*/'+as_of.isoformat()+'.json')):
+        if version.is_symlink() or version.stat().st_size > 2_000_000:
+            raise RecoveryError('SECTOR_RECOVERY_SOURCE_INVALID')
+        digest.update(version.read_bytes())
+    paths = sorted(folder.rglob('*.NS.json'))
+    if len(paths) > 5000:
         raise RecoveryError('SECTOR_RECOVERY_MEMBERSHIP_OVERSIZED')
     for path in paths:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BYTES:
             raise RecoveryError('SECTOR_RECOVERY_SOURCE_INVALID')
-        digest.update(path.name.encode()); digest.update(path.read_bytes())
+        digest.update(str(path.relative_to(folder)).encode()); digest.update(path.read_bytes())
     from .positional_evidence_recovery import revision as source_revision
     extra = source_revision(root, as_of)
     if extra is not None:
@@ -110,7 +118,7 @@ def apply(root, record, raw, *, now):
     for ticker, row in items.items():
         if not _missing(row):
             continue
-        path = _path(root, day, ticker)
+        path = _path(root, day, ticker, record)
         if not path.exists():
             continue
         if not path.is_file() or path.stat().st_size > MAX_BYTES:
@@ -150,8 +158,8 @@ def recover(root, as_of, members, *, token, now, opener=None, limit=50):
     from .positional_eligibility import load
     if type(limit) is not int or not 1 <= limit <= 50:
         raise RecoveryError('SECTOR_RECOVERY_BATCH_LIMIT_INVALID')
-    path = Path(root)/'trader/state/overnight/eligibility'/(as_of.isoformat()+'.json')
     items = load(root, as_of, members, now=now)
+    path = audit_path(root, as_of, members)
     original = path.read_bytes(); record = json.loads(original)
     needed = sorted(t for t, row in items.items() if _missing(row))
     failures, recovered = {}, []
@@ -172,7 +180,7 @@ def recover(root, as_of, members, *, token, now, opener=None, limit=50):
                    'orders_possible': False, 'historically_point_in_time_verified': False}
             _validate(doc, ticker=ticker, row=row, record=record,
                       digest=hashlib.sha256(original).hexdigest())
-            _publish(_path(root, as_of, ticker), doc)
+            _publish(_path(root, as_of, ticker, record), doc)
             recovered.append(ticker)
         except (SectorUnavailable, RecoveryError, OSError, ValueError, KeyError) as exc:
             cause = exc.__cause__

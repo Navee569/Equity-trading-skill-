@@ -7,6 +7,8 @@ market-data manager, delivery cost schedule and atomic reconciliation.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, ExitStack
+import traceback
 from datetime import datetime, time, timedelta
 import json
 import math
@@ -22,13 +24,92 @@ from .market_data_manager import MarketDataManager, FeedUnavailable
 from .market_scanner import trading_day, session as nse_session
 from .overnight_paper import (_path, _load, _broker_settings, _clock,
                                _stamp, _num, OvernightError)
-from .paper_lifecycle import _save, _state_lock
+from .paper_lifecycle import _save, _state_lock, LifecycleError
 from .paper_accounting import reconcile
 from .protection_latency import append_rows, provider_failover
 
 MAX_QUOTE_AGE = 30
 TRAILING_PCT = 8  # Reuse existing monitor_eod() default. Not a strategy change.
 OPEN, CLOSE = time(9, 15), time(15, 30)
+
+
+
+@contextmanager
+def _protection_lock(path):
+    """Retry only lock acquisition, never replay an entered ledger transaction."""
+    deadline = clock_time.monotonic() + 1.0
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(_state_lock(path))
+                break
+            except LifecycleError as exc:
+                if (str(exc) != "another paper lifecycle cycle holds the state lock"
+                        or clock_time.monotonic() >= deadline):
+                    raise
+                clock_time.sleep(min(0.05, max(0, deadline-clock_time.monotonic())))
+        yield
+
+
+def _failure_details(exc):
+    # Stack locations contain no arguments, local values, provider payloads
+    # or exception messages that might contain private credentials.
+    frames = traceback.extract_tb(exc.__traceback__)[-5:]
+    locations = [{"module": Path(f.filename).name,
+                  "function": f.name, "line": f.lineno} for f in frames]
+    if isinstance(exc, LifecycleError) and str(exc) == "another paper lifecycle cycle holds the state lock":
+        reason = "LEDGER_LOCK_BUSY"
+    elif any(f["module"] == "paper_accounting.py" for f in locations):
+        reason = "LEDGER_ACCOUNTING_VALIDATION_FAILED"
+    elif isinstance(exc, OSError):
+        reason = "STATE_OR_SOURCE_IO_FAILED"
+    else:
+        reason = "MONITOR_OPERATION_FAILED"
+    return {"reason": reason, "error_category": type(exc).__name__,
+            "locations": locations, "errno": getattr(exc, "errno", None)}
+
+
+def _record_failure(root, strategy, exc, *, consecutive, started):
+    details = _failure_details(exc)
+    at = datetime.now(IST)
+    doc = {"status": "MONITOR_DEGRADED", "strategy": strategy,
+           "portfolio_id": "overnight-"+strategy, "at": at.isoformat(),
+           "paper_only": True, "orders_possible": False,
+           "monitor_checks_completed": False, "positions_seen": None,
+           "fills": [], "pending_exits": [], "entry_events": [],
+           "alerts": [{"ticker": "ALL", "status": details["reason"]}],
+           "failure": details, "consecutive_failures": consecutive,
+           "cycle_duration_ms": round((clock_time.monotonic()-started)*1000, 2)}
+    try:
+        prior = _status_path(root, strategy)
+        if prior.is_file() and not prior.is_symlink() and prior.stat().st_size <= 65536:
+            previous = json.loads(prior.read_bytes())
+            for key in ("last_exit_trigger_at", "last_exit_fill_at",
+                        "last_exit_source_quote_at"):
+                value = previous.get(key)
+                if isinstance(value, str):
+                    doc[key] = value
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        _persist_health(root, doc)
+        doc["failure_heartbeat"] = "RECORDED"
+    except (OSError, ValueError, TypeError):
+        doc["failure_heartbeat"] = "UNAVAILABLE"
+    try:
+        folder = Path(root)/"trader/state/monitor-failures"/strategy
+        path = folder/(at.date().isoformat()+".jsonl")
+        if any(p.is_symlink() for p in (path, *path.parents)):
+            raise ValueError("UNSAFE_DIAGNOSTIC_PATH")
+        folder.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size >= 10_000_000:
+            raise ValueError("DAILY_DIAGNOSTIC_LIMIT")
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(doc, allow_nan=False)+"\n")
+        doc["failure_history"] = "RECORDED"
+    except (OSError, ValueError, TypeError):
+        doc["failure_history"] = "UNAVAILABLE"
+    return doc
 
 
 def _status_path(root, strategy="swing"):
@@ -104,23 +185,82 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
     return True
 
 
+
+def _data_failure_details(exc):
+    """Expose only known provider/gate codes and bounded quote timing."""
+    result = {"error_category": type(exc).__name__}
+    allowed = {
+        "AUTH", "RATE_LIMIT", "OUTAGE", "HTTP_ERROR", "INVALID_DATA",
+        "UNAVAILABLE", "MARKET_STATUS_OR_FEED_UNAVAILABLE",
+        "MARKET_STATUS_UNVERIFIED", "QUOTE_STALE",
+        "QUOTE_STALE_OR_SESSION_UNVERIFIED",
+        "QUOTE_EXPIRED_DURING_STATUS_CHECK",
+        "QUOTE_IDENTITY_OR_CURRENCY_MISMATCH", "QUOTE_PRICE_OR_TIMESTAMP_INVALID",
+        "UPSTOX_QUOTE_SCHEMA_OR_IDENTITY_INVALID", "BROKER_MARKET_STATUS_UNVERIFIED",
+        "INSTRUMENT_NOT_IN_CURRENT_UNIVERSE", "FAILED", "COOLDOWN",
+        "EXPIRED", "NOT_CONFIGURED_OR_INELIGIBLE", "INELIGIBLE_FOR_FRESH_QUOTES",
+    }
+    attempts = getattr(exc, "attempts", None)
+    if isinstance(attempts, list):
+        safe = []
+        for item in attempts[:12]:
+            if not isinstance(item, dict):
+                continue
+            source = item.get("source")
+            if source not in ("UPSTOX", "FYERS", "NSE", "YAHOO",
+                              "UPSTOX_STREAM", "FYERS_STREAM"):
+                continue
+            row = {"source": source}
+            for key in ("status", "reason", "detail", "validation_code"):
+                if isinstance(item.get(key), str) and item[key] in allowed:
+                    row[key] = item[key]
+            for key in ("age_seconds", "allowed_age_seconds"):
+                value = item.get(key)
+                if type(value) in (int, float) and math.isfinite(value):
+                    row[key] = value
+            safe.append(row)
+        result["provider_attempts"] = safe
+    code = getattr(exc, "quote_validation_code", None)
+    if isinstance(code, str) and code in ("IDENTITY_UNVERIFIED", "PROVIDER_UNVERIFIED", "ENTRY_READINESS_UNVERIFIED",
+                "TIMESTAMP_UNVERIFIED", "QUOTE_STALE", "QUOTE_FROM_FUTURE",
+                "ORDER_BOOK_UNAVAILABLE", "QUOTE_PRICE_INVALID"):
+        result["validation_code"] = code
+    return result
+
+
 def _quote(manager, ticker, observed_at, *, real_time=False):
     manager.now = None if real_time else observed_at
     doc = manager.fetch_quote(ticker, require_fresh=True,
                               max_age_seconds=MAX_QUOTE_AGE)
     checked_at = datetime.now(IST) if real_time else observed_at
-    stamp = _stamp(doc.get("time"))
+    def reject(code):
+        error = OvernightError("SWING_QUOTE_UNVERIFIED")
+        error.quote_validation_code = code
+        raise error
+    if doc.get("ticker") != ticker:
+        reject("IDENTITY_UNVERIFIED")
+    if doc.get("provider") not in ("UPSTOX", "FYERS"):
+        reject("PROVIDER_UNVERIFIED")
+    if doc.get("entry_ready") is not True:
+        reject("ENTRY_READINESS_UNVERIFIED")
+    try:
+        stamp = _stamp(doc.get("time"))
+    except (ValueError, TypeError):
+        reject("TIMESTAMP_UNVERIFIED")
+    age = (checked_at-stamp).total_seconds()
+    if age < 0:
+        reject("QUOTE_FROM_FUTURE")
+    if stamp.date() != checked_at.date() or age > MAX_QUOTE_AGE:
+        reject("QUOTE_STALE")
     bid, ask, price = (doc.get(k) for k in ("bid", "ask", "price"))
-    if (doc.get("ticker") != ticker or
-            doc.get("provider") not in ("UPSTOX", "FYERS") or
-            doc.get("entry_ready") is not True or
-            stamp.date() != checked_at.date() or
-            not 0 <= (checked_at - stamp).total_seconds() <= MAX_QUOTE_AGE or
-            any(type(x) not in (int, float) or not math.isfinite(x)
-                for x in (bid, ask, price)) or
-            bid <= 0 or ask < bid or price <= 0 or
-            abs(price / ((bid + ask) / 2) - 1) > 0.02):
-        raise OvernightError("SWING_QUOTE_UNVERIFIED")
+    if any(type(x) not in (int, float) or not math.isfinite(x)
+           for x in (bid, ask)):
+        reject("ORDER_BOOK_UNAVAILABLE")
+    if bid <= 0 or ask < bid:
+        reject("ORDER_BOOK_UNAVAILABLE")
+    if (type(price) not in (int, float) or not math.isfinite(price) or
+            price <= 0 or abs(price / ((bid+ask)/2)-1) > 0.02):
+        reject("QUOTE_PRICE_INVALID")
     return doc, stamp
 
 
@@ -159,7 +299,7 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
     if manager is None:
         manager = MarketDataManager(root=root,
             stream_cache_path=root / "trader/state/market-stream-quotes.json")
-    with _state_lock(path):
+    with _protection_lock(path):
         state = _load(path, strategy)
         broker = LocalPaperBroker(state, {**_broker_settings(state),
                                          "session_root": str(root)})
@@ -318,7 +458,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     from .swing_entry_session import expire_if_due
                 else:
                     from .positional_entry_session import expire_if_due
-                with _state_lock(path):
+                with _protection_lock(path):
                     state = _load(path, strategy)
                     broker = LocalPaperBroker(state, {
                         **_broker_settings(state), "intraday_book_required": True,
@@ -358,7 +498,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
     def bar_loader(manager, ticker, at, quote_at, *, real_time=False):
         return _bar(manager, ticker, at, quote_at, real_time=real_time, root=root)
 
-    with _state_lock(path):
+    with _protection_lock(path):
         state = _load(path, strategy)
         broker = LocalPaperBroker(state, {
             **_broker_settings(state), "intraday_book_required": True,
@@ -393,11 +533,13 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             try:
                 doc, stamp = _quote(manager, ticker, checked, real_time=real_time)
             except (FeedUnavailable, OvernightError, ValueError, TypeError,
-                    KeyError, IndexError, OSError):
+                    KeyError, IndexError, OSError) as exc:
+                metric["quote_failure"] = _data_failure_details(exc)
                 metric["quote_fetch_ms"] = _elapsed(quote_request_started)
                 metric["outcome"] = "QUOTE_UNAVAILABLE"
                 result["alerts"].append({"ticker": ticker,
-                                          "status": "DATA_UNAVAILABLE"})
+                                          "status": "DATA_UNAVAILABLE",
+                                          **_data_failure_details(exc)})
                 try:
                     from .strategy_contracts import CANDIDATES
                     if (strategy == "positional" and
@@ -832,9 +974,17 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             from .swing_entry_session import process as process_entry_batch
         else:
             from .positional_entry_session import process as process_entry_batch
-        result["entry_events"] = process_entry_batch(
-            path, state, broker, manager, observed, real_clock,
-            _quote, bar_loader, real_time=real_time)
+        try:
+            result["entry_events"] = process_entry_batch(
+                path, state, broker, manager, observed, real_clock,
+                _quote, bar_loader, real_time=real_time)
+        except (OvernightError, OSError, ValueError, KeyError, TypeError) as exc:
+            result["entry_events"] = [{"status": "ENTRY_PROCESSING_FAILED",
+                                      **_failure_details(exc)}]
+            result["alerts"].append({"ticker": "ENTRY",
+                                     "status": "ENTRY_PROCESSING_FAILED"})
+        # Reconciliation below remains mandatory. An entry failure never
+        # authorizes saving an inconsistent ledger or repeating an order.
         result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or result["pending_exits"]
                             or any(e.get("status") in ("DATA_UNAVAILABLE", "ENTRY_HALT",
                                                       "EXECUTABLE_EVIDENCE_UNAVAILABLE")
@@ -953,21 +1103,22 @@ def main(argv=None):
             return 0
         if args.cmd == "run" and not 5 <= args.interval <= 120:
             raise OvernightError("SWING_MONITOR_INTERVAL_OUT_OF_BOUNDS")
+        consecutive_failures = 0
         while True:
             started = clock_time.monotonic()
             try:
                 result = once(args.root, strategy=args.strategy)
             except (OvernightError, OSError, ValueError, KeyError, TypeError) as exc:
-                # The status heartbeat remains stale and readiness fails
-                # closed until a later successful cycle. Do not leave held
-                # paper positions unmonitored after one transient I/O error.
-                print(json.dumps({"status": "MONITOR_FAILED",
-                                  "error": type(exc).__name__,
-                                  "orders_possible": False}), file=sys.stderr,
-                      flush=True)
+                consecutive_failures += 1
+                failure = _record_failure(
+                    args.root, args.strategy, exc,
+                    consecutive=consecutive_failures, started=started)
+                print(json.dumps({**failure, "log_event": "MONITOR_FAILED"},
+                                 allow_nan=False), file=sys.stderr, flush=True)
                 if args.cmd == "once":
                     return 2
             else:
+                consecutive_failures = 0
                 print(json.dumps(result, allow_nan=False), flush=True)
                 if args.cmd == "once":
                     return 0
