@@ -11,7 +11,7 @@ from decimal import Decimal, ROUND_FLOOR
 import math
 
 from .auto_paper_broker import money, dec
-from .core import IST
+from .core import IST, DataError
 from .entry_control import read_control, control_path
 from .orb_gemini import (
     PROFILE, ORBGeminiError, first_signal, entry_quote,
@@ -305,7 +305,15 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
             order_id=order["id"],
             **({"fill_quantity": simulated["quantity"]} if simulated else {}))
     except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
-        reason = str(exc) if isinstance(exc, ORBGeminiError) else type(exc).__name__
+        safe_data_codes = {
+            "UPSTOX_NIFTY500_INDEX_TOKEN_UNAVAILABLE",
+            "UPSTOX_NIFTY500_LIVE_INDEX_UNAVAILABLE",
+            "UPSTOX_NIFTY500_LIVE_INDEX_INVALID_RESPONSE",
+            "UPSTOX_NIFTY500_LIVE_INDEX_NOT_VERIFIED",
+        }
+        reason = (str(exc) if isinstance(exc, ORBGeminiError) or
+                  isinstance(exc, DataError) and str(exc) in safe_data_codes
+                  else type(exc).__name__)
         report["entry_wait"].append({"ticker": ticker, "reason": reason})
         lifecycle._record_decision(
             raw, now, "GEMINI_ORB", "ENTRY_BLOCKED", reason[:120])

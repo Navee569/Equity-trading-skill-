@@ -330,7 +330,25 @@ def upstox_nifty500_index_quote(token=None, *, now=None, opener=None):
             raise ValueError("NIFTY500_INDEX_IDENTITY_UNVERIFIED")
         item = matches[0]
         price = float(item["last_price"])
-        previous = float(item["prev_close_price"])
+        raw_previous = item.get("prev_close_price")
+        previous_source = "prev_close_price"
+        if raw_previous is None:
+            # Upstox's index snapshots may omit this field. Its documented
+            # net_change is last_price minus yesterday's close, not a percent.
+            # The caller independently reconciles this with the dated official
+            # close before allowing any paper entry.
+            change = item.get("net_change")
+            if isinstance(change, bool) or change is None:
+                raise ValueError("NIFTY500_PREVIOUS_CLOSE_UNAVAILABLE")
+            change = float(change)
+            if not math.isfinite(change):
+                raise ValueError("NIFTY500_NET_CHANGE_INVALID")
+            previous = price - change
+            previous_source = "last_price_minus_net_change"
+        else:
+            if isinstance(raw_previous, bool):
+                raise ValueError("NIFTY500_PREVIOUS_CLOSE_INVALID")
+            previous = float(raw_previous)
         timestamp = datetime.fromtimestamp(
             int(item["last_trade_time"]) / 1000, IST)
         current = datetime.now(IST) if now is None else now.astimezone(IST)
@@ -345,6 +363,7 @@ def upstox_nifty500_index_quote(token=None, *, now=None, opener=None):
     return {
         "ticker": "^NIFTY500", "provider": "UPSTOX",
         "price": price, "prev_close": previous,
+        "previous_close_source": previous_source,
         "time": timestamp.isoformat(), "age_seconds": round(age, 2),
         "entry_ready": True, "currency": "INR",
         "instrument_key": key, "paper_only": True, "orders_possible": False,

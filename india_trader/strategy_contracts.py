@@ -308,11 +308,7 @@ def migrate_ledger(state: dict, horizon: str | None = None) -> dict:
     if versioned_account == 2:
         from .policy_migration_f02 import validate_registry
         validate_registry(state, horizon)
-    expected_active = contract(
-        horizon, active,
-        execution_fee_policy=(STAGE5_COST_POLICY
-                              if versioned_account == 2 and
-                              active == CANDIDATES[horizon] else None))
+    expected_active = active_contract_for_ledger(state, horizon, active)
     if versioned_account == 2:
         from .policy_migration_f02 import validate_registry
         validate_registry(state, horizon)
@@ -378,11 +374,7 @@ def summary(state: Mapping) -> dict:
         from .policy_migration_f02 import validate_registry
         validate_registry(state, horizon)
     active_version = state.get("active_strategy_version", LEGACY[horizon])
-    active = contract(
-        horizon, active_version,
-        execution_fee_policy=(STAGE5_COST_POLICY if
-            versioned_account == 2 and active_version == CANDIDATES[horizon]
-            else None))
+    active = active_contract_for_ledger(state, horizon, active_version)
     if state.get("active_policy_versions", active) != active:
         raise ContractError("ACTIVE_POLICY_VERSION_MISMATCH")
     versions = sorted({row.get("strategy_version", LEGACY[horizon])
