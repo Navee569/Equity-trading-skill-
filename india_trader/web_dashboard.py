@@ -48,6 +48,11 @@ def _json_state(path, limit=5_000_000):
     return doc
 
 
+# Bound diagnostics independently of the current dated index membership.
+# The official Nifty 500 list can contain more than 495 securities.
+MAX_RESEARCH_DIAGNOSTIC_SYMBOLS = 1_000
+
+
 def _research_attempt(path):
     """Read only the writer's bounded diagnostics, including pre-flag records."""
     import json
@@ -69,13 +74,13 @@ def _research_attempt(path):
             doc.get("universe_coverage") is not None and not isinstance(doc.get("universe_coverage"), dict) or
             doc.get("error_category") is not None and
             (not isinstance(doc.get("error_category"), str) or len(doc["error_category"]) > 100) or
-            "skipped" in doc and (not isinstance(doc["skipped"], list) or len(doc["skipped"]) > 495) or
+            "skipped" in doc and (not isinstance(doc["skipped"], list) or len(doc["skipped"]) > MAX_RESEARCH_DIAGNOSTIC_SYMBOLS) or
             "rank_universe_exclusions" in doc and
             (not isinstance(doc["rank_universe_exclusions"], dict) or
-             len(doc["rank_universe_exclusions"]) > 495) or
+             len(doc["rank_universe_exclusions"]) > MAX_RESEARCH_DIAGNOSTIC_SYMBOLS) or
             "source_quality_count" in doc and
             (type(doc["source_quality_count"]) is not int or
-             not 0 <= doc["source_quality_count"] <= 495) or
+             not 0 <= doc["source_quality_count"] <= MAX_RESEARCH_DIAGNOSTIC_SYMBOLS) or
             _clock(doc.get("attempted_at")) is None):
         raise ValueError("invalid research-attempt diagnostics")
     from datetime import date

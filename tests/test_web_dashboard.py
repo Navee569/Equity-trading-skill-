@@ -87,6 +87,47 @@ class DashboardTests(DashboardFixture):
         self.assertEqual(len(loaded["rank_universe_exclusions"]), 495)
         self.assertEqual(loaded["source_quality_count"], 0)
 
+    def test_swing_diagnostics_accept_current_membership_and_remain_bounded(self):
+        from india_trader.overnight_paper import initialize, _path
+        from india_trader.web_dashboard import _research_attempt, MAX_RESEARCH_DIAGNOSTIC_SYMBOLS
+
+        now = datetime(2026, 12, 15, 8, 0, tzinfo=IST)
+        initialize(self.root, "swing", 200000, now=now)
+        ledger = _path(self.root, "swing")
+        before = ledger.read_bytes()
+        path = self.root / "trader/state/overnight/research/swing-latest-attempt.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        diagnostic = {
+            "requested_session": "2026-12-14", "attempted_at": now.isoformat(),
+            "status": "SCANNED", "as_of": "2026-12-14", "reason": None,
+            "benchmark_error_category": None, "benchmark_provider_attempts": [],
+            "universe_coverage": None, "paper_only": True, "orders_possible": False,
+        }
+        for count in (496, 500, MAX_RESEARCH_DIAGNOSTIC_SYMBOLS):
+            with self.subTest(count=count):
+                diagnostic.update(source_quality_count=count,
+                    skipped=[{"ticker": str(i)} for i in range(count)],
+                    rank_universe_exclusions={str(i): "REVIEW" for i in range(count)})
+                path.write_text(json.dumps(diagnostic), encoding="utf-8")
+                self.assertEqual(_research_attempt(path), diagnostic)
+                view = snapshot(self.root, now)
+                self.assertEqual(view["overnight"]["swing"]["last_research_attempt"]["status"], "SCANNED")
+                self.assertEqual(ledger.read_bytes(), before)
+        for field, invalid in (
+                ("source_quality_count", MAX_RESEARCH_DIAGNOSTIC_SYMBOLS + 1),
+                ("source_quality_count", -1), ("source_quality_count", True),
+                ("skipped", [{}] * (MAX_RESEARCH_DIAGNOSTIC_SYMBOLS + 1)),
+                ("rank_universe_exclusions", {str(i): "R" for i in range(MAX_RESEARCH_DIAGNOSTIC_SYMBOLS + 1)}),
+                ("orders_possible", True), ("paper_only", False)):
+            with self.subTest(field=field, invalid_type=type(invalid).__name__):
+                path.write_text(json.dumps({**diagnostic, field: invalid}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    _research_attempt(path)
+        path.write_text(" " * 128001, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            _research_attempt(path)
+        self.assertEqual(ledger.read_bytes(), before)
+
     def test_missing_live_session_proof_is_not_labeled_market_closed(self):
         now = datetime(2026, 11, 11, 12, 25, tzinfo=IST)
         with patch("india_trader.web_dashboard.trading_day", return_value=(
