@@ -509,9 +509,17 @@ class ContinuousMarketEngine:
                                 if row["ticker"] == ticker)
                 from .orb_gemini import validate_nightly
                 validate_nightly(verified["market"], selected)
+                # EOD/context lookups can span a bar or expiry boundary too.
+                if live:
+                    now = datetime.now(IST)
+                    proof = current_window(now.date(), root=root, now=now)
                 gemini = first_signal(
                     five["bars"], now, session_normal=bool(
                         isinstance(proof, dict) and proof.get("kind") == "NORMAL"))
+                if now >= datetime.fromisoformat(gemini["expires_at"]):
+                    candidate["status"] = "EXPIRED_TRIGGER"
+                    candidate["checks"] = ["ORB_SIGNAL_NEXT_BAR_EXPIRED"]
+                    return None
                 entry_quote(
                     quote, now=now, expected=ticker,
                     previous_close=selected["prev_close"],
@@ -571,7 +579,8 @@ class ContinuousMarketEngine:
                      "five_minute_bar_complete": True,
                      "one_minute_last_bar": candidate["one_minute_last_bar"],
                      "one_minute_last_close": last1["close"],
-                     "five_minute_last_close": five["bars"][-1]["close"],
+                     "five_minute_last_close": (result5["last_close"] if candidate_profile
+                                                else five["bars"][-1]["close"]),
                      "opening_range_high": result5["level"],
                      "opening_range_low": result5["range_low"],
                      "quote_at": quote["time"], "quote_price": quote["price"],
@@ -583,7 +592,10 @@ class ContinuousMarketEngine:
                      "metrics": metrics,
                      "status": "AWAITING_AI_REVIEW", "orders_possible": False}
             if candidate_profile:
+                from .orb_signal_evidence import snapshot as evidence_snapshot, save as save_evidence
+                source_digest = save_evidence(root, evidence_snapshot(ticker, five, now, signal=gemini))
                 event.update({
+                    "orb_scanner_evidence_sha256": source_digest,
                     "strategy_version": CANDIDATES["intraday"],
                     "atr14_5m": result5["atr14_5m"],
                     "initial_stop_inr": result5["stop_inr"],

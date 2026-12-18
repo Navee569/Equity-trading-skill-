@@ -63,6 +63,12 @@ SCHEMA = """
             duration_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS worker_events_at ON worker_events(at);
+        -- Diagnostics never replace or restore authoritative paper ledgers.
+        CREATE TABLE IF NOT EXISTS worker_diagnostics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL,
+            at TEXT NOT NULL, status TEXT NOT NULL, details TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS worker_diagnostics_at ON worker_diagnostics(at);
         CREATE TABLE IF NOT EXISTS state_snapshots (
             role TEXT PRIMARY KEY, at TEXT NOT NULL, sha256 TEXT NOT NULL,
             content BLOB NOT NULL
@@ -249,7 +255,7 @@ def _checked_state(root, role):
     return content
 
 
-def _record(root, role, status, exit_code, duration_ms, content=None):
+def _record(root, role, status, exit_code, duration_ms, content=None, *, diagnostics=None):
     at = _stamp()
     digest = hashlib.sha256(content).hexdigest() if content is not None else None
     with closing(connect(root)) as db, db:
@@ -283,8 +289,25 @@ def _record(root, role, status, exit_code, duration_ms, content=None):
         from datetime import timedelta
         cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
         db.execute("DELETE FROM worker_events WHERE at < ?", (cutoff,))
-    return {"role": role, "at": at, "status": status, "exit_code": exit_code,
-            "consecutive_failures": failures, "state_sha256": state_digest}
+        db.execute("DELETE FROM worker_diagnostics WHERE at < ?", (cutoff,))
+    result = {"role": role, "at": at, "status": status, "exit_code": exit_code,
+              "consecutive_failures": failures, "state_sha256": state_digest}
+    if diagnostics is not None:
+        from .failure_diagnostics import encode, MAX_RECORDS
+        # Diagnostic I/O cannot roll back checked state or stop the next SELL cycle.
+        try:
+            with closing(connect(root)) as db, db:
+                db.execute("INSERT INTO worker_diagnostics(role,at,status,details) VALUES (?,?,?,?)",
+                           (role, at, status, encode(diagnostics)))
+                db.execute("DELETE FROM worker_diagnostics WHERE id NOT IN "
+                           "(SELECT id FROM worker_diagnostics ORDER BY id DESC LIMIT ?)",
+                           (MAX_RECORDS,))
+            result["diagnostics_recorded"] = True
+        except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            from .failure_diagnostics import exception_details
+            result["diagnostics_recorded"] = False
+            result["diagnostic_failure"] = exception_details(exc, "DIAGNOSTIC_HISTORY")
+    return result
 
 
 def _last_json(output):
@@ -322,21 +345,27 @@ def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
     root = Path(root)
     command_name, _, timeout = ROLES[role]
     started = time.monotonic()
-    environment = _secret_environment(directory=secret_dir, root=root) if role in (
-        "scanner", "paper", "overnight") else dict(os.environ)
     status, code = "PROCESS_FAILED", 2
     content = None
+    result, stdout, stderr, failure = None, "", "", None
+    from .failure_diagnostics import exception_details, cycle_details, COLLECTIONS
+    stage = "CREDENTIAL_RESOLUTION"
     try:
+        environment = _secret_environment(directory=secret_dir, root=root) if role in (
+            "scanner", "paper", "overnight") else dict(os.environ)
         if role == "committee":
             if _committee_disabled(root):
                 return _record_disabled_committee(root, started)
         # Market-engine loads and verifies today's NIFTY 500 directly.
         # Never bootstrap the former broad NSE EQ master or use it as fallback.
+        stage = "CHILD_PROCESS"
         completed = runner([sys.executable, "-m", "india_trader", command_name, "once"],
                            cwd=root, env=environment, capture_output=True, text=True,
                            timeout=timeout, check=False)
         code = completed.returncode
-        result = _last_json(completed.stdout)
+        stdout, stderr = completed.stdout or "", completed.stderr or ""
+        stage = "CHILD_RESPONSE"
+        result = _last_json(stdout) or (_last_json(stderr) if code != 0 else None)
         raw_status = result.get("status") if result else None
         status = raw_status if isinstance(raw_status, str) and re.fullmatch(
             r"[A-Z][A-Z0-9_]{0,63}", raw_status) else "PROCESS_FAILED"
@@ -348,19 +377,49 @@ def run_cycle(root, role, runner=subprocess.run, secret_dir="/run/secrets"):
             status, code = "INVALID_RESPONSE", 2
         if code == 0 or role == "committee" and code == 1 and \
                 status == "AI_UNAVAILABLE_NO_SELECTION":
+            stage = "STATE_VALIDATION"
             content = _checked_state(root, role)
             if content is None:
                 status, code = "STATE_MISSING", 2
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         status, code = "TIMEOUT", 2
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+        failure = exception_details(exc, stage)
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        failure = exception_details(exc, stage)
         if status != "UNIVERSE_UNAVAILABLE":
             status, code = "STATE_OR_PROCESS_ERROR", 2
     elapsed = round((time.monotonic() - started) * 1000)
-    recorded = _record(root, role, status, code, elapsed, content)
+    strategies = result.get("strategies") if isinstance(result, dict) else None
+    strategies = strategies if isinstance(strategies, list) else []
+    issues = isinstance(result, dict) and (result.get("failure") or
+        any(result.get(key) for key in COLLECTIONS) or
+        any(isinstance(row, dict) and any(word in str(row.get("status", ""))
+            for word in ("ERROR", "FAILED", "BLOCKED", "UNAVAILABLE"))
+            for row in strategies))
+    diagnostic = cycle_details(result, stdout, stderr, failure=failure) if code != 0 or issues or failure else None
+    recorded = _record(root, role, status, code, elapsed, content, diagnostics=diagnostic)
     print(json.dumps({key: value for key, value in recorded.items()
                       if key != "state_sha256"}, separators=(",", ":")), flush=True)
     return recorded
+
+
+def failure_history(root, *, role=None, limit=20):
+    """Read bounded sanitized history; never restore state or trigger a worker."""
+    if role is not None and role not in ROLES or type(limit) is not int or not 1 <= limit <= 200:
+        raise DeploymentError("invalid failure-history filter")
+    query = "SELECT id,role,at,status,details FROM worker_diagnostics"
+    params = ()
+    if role is not None:
+        query += " WHERE role=?"
+        params = (role,)
+    with closing(connect(root)) as db:
+        rows = db.execute(query + " ORDER BY id DESC LIMIT ?", (*params, limit)).fetchall()
+    return {"paper_only": True, "orders_possible": False, "retention_days": 30,
+            "records": [{"id": identifier, "role": worker, "at": at, "status": state,
+                         "details": json.loads(details)}
+                        for identifier, worker, at, state, details in rows]}
 
 
 def status(root):
@@ -409,6 +468,9 @@ def main(argv=None):
     health.add_argument("role", choices=("database", "backend", "notifications",
                                          "orchestrator", *ROLES))
     commands.add_parser("status")
+    failures = commands.add_parser("failures", help="read sanitized worker failure history")
+    failures.add_argument("--role", choices=tuple(ROLES))
+    failures.add_argument("--limit", type=int, default=20)
     backup = commands.add_parser("backup")
     backup.add_argument("--out", required=True)
     backup.add_argument("--workers-stopped", action="store_true", required=True)
@@ -529,6 +591,9 @@ def main(argv=None):
             else:
                 worker_health(root, args.role)
             print("healthy")
+            return 0
+        if args.command == "failures":
+            print(json.dumps(failure_history(root, role=args.role, limit=args.limit), sort_keys=True))
             return 0
         if args.command == "status":
             from .orchestrator import health as orchestrator_health

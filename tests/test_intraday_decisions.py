@@ -62,6 +62,7 @@ class DecisionAuditTests(unittest.TestCase):
         from unittest.mock import MagicMock
         from india_trader.intraday_orb_execution import entry_one
         from india_trader.orb_gemini import PROFILE
+        from tests.test_orb_gemini_stage4 import five_bars
         from tests.test_orb_gemini_stage4_broker_ledger import ledger, quote, AT, SOURCE, TICKER, settings as broker_settings, BrokerPaperLedgerRegressions
         for outcome in ("FILLED", "PARTIAL", "PENDING", "CANCELLED", "REAL_FILLED"):
             with self.subTest(outcome=outcome), ExitStack() as stack:
@@ -87,7 +88,8 @@ class DecisionAuditTests(unittest.TestCase):
                             "or_low": 100, "session_open_price": 101, "stop_inr": 100.5,
                             "atr14_5m": .55, "signal_close": 101.5,
                             "at": AT.replace(minute=30).isoformat(),
-                            "expires_at": raw["expires_at"]}
+                            "expires_at": raw["expires_at"],
+                            "volume_multiple": 1.6, "strategy_version": PROFILE}
                 broker = MagicMock()
                 broker.position.return_value = None
                 broker.pending.return_value = []
@@ -108,7 +110,7 @@ class DecisionAuditTests(unittest.TestCase):
                     broker.fill.side_effect = real_broker.fill
                 stack.enter_context(patch.object(lifecycle, "_broker", return_value=broker))
                 stack.enter_context(patch.object(lifecycle.manager, "fetch_candles", return_value={
-                    "provider": "UPSTOX", "entry_ready": True, "bars": []}))
+                    "provider": "UPSTOX", "entry_ready": True, "bars": five_bars()}))
                 prefix = "india_trader.intraday_orb_execution."
                 for name, value in (("_root", self.root), ("_selected", (watch, selected)),
                         ("_approved_quote", {}), ("_market_index", {"provider": "UPSTOX", "at": AT.isoformat(), "price": 1000, "official_previous_close": 1010}),
@@ -132,6 +134,10 @@ class DecisionAuditTests(unittest.TestCase):
                 self.assertEqual(rows[0]["status"], expected_status, repr((rows, report, broker.mock_calls)))
                 self.assertEqual(rows[0]["order_id"], state["orders"][0]["id"])
                 self.assertEqual(rows[0]["strategy_version"], PROFILE)
+                from india_trader.orb_signal_evidence import load as load_source
+                archived = load_source(self.root, AT.date(), rows[0]["orb_execution_evidence_sha256"])
+                self.assertEqual(archived["ticker"], TICKER)
+                self.assertTrue(archived["bars"])
                 if outcome in ("FILLED", "PARTIAL", "REAL_FILLED"):
                     self.assertEqual(rows[0]["fill_quantity"], 10 if outcome == "PARTIAL" else 100)
                     self.assertEqual(report["entry_wait"], [])

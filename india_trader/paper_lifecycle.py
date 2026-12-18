@@ -6,6 +6,8 @@ manager and a local simulated broker. Exits never call AI.
 """
 from __future__ import annotations
 
+from .failure_diagnostics import exception_details
+
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta
@@ -530,6 +532,8 @@ class PaperLifecycle:
             observed_at = snap["verified_at"]
         except (FeedUnavailable, LifecycleError, ValueError, TypeError,
                 KeyError, IndexError, OSError) as exc:
+            snapshot_failure = exception_details(exc, "PROTECTIVE_SNAPSHOT")
+            fallback_failure = None
             # Fresh broker quotes may establish protective intent while candles
             # are missing. Never simulate a fill without completed bar evidence.
             try:
@@ -594,13 +598,15 @@ class PaperLifecycle:
                     report["exit_unfilled"].append({
                         "ticker": ticker,
                         "remaining_quantity": order["quantity"] - order["filled_quantity"],
-                        "reason": "CANDLE_DATA_UNAVAILABLE_PROTECTION_PENDING"})
+                        "reason": "CANDLE_DATA_UNAVAILABLE_PROTECTION_PENDING",
+                        "failure": snapshot_failure})
                     return
             except (FeedUnavailable, LifecycleError, ValueError, TypeError,
-                    KeyError, IndexError, OSError):
-                pass
+                    KeyError, IndexError, OSError) as fallback:
+                fallback_failure = exception_details(fallback, "PROTECTIVE_QUOTE_FALLBACK")
             report["exit_data_unavailable"].append({
-                "ticker": ticker, "reason": type(exc).__name__})
+                "ticker": ticker, "reason": type(exc).__name__,
+                "failure": snapshot_failure, "fallback_failure": fallback_failure})
             pending = broker.pending(ticker, "SELL")
             if pending:
                 report["exit_unfilled"].append({
@@ -667,7 +673,7 @@ class PaperLifecycle:
         except ValueError as exc:
             report["exit_data_unavailable"].append({
                 "ticker": ticker, "reason": "FILL_EVIDENCE_INVALID",
-                "details": str(exc)[:120]})
+                "failure": exception_details(exc, "PROTECTIVE_FILL")})
             return
         if filled:
             report["fills"].append(filled)
@@ -1324,7 +1330,9 @@ def main(argv=None):
         return 0
     except (LifecycleError, RiskError, AccountingError, OSError, ValueError,
             TypeError, KeyError) as exc:
-        print("paper-lifecycle: " + str(exc), file=sys.stderr)
+        print(json.dumps({"status": "PROCESS_FAILED", "mode": "PAPER_ONLY",
+                          "paper_only": True, "orders_possible": False,
+                          "failure": exception_details(exc, "PROTECTIVE_EXIT")}), file=sys.stderr)
         return 2
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from .strategy_contracts import FIELDS as CONTRACT_FIELDS, FEE_MARKER
@@ -16,7 +17,8 @@ AUDIT_FIELDS = frozenset((
     "replay_stop_share sector available_cash_inr risk_reasons order_id "
     "fill_quantity attempts strategy_id strategy_version risk_policy_version "
     "cost_policy_version exit_policy_version contract_schema_version "
-    "stage5_execution_fee_policy"
+    "stage5_execution_fee_policy orb_scanner_evidence_sha256 orb_execution_evidence_sha256 "
+    "orb_mismatch_fields"
 ).split())
 CONTRACT_FIELDS = frozenset((*CONTRACT_FIELDS, "contract_schema_version"))
 FIELDS = AUDIT_FIELDS | CONTRACT_FIELDS | frozenset((
@@ -46,12 +48,27 @@ def path_for(state_path):
     return Path(state_path).with_name("paper-decisions.jsonl")
 
 
+def _valid_orb_evidence(record):
+    for key in ("orb_scanner_evidence_sha256", "orb_execution_evidence_sha256"):
+        if key in record and (not isinstance(record[key], str) or
+                              not re.fullmatch(r"[a-f0-9]{64}", record[key])):
+            return False
+    if "orb_mismatch_fields" in record:
+        fields = record["orb_mismatch_fields"]
+        allowed = {"trigger_at", "opening_range_high", "opening_range_low",
+                   "session_open_price", "initial_stop_inr"}
+        if (not isinstance(fields, list) or len(fields) > len(allowed) or
+                any(not isinstance(field, str) or field not in allowed for field in fields)):
+            return False
+    return True
+
+
 def append(path, record):
     if not isinstance(record, dict) or set(record) - FIELDS or not all(
             isinstance(record.get(key), str) and 0 < len(record[key]) <= limit
             for key, limit in (("signal_id", 150), ("ticker", 40),
                                ("processed_at", 40), ("stage", 40),
-                               ("status", 40), ("reason", 120))) or not _valid_contract(record):
+                               ("status", 40), ("reason", 120))) or not _valid_contract(record) or not _valid_orb_evidence(record):
         raise ValueError("invalid intraday decision record")
     raw = json.dumps(record, sort_keys=True, allow_nan=False, separators=(",", ":"))
     if len(raw.encode("utf-8")) > 4096:
@@ -85,7 +102,7 @@ def recent(path, limit=200):
         try:
             row = json.loads(line)
             if (isinstance(row, dict) and not set(row) - FIELDS and
-                    _valid_contract(row)):
+                    _valid_contract(row) and _valid_orb_evidence(row)):
                 rows.append(row)
         except (ValueError, TypeError):
             continue

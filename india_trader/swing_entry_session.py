@@ -21,6 +21,184 @@ END_OF_SESSION = "15:30"
 MAX_ENTRY_SPREAD_PCT = Decimal("0.5")  # Execution-quality gate; not a Swing signal rule.
 
 
+# Diagnostics contain source-owned codes only, never exception messages,
+# provider response bodies, URLs or credential values.
+_ENTRY_SOURCE_CODES = frozenset((
+    'ATR14_REQUIRES_FIFTEEN_COMPLETED_SESSIONS',
+    'ATR14_UNAVAILABLE',
+    'BREAKOUT_CLOSE_NOT_UPPER_30_PERCENT',
+    'BREAKOUT_RELATIVE_VOLUME_LT_1_3',
+    'CIRCUIT_120_SESSION_PROOF_REQUIRED',
+    'CORPORATE_ACTION_EVENT_UNVERIFIED',
+    'CURRENT_OFFICIAL_NIFTY500_INDUSTRIES_UNAVAILABLE',
+    'DATED_EXCHANGE_ELIGIBILITY_EVIDENCE_UNAVAILABLE',
+    'DONCHIAN_ELIGIBILITY_SCHEMA_INVALID',
+    'ELIGIBILITY_AUDIT_OVERSIZED',
+    'ELIGIBILITY_AUDIT_SOURCES_MISSING',
+    'ELIGIBILITY_AUDIT_SYMLINK',
+    'ELIGIBILITY_MEMBERSHIP_FINGERPRINT_MISMATCH',
+    'ELIGIBILITY_NOT_FINAL_OR_FUTURE_DATED',
+    'ELIGIBILITY_RECOVERY_SYMLINK',
+    'ELIGIBILITY_STOCK_RECORDS_INVALID',
+    'EXCHANGE_ELIGIBILITY_DATE_UNVERIFIED',
+    'EXCHANGE_OR_CORPORATE_EVENT_EVIDENCE_UNAVAILABLE',
+    'FULL_OFFICIAL_NIFTY500_UNIVERSE_REQUIRED',
+    'INCOMPLETE_EVENT_UNIVERSE',
+    'INDEX_CHANGED_DURING_SECTOR_REFRESH',
+    'INVALID_ELIGIBILITY_DATE',
+    'INVALID_ELIGIBILITY_MEMBERSHIP_DIGEST',
+    'INVALID_ELIGIBILITY_SNAPSHOT_SCHEMA',
+    'INVALID_INDIAVIX_BROKER_HISTORY',
+    'INVALID_SWING_EQUITY',
+    'INVALID_SWING_REPORT_CAP',
+    'INVALID_VERSIONED_HOLDINGS',
+    'MEDIAN_TURNOVER_BELOW_25_CRORE',
+    'MOMENTUM_VOLATILITY_ZERO',
+    'NAIVE_ELIGIBILITY_AUDIT_TIME',
+    'NAIVE_EVENT_CLOCK',
+    'NIFTY500_CURRENT_MEMBERSHIP_UNAVAILABLE',
+    'NIFTY500_INDUSTRY_CACHE_SYMLINK',
+    'NIFTY500_INDUSTRY_CLASSIFICATION_INVALID',
+    'NIFTY500_INDUSTRY_COVERAGE_INCOMPLETE',
+    'NIFTY500_INDUSTRY_CSV_INVALID',
+    'NIFTY500_OFFICIAL_INDUSTRY_COLUMN_UNAVAILABLE',
+    'NIFTY500_SOURCE_NOT_UPSTOX',
+    'NONFINITE_SWING_RANK',
+    'NO_FRESH_DONCHIAN_BREAKOUT',
+    'NSE_120_SESSION_CIRCUIT_EXCLUSION',
+    'NSE_EARNINGS_OR_EX_ACTION_BLACKOUT_UNVERIFIED',
+    'NSE_ENTRY_DATE_INVALID',
+    'NSE_EVENT_CAPITAL_EVENT_MALFORMED',
+    'NSE_EVENT_CAPITAL_EVENT_SCHEMA_INVALID',
+    'NSE_EVENT_CORPORATE_ACTIONS_UNVERIFIED',
+    'NSE_EVENT_DATE_UNVERIFIED',
+    'NSE_EVENT_FEED_UNAVAILABLE',
+    'NSE_EVENT_JSON_INVALID',
+    'NSE_EVENT_MARKET_COVERAGE_UNVERIFIED',
+    'NSE_EVENT_OUTSIDE_REQUEST_WINDOW',
+    'NSE_EVENT_PURPOSE_UNVERIFIED',
+    'NSE_EVENT_REQUEST_INVALID',
+    'NSE_EVENT_ROW_MALFORMED',
+    'NSE_EVENT_SOURCE_OR_SIZE_UNVERIFIED',
+    'NSE_EVENT_SYMBOL_UNVERIFIED',
+    'NSE_FUTURE_SESSION_HOLIDAYS_UNVERIFIED',
+    'NSE_FUTURE_TRADING_SESSIONS_UNAVAILABLE',
+    'NSE_SURVEILLANCE_EXCLUSION',
+    'PRICE_OR_STOCK_TREND_EXCLUSION',
+    'PRIOR_SESSION_ALREADY_BROKEN_OUT',
+    'SECTOR_MAPPING_REQUIRED',
+    'SWING_2ATR_STOP_DISTANCE_GT_10_PERCENT',
+    'SWING_BENCHMARK_OR_VIX_BLOCKS_ENTRY',
+    'SWING_DRAWDOWN_PAUSED',
+    'SWING_EVENT_MEMBERSHIP_OR_DATE_INVALID',
+    'SWING_EVENT_PROOF_INVALID',
+    'SWING_EVENT_PROOF_STALE',
+    'SWING_EVENT_PROOF_TIMESTAMP_INVALID',
+    'SWING_EVENT_PROVENANCE_INVALID',
+    'SWING_EVENT_TICKER_PROOF_UNAVAILABLE',
+    'VIX_SOURCE_NOT_UPSTOX',
+    'WRONG_EOD_EVENT_DATE',
+))
+
+
+def _prerequisite_failure(stage, exc):
+    from .market_data_manager import _category
+    import traceback
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else None
+    result = {
+        "status": "DONCHIAN_ENTRY_PREREQUISITE_UNAVAILABLE",
+        "failure_stage": stage, "verified": False,
+        "reason": code if code in _ENTRY_SOURCE_CODES else stage + "_" + _category(exc),
+        "error_category": type(exc).__name__,
+        "locations": [{"module": frame.filename.replace("\\", "/").rsplit("/", 1)[-1],
+                       "function": frame.name, "line": frame.lineno}
+                      for frame in traceback.extract_tb(exc.__traceback__)[-3:]],
+    }
+    attempts = getattr(exc, "attempts", None)
+    if isinstance(attempts, list):
+        providers = {"UPSTOX", "FYERS", "NSE", "YAHOO", "NSE+YAHOO"}
+        statuses = {"FAILED", "NOT_CONFIGURED", "UNAVAILABLE", "NEEDS_OLDER_HISTORY",
+                    "NOT_SUPPORTED_FOR_BSE", "OVERLAP_UNVERIFIED"}
+        reasons = {"AUTH", "RATE_LIMIT", "OUTAGE", "HTTP_ERROR", "INVALID_DATA",
+                   "UNAVAILABLE", "MARKET_STATUS_OR_FEED_UNAVAILABLE"}
+        result["provider_attempts"] = [
+            {key: value for key, value in attempt.items()
+             if key in ("source", "status", "reason") and isinstance(value, str)
+             and value in {"source": providers, "status": statuses, "reason": reasons}[key]}
+            for attempt in attempts[:4] if isinstance(attempt, dict)]
+    return result
+
+
+def _record_entry_validation(batch, outcome, now):
+    """Keep bounded diagnostics with the original batch, including after expiry."""
+    row = {"at": now.isoformat(), **outcome}
+    history = batch.get("entry_validation_history")
+    history = history if isinstance(history, list) else []
+    # Fold repeated worker attempts without erasing their first timestamp.
+    previous = next((item for item in reversed(history) if isinstance(item, dict)
+                     and item.get("ticker") == row.get("ticker")), None)
+    keys = ("status", "failure_stage", "reason", "verified", "error_category",
+            "provider_attempts", "locations")
+    if previous is not None and all(previous.get(k) == row.get(k) for k in keys):
+        previous["last_seen_at"] = now.isoformat()
+        previous["observations"] = min(int(previous.get("observations", 1)) + 1, 1_000_000)
+    else:
+        history.append(row)
+    batch["entry_validation_history"] = history[-16:]
+
+
+def _donchian_prerequisites(account_root, state, batch, manager, now):
+    """Refresh BUY evidence; return its actual failed step without touching orders."""
+    from .swing_donchian import benchmark_regime
+    from .positional_eligibility import load as load_eligibility
+    from .nifty500_universe import current_nifty500_master
+    from .swing_nse_events import collect as collect_scheduled, check as check_scheduled
+    stage = "SOURCE_DATE"
+    try:
+        prior_day = _date(batch["source_date"])
+        stage = "NIFTY500_HISTORY"
+        index_doc = manager.fetch_daily_history("^NIFTY500", prior_day)
+        if index_doc.get("provider") != "UPSTOX":
+            raise ValueError("NIFTY500_SOURCE_NOT_UPSTOX")
+        stage = "VIX_HISTORY"
+        vix_doc = manager.fetch_daily_history("^INDIAVIX", prior_day)
+        if vix_doc.get("provider") != "UPSTOX":
+            raise ValueError("VIX_SOURCE_NOT_UPSTOX")
+        stage = "BENCHMARK_REGIME"
+        if benchmark_regime(index_doc["bars"], vix_doc["bars"], prior_day)["state"] != "RISK-ON":
+            return {}, {"status": "SWING_BENCHMARK_OR_VIX_BLOCKS_ENTRY",
+                        "failure_stage": stage, "reason": "RISK_OFF", "verified": True}
+        stage = "NIFTY500_MEMBERSHIP"
+        master = current_nifty500_master(account_root, now=now)
+        stage = "DATED_ELIGIBILITY"
+        flags = load_eligibility(account_root, prior_day, master, now=now)
+        if not isinstance(flags, dict):
+            raise ValueError("DONCHIAN_ELIGIBILITY_SCHEMA_INVALID")
+        stage = "NSE_SCHEDULED_EVENTS"
+        def validate(events):
+            if events.get("as_of") != prior_day.isoformat():
+                raise ValueError("WRONG_EOD_EVENT_DATE")
+            if set(events.get("stocks", {})) != set(master):
+                raise ValueError("INCOMPLETE_EVENT_UNIVERSE")
+            check_scheduled(events, sorted(master)[0], now.date(),
+                            max_age_seconds=300, now=now)
+        events = state.get("swing_event_proof")
+        try:
+            validate(events)
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+            events = collect_scheduled(account_root, prior_day, sorted(master),
+                                       entry_day=now.date(), now=now)
+            validate(events)
+        state["swing_event_proof"] = events
+        stage = "DRAWDOWN"
+        if state.get("swing_drawdown_paused") is True:
+            return {}, {"status": "SWING_DRAWDOWN_PAUSED", "failure_stage": stage,
+                        "reason": "SWING_DRAWDOWN_PAUSED", "verified": True}
+        return flags, None
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError) as exc:
+        return {}, _prerequisite_failure(stage, exc)
+
+
 def _application_root(ledger_path):
     """Return the root of the isolated overnight paper ledger."""
     return ledger_path.parents[4]
@@ -202,46 +380,17 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                      "WAIT_DONCHIAN_09_20" if now.time().hour == 9 and
                      now.time().minute < 20 else
                      "DONCHIAN_ENTRY_WINDOW_CLOSED"}]
-        from .swing_donchian import benchmark_regime
-        from .positional_eligibility import load as load_eligibility
-        from .nifty500_universe import current_nifty500_master
-        try:
-            prior_day = _date(batch["source_date"])
-            index_doc = manager.fetch_daily_history("^NIFTY500", prior_day)
-            vix_doc = manager.fetch_daily_history("^INDIAVIX", prior_day)
-            if (index_doc.get("provider") != "UPSTOX" or
-                    vix_doc.get("provider") != "UPSTOX" or
-                    benchmark_regime(index_doc["bars"], vix_doc["bars"],
-                                     prior_day)["state"] != "RISK-ON"):
-                raise OvernightError("SWING_BENCHMARK_OR_VIX_BLOCKS_ENTRY")
-            master = current_nifty500_master(account_root, now=now)
-            fresh_flags = load_eligibility(
-                account_root, prior_day, master, now=now)
-            from .swing_nse_events import (
-                collect as collect_scheduled, check as check_scheduled)
-            # Board/earnings events reported after the monthly EOD research
-            # must be re-queried by morning. Cache only a fully sourced,
-            # strictly bounded 5-minute snapshot; unavailable NSE evidence
-            # immediately blocks new BUYs instead of widening eligibility.
-            cached_events = state.get("swing_event_proof")
-            try:
-                if cached_events.get("as_of") != prior_day.isoformat():
-                    raise ValueError("WRONG_EOD_EVENT_DATE")
-                if set(cached_events.get("stocks", {})) != set(master):
-                    raise ValueError("INCOMPLETE_EVENT_UNIVERSE")
-                check_scheduled(cached_events, sorted(master)[0],
-                                now.date(), max_age_seconds=300, now=now)
-                fresh_events = cached_events
-            except (ValueError, TypeError, AttributeError):
-                fresh_events = collect_scheduled(
-                    account_root, prior_day, sorted(master),
-                    entry_day=now.date(), now=now)
-            state["swing_event_proof"] = fresh_events
-            if state.get("swing_drawdown_paused") is True:
-                raise OvernightError("SWING_DRAWDOWN_PAUSED")
-            fresh_verified = True
-        except (ValueError, OSError, TypeError, KeyError, AttributeError):
-            fresh_verified, fresh_flags = False, {}
+        fresh_flags, failure = _donchian_prerequisites(
+            account_root, state, batch, manager, now)
+        if failure is not None:
+            for item in batch["actions"]:
+                outcome = {"batch_id": batch["id"], "ticker": item["ticker"], **failure}
+                _record_entry_validation(batch, outcome, now)
+                outcomes.append(outcome)
+            # No stale cached event proof may mask an earlier source failure.
+            return outcomes
+        _record_entry_validation(batch, {
+            "status": "DONCHIAN_ENTRY_PREREQUISITES_VERIFIED", "verified": True}, now)
     for item in batch["actions"]:
         ticker = item["ticker"]
         identifier = "SWINGE|" + batch["id"] + "|" + ticker
@@ -252,8 +401,12 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                 event_clear, event_blackout = check_scheduled(
                     state.get("swing_event_proof"), ticker, now.date(),
                     max_age_seconds=300, now=now)
-            except ValueError:
-                event_clear, event_blackout = False, []
+            except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
+                outcome = {"ticker": ticker, **_prerequisite_failure("STOCK_EVENT_PROOF", exc)}
+                outcome["status"] = "DONCHIAN_EVENT_EVIDENCE_UNAVAILABLE"
+                _record_entry_validation(batch, outcome, now)
+                outcomes.append(outcome)
+                continue
             if not event_clear:
                 outstanding = next((
                     p for p in broker.pending(ticker, "BUY")
@@ -263,11 +416,14 @@ def process(root, state, broker, manager, now, real_clock, quote_loader, bar_loa
                         outstanding, real_clock().astimezone(IST),
                         "NSE_EARNINGS_OR_EX_ACTION_ENTRY_BLACKOUT")
                     _save(root, state)
-                outcomes.append({"ticker": ticker,
-                                 "status": "NSE_EARNINGS_OR_EX_ACTION_BLOCKS_BUY",
-                                 "verified": bool(event_blackout)})
+                outcome = {"ticker": ticker,
+                           "status": "NSE_EARNINGS_OR_EX_ACTION_BLOCKS_BUY",
+                           "failure_stage": "STOCK_EVENT_PROOF",
+                           "reason": "VERIFIED_NSE_EVENT_BLACKOUT", "verified": True}
+                _record_entry_validation(batch, outcome, now)
+                outcomes.append(outcome)
                 continue
-            if (not fresh_verified or not isinstance(audit, dict) or
+            if (not isinstance(audit, dict) or
                     audit.get("surveillance_verified") is not True or
                     audit.get("circuit_history_verified") is not True or
                     audit.get("adjusted_prices_verified") is not True or

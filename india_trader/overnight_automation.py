@@ -20,6 +20,8 @@ from .paper_portfolios import _atomic_bytes
 from . import swing_scan, positional_scan
 
 
+from .failure_diagnostics import exception_details
+
 ROOT_STATE="trader/state/overnight-automation.json"
 REPORT_DIR="trader/state/overnight/research"
 STRATEGIES=("swing","positional")
@@ -141,7 +143,8 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
                 except (ValueError, OSError, KeyError, TypeError) as exc:
                     details.append({"strategy": strategy,
                                     "status": "EOD_RISK_CHECK_FAILED",
-                                    "error_category": type(exc).__name__})
+                                    "error_category": type(exc).__name__,
+                                    "failure": exception_details(exc, "EOD_RISK_CHECK")})
                     continue
             if not completed:
                 details.append({"strategy":strategy,"status":"WAIT_FOR_FINAL_EOD"})
@@ -300,7 +303,8 @@ def once(root,*,now=None,settings=None,manager=None,history_fetcher=None,
             except Exception as exc:
                 # No credentials/error text in this persistent status or UI.
                 details.append({"strategy":strategy,"status":"EOD_ERROR",
-                                "error_category":type(exc).__name__})
+                                "error_category":type(exc).__name__,
+                                "failure": exception_details(exc, "EOD_SCAN")})
         status="OVERNIGHT_CYCLE_OK"
         if any(d["status"] in ("SETTLEMENT_BLOCKED","MONITOR_DATA_BLOCKED","EOD_ERROR",
                                "SCREEN_STALE_EOD","SCREEN_NOT_ELIGIBLE",
@@ -335,6 +339,8 @@ def main(argv=None):
     except (OSError,ValueError,TypeError,KeyError) as exc:
         print(json.dumps({"status":"OVERNIGHT_CYCLE_FAILED",
                           "reason":type(exc).__name__,
+                          "failure": exception_details(exc, "OVERNIGHT_CYCLE"),
+                          "paper_only":True, "mode":"PAPER_ONLY",
                           "orders_possible":False},sort_keys=True))
         return 2
 

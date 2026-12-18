@@ -414,7 +414,10 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
                 len(p["sector"].strip()) < 2):
             raise ORBGeminiError("ORB_EXISTING_HOLDING_SECTOR_UNVERIFIED")
         names.add(name)
-        sectors.add(p["sector"])
+        # A continuation fill consumes the same ticker/sector slot as its
+        # existing holding. Only other holdings can conflict by sector.
+        if name != order["ticker"]:
+            sectors.add(p["sector"])
         mark = marks.get(name)
         if not isinstance(mark, dict):
             raise ORBGeminiError("ORB_MARK_MISSING")
@@ -446,6 +449,8 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
             if (p.get("strategy_version") != PROFILE or
                     p.get("signal_id") != order.get("signal_id")):
                 raise ORBGeminiError("ORB_CROSS_PROFILE_PARTIAL_FILL")
+            if p["sector"] != order["sector"]:
+                raise ORBGeminiError("ORB_PARTIAL_FILL_SECTOR_MISMATCH")
             own_value += value
     pending = [o for o in state["orders"] if o.get("side") == "BUY"
                and o.get("status") in ("PENDING", "PARTIAL")
@@ -461,10 +466,8 @@ def risk_room(state, order, now, price, fee_budget=0, *, cost_schedule=None):
            o.get("submitted_at", "")[:10] == day and
            o["id"] != order["id"] for o in state["orders"]):
         return 0, "ORB_ONE_BUY_PER_TICKER_DAY"
-    existing_sectors = {p.get("sector") for p in holdings
-                        if p["ticker"] != order["ticker"]} | sectors
     if (len(names | {order["ticker"]}) > MAX_SLOTS or
-            order["sector"] in existing_sectors or
+            order["sector"] in sectors or
             not isinstance(order.get("sector"), str) or
             len(order["sector"].strip()) < 2):
         return 0, "ORB_SLOT_OR_ONE_SECTOR_RULE"

@@ -12,6 +12,7 @@ import math
 
 from .auto_paper_broker import money, dec
 from .core import IST, DataError
+from .failure_diagnostics import exception_details
 from .entry_control import read_control, control_path
 from .orb_gemini import (
     PROFILE, ORBGeminiError, first_signal, entry_quote,
@@ -87,6 +88,8 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
     ticker = clean["ticker"]
     broker = lifecycle._broker(state)
     root = _root(lifecycle)
+    audit_context = {}
+    current = now
     try:
         if state.get("active_strategy_version") != PROFILE:
             raise ORBGeminiError("ORB_GEMINI_PROFILE_NOT_ACTIVE")
@@ -111,6 +114,12 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
                 lifecycle.cfg["_risk"]["max_orders_per_day"]):
             raise ORBGeminiError("ORB_DAILY_ORDER_COUNT_LIMIT")
         watch, selected = _selected(lifecycle, now, clean, raw)
+        from .orb_signal_evidence import (
+            verify_scanner, differences, snapshot as evidence_snapshot,
+            save as save_evidence, fresh_source)
+        original = verify_scanner(root, raw)
+        if original is not None:
+            audit_context["orb_scanner_evidence_sha256"] = raw["orb_scanner_evidence_sha256"]
         from .swing_nse_events import (
             collect as collect_events, check as check_events)
         members = current_nifty500_master(root, now=now)
@@ -143,6 +152,16 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         # The risk-permission is held in the candidate paper ledger for
         # final atomic fill revalidation. Blackout failures block BUY only.
         state["orb_gemini_macro_proof"] = macro
+        # Fetch the longer history before obtaining the final fresh quote.
+        # Holding an approved quote across another historical request can age
+        # it out even when the stream itself is healthy.
+        lifecycle.manager.now = None if clock_fn is not None else now
+        five = lifecycle.manager.fetch_candles(
+            ticker, "5d", interval=5,
+            require_entry_ready=True, allow_yahoo=False)
+        if five.get("provider") not in ("UPSTOX", "FYERS") or (
+                five.get("entry_ready") is not True):
+            raise ORBGeminiError("ORB_ATR_PROVIDER_NOT_VERIFIED")
         snap = _verified_snapshot(
             lifecycle.manager, ticker, now,
             max_quote_age=min(10, lifecycle.cfg["max_quote_age_seconds"]),
@@ -151,24 +170,31 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         _approved_quote(lifecycle, current, clean, snap["quote"])
         if current >= _stamp(raw["expires_at"]):
             raise ORBGeminiError("ORB_SIGNAL_NEXT_BAR_EXPIRED")
-        five = lifecycle.manager.fetch_candles(
-            ticker, "5d", interval=5,
-            require_entry_ready=True, allow_yahoo=False)
-        if five.get("provider") not in ("UPSTOX", "FYERS") or (
-                five.get("entry_ready") is not True):
-            raise ORBGeminiError("ORB_ATR_PROVIDER_NOT_VERIFIED")
+        # All data/context requests must finish before the decision clock is
+        # fixed. Replay calls retain their explicit point-in-time clock.
+        after_history = (clock_fn() if clock_fn is not None else current).astimezone(IST)
+        if after_history < current:
+            raise ORBGeminiError("ORB_EVIDENCE_CLOCK_MOVED_BACKWARDS")
+        current = after_history
+        if current >= _stamp(raw["expires_at"]):
+            raise ORBGeminiError("ORB_SIGNAL_NEXT_BAR_EXPIRED")
+        _approved_quote(lifecycle, current, clean, snap["quote"])
         proof = current_window(current.date(), root=root, now=current)
-        expected = first_signal(
-            five["bars"], current,
-            session_normal=isinstance(proof, dict) and
-            proof.get("kind") == "NORMAL")
-        if (_stamp(expected["trigger_at"]) != _stamp(raw["trigger_at"]) or
-                dec(expected["or_high"]) != dec(raw["opening_range_high"]) or
-                dec(expected["or_low"]) != dec(raw["opening_range_low"]) or
-                dec(expected["session_open_price"]) !=
-                dec(raw["session_open_price"]) or
-                abs(dec(expected["stop_inr"]) - dec(raw["initial_stop_inr"])) >
-                Decimal(".01")):
+        try:
+            fresh_source(five, current)
+            expected = first_signal(
+                five["bars"], current,
+                session_normal=isinstance(proof, dict) and proof.get("kind") == "NORMAL")
+        except ORBGeminiError:
+            audit_context["orb_execution_evidence_sha256"] = save_evidence(
+                root, evidence_snapshot(ticker, five, current,
+                                        error_code="ORB_FINAL_SOURCE_REJECTED"))
+            raise
+        audit_context["orb_execution_evidence_sha256"] = save_evidence(
+            root, evidence_snapshot(ticker, five, current, signal=expected))
+        changed = differences(expected, raw)
+        if changed:
+            audit_context["orb_mismatch_fields"] = changed
             raise ORBGeminiError("ORB_FINAL_FIRST_QUALIFIED_BAR_CHANGED")
         signal_at = _stamp(raw["trigger_at"])
         if not 0 <= (current-signal_at).total_seconds() < 300:
@@ -297,12 +323,12 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
                 "BUY_PENDING", pending)
         _save(lifecycle.state_path, state)
         lifecycle._record_decision(
-            raw, now, "GEMINI_ORB", decision_status, decision_reason,
+            raw, fill_at, "GEMINI_ORB", decision_status, decision_reason,
             # The existing journal/dashboard contract uses fill_quantity.
             # Detailed order status, risk cap and source date remain on the
             # authoritative order referenced by order_id, not extra fields
             # rejected by the bounded decision-history reader.
-            order_id=order["id"],
+            order_id=order["id"], **audit_context,
             **({"fill_quantity": simulated["quantity"]} if simulated else {}))
     except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
         safe_data_codes = {
@@ -314,9 +340,17 @@ def entry_one(lifecycle, state, clean, raw, now, report, *, clock_fn=None):
         reason = (str(exc) if isinstance(exc, ORBGeminiError) or
                   isinstance(exc, DataError) and str(exc) in safe_data_codes
                   else type(exc).__name__)
-        report["entry_wait"].append({"ticker": ticker, "reason": reason})
+        if reason == "ORB_FINAL_FIRST_QUALIFIED_BAR_CHANGED" and audit_context.get("orb_mismatch_fields"):
+            reason += ": " + audit_context["orb_mismatch_fields"][0].upper()
+        report["entry_wait"].append({"ticker": ticker, "reason": reason, **audit_context,
+            "failure": exception_details(exc, "ORB_SOURCE_REVALIDATION")})
+        if audit_context:
+            report.setdefault("orb_revalidation", []).append({
+                "ticker": ticker, **audit_context,
+                "failure": exception_details(exc, "ORB_SOURCE_REVALIDATION")})
+        processed_at = (clock_fn() if clock_fn is not None else current).astimezone(IST)
         lifecycle._record_decision(
-            raw, now, "GEMINI_ORB", "ENTRY_BLOCKED", reason[:120])
+            raw, processed_at, "GEMINI_ORB", "ENTRY_BLOCKED", reason[:120], **audit_context)
 
 
 def _observed_cash_window(now, lifecycle):
@@ -415,13 +449,15 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
     observed = (clock_fn() if clock_fn is not None else now).astimezone(IST)
     quote, bar, bar_start = None, None, None
     five = []
+    snapshot_failure, fallback_failure = None, None
     try:
         snap = _verified_snapshot(
             lifecycle.manager, ticker, observed,
             lifecycle.cfg["max_quote_age_seconds"], clock_fn=clock_fn)
         quote, bar, bar_start = snap["quote"], snap["bar"], snap["bar_start"]
         observed = snap["verified_at"]
-    except (ValueError, TypeError, KeyError, IndexError, OSError):
+    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
+        snapshot_failure = exception_details(exc, "PROTECTIVE_SNAPSHOT")
         try:
             lifecycle.manager.now = None if clock_fn else now
             quote = lifecycle.manager.fetch_quote(
@@ -433,8 +469,11 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
                     quote.get("entry_ready") is not True or
                     not 0 <= (observed-when).total_seconds() <=
                         lifecycle.cfg["max_quote_age_seconds"]):
+                fallback_failure = {"stage": "PROTECTIVE_QUOTE_FALLBACK",
+                                    "reason": "PROTECTIVE_QUOTE_UNVERIFIED"}
                 quote = None
-        except (ValueError, TypeError, KeyError, OSError):
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            fallback_failure = exception_details(exc, "PROTECTIVE_QUOTE_FALLBACK")
             quote = None
     if quote is not None:
         state["last_marks"][ticker] = {
@@ -450,8 +489,11 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
             five = [r for r in _minutes(record["bars"], observed)
                     if r["at"].date() == observed.date() and
                     r["at"] >= _stamp(position["opened_at"])]
-        except (ValueError, TypeError, KeyError, OSError):
+        except (ValueError, TypeError, KeyError, OSError) as exc:
             five = []
+            report.setdefault("protection_data_gaps", []).append({
+                "ticker": ticker,
+                "failure": exception_details(exc, "PROTECTIVE_FIVE_MINUTE_BARS")})
         try:
             pending_fee_order = broker.pending(ticker, "SELL")
             theoretical_exit_fee = dec(anticipated_fees(
@@ -472,7 +514,10 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
             position["last_orb_r_multiple"] = trail["r_multiple"]
             position["orb_completed_low_proof_missing"] = (
                 trail["two_completed_five_min_lows_missing"])
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError) as exc:
+            report.setdefault("protection_data_gaps", []).append({
+                "ticker": ticker,
+                "failure": exception_details(exc, "PROTECTIVE_TRAILING")})
             # Even without a current completed 5m low, the previously
             # persisted stop and time-exit intent remain fully active.
             pass
@@ -501,7 +546,8 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
                     "time_exit_session_proof_missing": True})
             if quote is None:
                 report["exit_data_unavailable"].append({
-                    "ticker": ticker, "reason": "ORB_PROTECTIVE_QUOTE_UNAVAILABLE"})
+                    "ticker": ticker, "reason": "ORB_PROTECTIVE_QUOTE_UNAVAILABLE",
+                    "failure": snapshot_failure, "fallback_failure": fallback_failure})
             return
         for buy in broker.pending(ticker, "BUY"):
             broker.cancel(buy, observed, "ORB_GEMINI_PROTECTIVE_SELL_PRIORITY")
@@ -518,7 +564,8 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
     if quote is None or bar is None:
         report["exit_unfilled"].append({
             "ticker": ticker,
-            "reason": "PROTECTIVE_EXIT_PERSISTED_CANDLE_UNAVAILABLE"})
+            "reason": "PROTECTIVE_EXIT_PERSISTED_CANDLE_UNAVAILABLE",
+            "failure": snapshot_failure, "fallback_failure": fallback_failure})
         return
     try:
         filled = broker.fill(
@@ -533,5 +580,6 @@ def exit_one(lifecycle, state, position, now, report, *, clock_fn=None):
         _save(lifecycle.state_path, state)
     except ValueError as exc:
         report["exit_data_unavailable"].append({
-            "ticker": ticker, "reason": str(exc)[:120],
+            "ticker": ticker, "reason": "FILL_EVIDENCE_INVALID",
+            "failure": exception_details(exc, "PROTECTIVE_FILL"),
             "exit_intent_persisted": True})

@@ -987,7 +987,9 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
         # authorizes saving an inconsistent ledger or repeating an order.
         result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or result["pending_exits"]
                             or any(e.get("status") in ("DATA_UNAVAILABLE", "ENTRY_HALT",
-                                                      "EXECUTABLE_EVIDENCE_UNAVAILABLE")
+                                                      "EXECUTABLE_EVIDENCE_UNAVAILABLE",
+                                                      "DONCHIAN_ENTRY_PREREQUISITE_UNAVAILABLE",
+                                                      "DONCHIAN_EVENT_EVIDENCE_UNAVAILABLE")
                                    for e in result["entry_events"])
                             else "MONITOR_OK")
         prior_protection = state.get(strategy + "_protection") or {}

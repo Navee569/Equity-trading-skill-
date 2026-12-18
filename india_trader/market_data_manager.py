@@ -545,7 +545,7 @@ class MarketDataManager:
             self._nse_daily_index[end_day] = index
         return sorted(self._nse_daily_index[end_day].get(ticker, []), key=lambda row: row["date"])
 
-    def fetch_daily_history(self, ticker, end_day, *, allow_short_history=False):
+    def fetch_daily_history(self, ticker, end_day, *, allow_short_history=False, recover_nse=False):
         """Get strategy-length daily history in broker, NSE, Yahoo order."""
         from . import intraday_sources as source, swing_scan
         from .market_scanner import ScanError
@@ -604,6 +604,18 @@ class MarketDataManager:
                 attempts.append({"source": provider, "status": "FAILED", "reason": _category(exc),
                                  "validation_code": (str(exc) if re.fullmatch(
                                      r"[A-Z][A-Z0-9_]{1,100}", str(exc)) else None)})
+
+        if recover_nse and ticker.endswith(".NS") and ticker not in ("^NSEI", "^NIFTY500", "^INDIAVIX"):
+            try:
+                from .positional_evidence_recovery import verified_nse_history
+                recovered = verified_nse_history(self.root, ticker, end,
+                                                manager=self, now=_clock(self.now))
+                sufficient(recovered["bars"])
+                return {**recovered, "attempts": attempts}
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                from .failure_diagnostics import exception_details
+                attempts.append({"source": "NSE", "status": "FAILED", "reason": _category(exc),
+                                 "failure": exception_details(exc, "DAILY_HISTORY_RECOVERY")})
 
         nse_rows = []
         if ticker in ("^NSEI", "^NIFTY500", "^INDIAVIX"):

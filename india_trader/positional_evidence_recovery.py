@@ -14,7 +14,7 @@ import csv
 import io
 from functools import lru_cache
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 
 from .core import IST
@@ -308,20 +308,42 @@ def normalized_history_for_orb(ticker, rows, as_of, evidence, *, provider):
 
 
 
+def _archive_reference_path(root, value):
+    """Read portable relative proof references, including old Windows records.
+
+    Normalize separators only; never permit a drive, stream, traversal or
+    redirected path outside the existing eligibility evidence directory.
+    """
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_PATH_INVALID')
+    portable = value.replace('\\', '/')
+    parts = portable.split('/')
+    if (not portable.startswith('trader/state/overnight/eligibility/') or
+            any(part in ('', '.', '..') or part.rstrip(' .') != part or
+                any(ord(c) < 32 or c in ':*?<>|\"' for c in part)
+                for part in parts)):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_PATH_INVALID')
+    path = _safe(Path(root).joinpath(*PurePosixPath(portable).parts))
+    boundary = (Path(root)/'trader/state/overnight/eligibility').resolve()
+    if not path.resolve().is_relative_to(boundary):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_PATH_INVALID')
+    return path
+
+
 def _validate_archived_action(root, reference, ticker, isin, event, kind, factor, now):
     """An earlier genuine dual-source proof can outlive a provider event window."""
     if not isinstance(reference, dict):
         raise EvidenceRecoveryError('ARCHIVED_ACTION_REFERENCE_INVALID')
-    paths = []
-    for key in ('proof_path', 'base_audit_path'):
-        value = reference.get(key)
-        if (not isinstance(value, str) or
-                not value.startswith('trader/state/overnight/eligibility/') or
-                Path(value).is_absolute() or '..' in Path(value).parts):
-            raise EvidenceRecoveryError('ARCHIVED_ACTION_PATH_INVALID')
-        paths.append(_safe(Path(root)/value))
+    paths = [_archive_reference_path(root, reference.get(key))
+             for key in ('proof_path', 'base_audit_path')]
     proof_path, base_path = paths
     proof = _read(proof_path);base = _read(base_path);raw = base_path.read_bytes()
+    if (not isinstance(proof, dict) or not isinstance(base, dict) or
+            not isinstance(base.get('stocks'), dict) or
+            not isinstance(base['stocks'].get(ticker), dict) or
+            not isinstance(proof.get('factors'), list) or
+            any(not isinstance(item, dict) for item in proof['factors'])):
+        raise EvidenceRecoveryError('ARCHIVED_ACTION_PROVENANCE_INVALID')
     if (hashlib.sha256(proof_path.read_bytes()).hexdigest() != reference.get('proof_sha256')
             or proof.get('kind') != 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY'
             or proof.get('ticker') != ticker or proof.get('isin') != isin
@@ -349,21 +371,31 @@ def _archived_action(root, ticker, isin, event, kind, factor, now):
     candidates = sorted(folder.rglob('price-'+ticker+'.json'), reverse=True)
     if len(candidates) > 600:
         raise EvidenceRecoveryError('ARCHIVED_ACTION_SEARCH_OVERSIZED')
+    root = Path(root)
     for path in candidates:
-        doc = _read(path)
-        if doc.get('as_of', '') > event['as_of']:
+        # A malformed, unavailable or future archive must not mask an older
+        # valid proof. Every candidate still passes the complete validator.
+        try:
+            path = _archive_reference_path(root, path.relative_to(root).as_posix())
+            doc = _read(path)
+            if not isinstance(doc, dict) or doc.get('as_of', '') > event['as_of']:
+                continue
+            archived_day = date.fromisoformat(doc['as_of']).isoformat()
+            bases = [root/'trader/state/overnight/eligibility'/(archived_day+'.json')]
+            bases += list((root/'trader/state/overnight/eligibility/membership').glob('*/'+archived_day+'.json'))
+            proof_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        except (ValueError, OSError, KeyError, TypeError):
             continue
-        bases = [Path(root)/'trader/state/overnight/eligibility'/(doc['as_of']+'.json')]
-        bases += list((Path(root)/'trader/state/overnight/eligibility/membership').glob('*/'+doc['as_of']+'.json'))
         for base in bases:
-            if not base.is_file() or base.is_symlink():
-                continue
-            if hashlib.sha256(base.read_bytes()).hexdigest() != doc.get('base_audit_sha256'):
-                continue
-            ref = {'proof_path': str(path.relative_to(root)),
-                   'base_audit_path': str(base.relative_to(root)),
-                   'proof_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
             try:
+                base = _archive_reference_path(root, base.relative_to(root).as_posix())
+                if not base.is_file():
+                    continue
+                if hashlib.sha256(base.read_bytes()).hexdigest() != doc.get('base_audit_sha256'):
+                    continue
+                ref = {'proof_path': path.relative_to(root).as_posix(),
+                       'base_audit_path': base.relative_to(root).as_posix(),
+                       'proof_sha256': proof_sha}
                 _validate_archived_action(root, ref, ticker, isin, event, kind, factor, now)
                 return ref
             except (ValueError, OSError, KeyError, TypeError):
@@ -448,6 +480,81 @@ def _collect_listings(members, as_of, *, opener=None):
             found[ticker] = day.isoformat()
     return {'source_url': LISTING_URL, 'sha256': hashlib.sha256(raw).hexdigest(),
             'listing_dates': found}
+
+
+def verified_nse_history(root, ticker, as_of, *, manager, now, opener=None, capture_clock=None):
+    """Recover a complete NSE history through the existing dual-source proof path.
+
+    Opt-in for verified overnight collection only. No broker/NSE price splice,
+    eligibility relaxation, inferred adjustment or rewritten original audit.
+    """
+    from .positional_eligibility import load as load_eligibility
+    from .nifty500_universe import current_nifty500_master
+    from .provider_credentials import get_credential
+    from .positional_upstox_actions import _download
+    from .positional_nse_actions import collect as nse_collect
+    from .positional_momentum import _bars
+    root = Path(root)
+    members = current_nifty500_master(root, now=now)
+    if ticker not in members:
+        raise EvidenceRecoveryError('NSE_HISTORY_MEMBERSHIP_REQUIRED')
+    base_path = audit_path(root, as_of, members)
+    record = _read(base_path)
+    base_raw = base_path.read_bytes()
+    if json.loads(base_raw) != record:
+        raise EvidenceRecoveryError('NSE_HISTORY_BASE_AUDIT_CHANGED')
+    if record.get('audit_method') != 'AUTOMATED_NSE_REG1_BHAVCOPY_BANDS_UPSTOX_ACTIONS':
+        raise EvidenceRecoveryError('NSE_HISTORY_AUTOMATED_AUDIT_REQUIRED')
+    flags = load_eligibility(root, as_of, members, now=now)
+    item = flags.get(ticker)
+    if (not isinstance(item, dict) or item.get('adjusted_prices_verified') is not True or
+            item.get('source_instrument_isin') != members[ticker]):
+        # Do not turn the remaining unverified rights/demerger cases into data.
+        raise EvidenceRecoveryError('NSE_HISTORY_VERIFIED_ADJUSTMENTS_REQUIRED')
+    def result(verified):
+        bars = verified.get('_verified_adjusted_history')
+        if verified.get('_verified_adjusted_ticker') != ticker or not isinstance(bars, list):
+            raise EvidenceRecoveryError('NSE_HISTORY_RECOVERY_PROOF_UNAVAILABLE')
+        _bars(bars, as_of, minimum=260)
+        return {'provider': 'NSE', 'bars': [dict(row) for row in bars],
+                'source': 'DATED_NSE_RAW_DUAL_SOURCE_PRICE_HISTORY',
+                'source_history_sha256': verified['price_history_sha256'],
+                'source_captured_at': verified['price_history_recovered_at'],
+                'orders_possible': False}
+    if item.get('_verified_adjusted_history') is not None:
+        return result(item)  # load() has already verified every original archive hash.
+    token = get_credential('UPSTOX_ANALYTICS_TOKEN', root=root, now=now)
+    if not token:
+        raise EvidenceRecoveryError('READ_ONLY_UPSTOX_CREDENTIAL_REQUIRED')
+    # Index dates define the same 260 completed sessions as the existing recovery.
+    index = manager.fetch_daily_history('^NIFTY500', as_of)
+    if index.get('provider') != 'UPSTOX':
+        raise EvidenceRecoveryError('SOURCE_RECOVERY_NIFTY500_DATES_UNVERIFIED')
+    series = _bars(index['bars'], as_of, minimum=260, require_volume=False)[-260:]
+    days = [row['date'] for row in series]
+    raw_reports = reports.history(root, days, now=now, opener=opener, members=[ticker])
+    nse = nse_collect(days[0], as_of + timedelta(days=3), [ticker], opener=opener)
+    provider = _download(members[ticker], token, opener=opener)
+    captured = max(now, (capture_clock or (lambda: datetime.now(IST)))().astimezone(IST))
+    bars, factors = adjusted_bars(ticker, raw_reports, nse, provider, days[0], as_of,
+                                 isin=members[ticker], root=root, now=captured)
+    _bars(bars, as_of, minimum=260)
+    sources = [{key: row[key] for key in ('as_of', 'source_url', 'sha256')}
+               for row in raw_reports]
+    # Verify real files before publishing, not just a claimed source label.
+    _validate_sources(root, sources, 260, as_of.isoformat(), bars=bars)
+    folder = _safe(recovery_folder(root, DEST, as_of, record))
+    if base_path.read_bytes() != base_raw:
+        raise EvidenceRecoveryError('NSE_HISTORY_BASE_AUDIT_CHANGED')
+    _publish(folder / ('price-' + ticker + '.json'), {
+        **_common(record, base_raw, captured),
+        'kind': 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY', 'ticker': ticker,
+        'isin': members[ticker], 'nse_actions_sha256': nse['sha256'],
+        'upstox_sha256': _digest(provider), 'sources': sources, 'factors': factors,
+        'bars': bars, 'history_sha256': _digest(bars)})
+    # Re-read through the established source/adjustment/provenance validator.
+    final_clock = max(captured, (capture_clock or (lambda: datetime.now(IST)))().astimezone(IST))
+    return result(load_eligibility(root, as_of, members, now=final_clock).get(ticker, {}))
 
 
 def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None, members=None):

@@ -227,9 +227,12 @@ def _positional_due(root, day, now, cfg):
 
 
 def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None,
-         ai_adapter=None, research_only=False, swing_only=False, as_of=None):
+         ai_adapter=None, research_only=False, swing_only=False, as_of=None, clock_fn=None):
     root = Path(root)
-    now = datetime.now(IST) if now is None else now.astimezone(IST)
+    live_clock = clock_fn is not None or now is None
+    initial = datetime.now(IST) if now is None else now.astimezone(IST)
+    read_clock = clock_fn or ((lambda: datetime.now(IST)) if live_clock else (lambda: initial))
+    now = initial
     cfg = settings_load(root)
     from .strategy_controls import explicit, synchronize
     preferences=explicit(root)
@@ -268,6 +271,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
             cfg[strategy]['enabled'] and _path(root, strategy).is_file() and
             snapshot(root, strategy).get('active_strategy_version') in (CANDIDATES[strategy], PARTICIPATION if strategy == 'swing' else CANDIDATES[strategy])
             for strategy in requested)
+        if history_fetcher is None and isinstance(source, MarketDataManager) and verified_only:
+            from functools import partial
+            fetch = partial(source.fetch_daily_history, allow_short_history=True, recover_nse=True)
         eligible = {strategy for strategy in requested
                     if cfg['automation_enabled'] and cfg[strategy]['enabled']
                     and _path(root, strategy).is_file()
@@ -336,13 +342,23 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
         pending = ([name for name in members
                     if name not in completed and name not in manifest['excluded']] +
                    [name for name in members if name in manifest['excluded']])
+        diagnostics = manifest.setdefault('collection_diagnostics', {})
+        if not isinstance(diagnostics, dict) or not set(diagnostics).issubset(members):
+            raise ValueError('INVALID_COLLECTION_DIAGNOSTICS')
         for ticker in pending[:max_symbols]:
             last_error = None
             for attempt in range(1, 5):
                 try:
+                    attempt_at = read_clock().astimezone(IST)
+                    if isinstance(source, MarketDataManager) and live_clock:
+                        source.now = attempt_at
                     history = fetch(ticker, day)
-                    swing_scan._validated_rows(history['bars'] if isinstance(history, dict)
-                                               else history, day)
+                    frame = swing_scan._validated_rows(history['bars'] if isinstance(history, dict)
+                                                       else history, day)
+                    if verified_only and not research_only and (not isinstance(history, dict) or
+                            history.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or
+                            frame.index[-1].date() != day):
+                        raise ValueError('VERIFIED_COMPLETED_HISTORY_REQUIRED')
                     try:
                         primary = source.fetch_daily(ticker, end_day=day)
                         if primary.get('provider') not in ('UPSTOX', 'FYERS', 'NSE') or primary.get('orders_possible') is not False or primary.get('entry_ready') is not False:
@@ -358,16 +374,30 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                            'history': history})
                     manifest['completed'].append(ticker)
                     manifest['excluded'].pop(ticker, None)
+                    if ticker in diagnostics:
+                        diagnostics[ticker].update({
+                            'recovered_at': read_clock().astimezone(IST).isoformat(),
+                            'recovered_provider': history.get('provider') if isinstance(history, dict) else 'YAHOO',
+                            'recovered_history_sha256': _history_digest(history)})
                     last_error = None
                     break
                 except Exception as exc:
-                    last_error = {'reason': type(exc).__name__,
-                                  'provider_attempts': getattr(exc, 'attempts', [])}
+                    from .failure_diagnostics import exception_details
+                    detail = exception_details(exc, 'OVERNIGHT_HISTORY_COLLECTION')
+                    last_error = {'reason': type(exc).__name__, 'failure': detail,
+                                  'provider_attempts': detail.get('provider_attempts', [])}
+                    stamp = read_clock().astimezone(IST).isoformat()
+                    retained = diagnostics.setdefault(ticker, {
+                        'first_failed_at': stamp, 'first_failure': detail, 'failed_attempts': 0})
+                    retained.update({'last_failed_at': stamp, 'last_failure': detail,
+                                     'failed_attempts': min(retained['failed_attempts'] + 1, 1_000_000)})
                     if attempt < 4:
                         clock_time.sleep(attempt)
             if last_error is not None:
                 manifest['excluded'][ticker] = {**last_error, 'attempts': 4, 'retries': 3}
             _save(manifest_path, manifest)
+        if live_clock:
+            now = read_clock().astimezone(IST)
         if len(manifest['completed']) + len(manifest['excluded']) != len(members):
             return {'status': 'SCANNING', 'date': day.isoformat(), 'total': len(members),
                     'completed': len(manifest['completed']), 'excluded': len(manifest['excluded']),
@@ -590,7 +620,8 @@ def main(argv=None):
                     try:
                         result = once(args.root, now=now, max_symbols=None,
                                       research_only=args.research_only,
-                                      swing_only=args.swing_only, as_of=args.as_of)
+                                      swing_only=args.swing_only, as_of=args.as_of,
+                                      clock_fn=lambda: datetime.now(IST))
                     except (OSError, ValueError, TypeError, KeyError,
                             IndexError, AttributeError) as exc:
                         result = {'status': 'SOURCE_UNAVAILABLE',
