@@ -547,6 +547,9 @@ def once(root, *, now=None, max_symbols=None, manager=None, history_fetcher=None
                             'AI_EOD_CANDIDATE_LIMIT_NO_NEW_BUYS'):
                         staged[strategy] = stage_status
                 except Exception as exc:
+                    from .failure_diagnostics import exception_details
+                    manifest.setdefault('staging_diagnostics', {})[strategy] = {
+                        'at': now.isoformat(), **exception_details(exc, 'EOD_SCAN')}
                     staged[strategy] = 'BLOCKED_' + type(exc).__name__
             else:
                 staged[strategy] = 'SCREEN_' + report['status']

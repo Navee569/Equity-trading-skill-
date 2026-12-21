@@ -361,6 +361,76 @@ def _report_actions(report, strategy, state, clock, *, root="."):
     return session, created, actions
 
 
+def _legacy_positional_stage_plan(report, state, clock, *, root="."):
+    """Bound a large research universe by existing portfolio/batch limits.
+
+    Every candidate is admitted through the unchanged source validator before
+    ranking. All sells/resizes are retained. Deferred BUY candidates stay in
+    the original research report; no source signal, quantity or risk cap changes.
+    """
+    from .strategy_contracts import CANDIDATES
+    if (not isinstance(report, dict) or
+            report.get("strategy_version") == CANDIDATES["positional"]):
+        return report, None
+    rows = report.get("proposals")
+    if not isinstance(rows, list) or len(rows) <= MAX_ACTIONS:
+        return report, None
+    if len(rows) > 1000:
+        raise OvernightError("INVALID_RESEARCH_ACTION_COUNT")
+    seen, validated = set(), {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise OvernightError("INVALID_RESEARCH_ACTION")
+        if row.get("action") != "NOTE":
+            ticker = row.get("ticker")
+            if not isinstance(ticker, str) or ticker in seen:
+                raise OvernightError("DUPLICATE_OR_NONNSE_ACTION")
+            seen.add(ticker)
+    # The original admission guard still validates <=30 actions at a time.
+    # This is source validation only; it creates no batch or order.
+    for offset in range(0, len(rows), MAX_ACTIONS):
+        fragment = dict(report, proposals=rows[offset:offset+MAX_ACTIONS])
+        _, _, actions = _report_actions(fragment, "positional", state, clock, root=root)
+        validated.update((action["ticker"], action) for action in actions)
+    policy = _policy(state)
+    protected = [row for row in rows if row.get("action") in ("SELL", "RESIZE")]
+    if len(protected) > MAX_ACTIONS:
+        raise OvernightError("INVALID_RESEARCH_ACTION_COUNT")
+    ranks, rank_numbers = {}, set()
+    for row in report["ranked"]:
+        if not isinstance(row, dict):
+            raise OvernightError("POSITIONAL_STAGE_RANKING_UNVERIFIED")
+        ticker, rank = row.get("ticker"), row.get("rank")
+        if (not isinstance(ticker, str) or type(rank) is not int or rank < 1 or
+                ticker in ranks or rank in rank_numbers):
+            raise OvernightError("POSITIONAL_STAGE_RANKING_UNVERIFIED")
+        ranks[ticker] = rank
+        rank_numbers.add(rank)
+    projected = {position["ticker"] for position in state["positions"]}
+    for row in protected:
+        if validated[row["ticker"]].get("target_held_shares") == 0:
+            projected.discard(row["ticker"])
+    pending = {order["ticker"] for order in state.get("orders", ())
+               if order.get("side") == "BUY" and order.get("status") in ("PENDING", "PARTIAL")}
+    slots = max(0, min(policy["max_positions"]-len(projected | pending),
+                       MAX_ACTIONS-len(protected)))
+    buys = [row for row in rows if row.get("action") == "BUY"]
+    if any(row["ticker"] not in ranks for row in buys):
+        raise OvernightError("POSITIONAL_STAGE_RANKING_UNVERIFIED")
+    buys.sort(key=lambda row: (ranks[row["ticker"]], row["ticker"]))
+    eligible = [row for row in buys if row["ticker"] not in pending]
+    selected = protected + eligible[:slots]
+    selected_names = {row["ticker"] for row in selected}
+    plan = {"kind": "LEGACY_POSITIONAL_RISK_BOUNDED_HANDOFF",
+            "source_proposals": len(rows), "selected_actions": len(selected),
+            "position_limit": policy["max_positions"], "available_new_slots": slots,
+            "source_proposals_sha256": hashlib.sha256(json.dumps(
+                rows, sort_keys=True, allow_nan=False).encode()).hexdigest(),
+            "deferred_buy_tickers": [row["ticker"] for row in buys
+                                      if row["ticker"] not in selected_names]}
+    return dict(report, proposals=selected), plan
+
+
 def stage(root, strategy, report, *, now=None):
     """Admit non-executable research into an isolated paper-only pending batch."""
     path = _path(root, strategy)
@@ -370,8 +440,10 @@ def stage(root, strategy, report, *, now=None):
         from .strategy_controls import apply as apply_controls
         if apply_controls(state,strategy,root,clock):
             _save(path,state)
+        admitted, staging_plan = (_legacy_positional_stage_plan(report, state, clock, root=root)
+                                  if strategy == "positional" else (report, None))
         session, source_created, actions = _report_actions(
-            report, strategy, state, clock, root=root)
+            admitted, strategy, state, clock, root=root)
         from .strategy_controls import allows_buy
         if not allows_buy(root,strategy,report.get("strategy_version")):
             actions=[a for a in actions if a.get("side")!="BUY"]
@@ -420,6 +492,8 @@ def stage(root, strategy, report, *, now=None):
             "settled_at": clock.isoformat() if review_only else None,
         }
         stamp(batch, strategy, source=report)
+        if staging_plan is not None:
+            batch["staging_plan"] = staging_plan
         if strategy in ("swing", "positional"):
             # Capture the strategy-specific execution mode at staging.
             # No existing batch is converted when settings change.

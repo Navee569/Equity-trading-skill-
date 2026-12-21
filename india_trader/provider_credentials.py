@@ -134,8 +134,12 @@ def _source(root, provider, environ, compose_dir):
     return ("dashboard", saved) if saved is not None else ("none", {})
 
 
-def resolve_credentials(root=None, environ=None, compose_dir=None, now=None):
-    """Resolve complete provider pairs without mixing sources or logging values."""
+def resolve_credentials(root=None, environ=None, compose_dir="/run/secrets", now=None):
+    """Resolve complete provider pairs, including direct workers' mounted secrets.
+
+    An explicit compose_dir=None disables mounted-secret lookup for callers
+    that need an isolated environment/dashboard-only resolution.
+    """
     root = Path.cwd() if root is None else Path(root)
     environ = os.environ if environ is None else environ
     now = (now or datetime.now(IST)).astimezone(IST)
@@ -162,7 +166,7 @@ def get_credential(name, root=None, now=None):
     return resolve_credentials(root, now=now).get(name, "")
 
 
-def credential_status(root=None, environ=None, compose_dir=None, now=None):
+def credential_status(root=None, environ=None, compose_dir="/run/secrets", now=None):
     root = Path.cwd() if root is None else Path(root)
     environ = os.environ if environ is None else environ
     now = (now or datetime.now(IST)).astimezone(IST)
