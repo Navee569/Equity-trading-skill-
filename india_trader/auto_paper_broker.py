@@ -386,6 +386,8 @@ class LocalPaperBroker:
             except (ValueError, TypeError, KeyError):
                 self.cancel(order, now, "ORB_SIGNAL_EXPIRED_BEFORE_FILL")
                 return None
+        if quote.get("fresh_book_observation") is True:
+            raise ValueError("OBSERVATION_ONLY_BOOK_CANNOT_AUTHORIZE_FILL")
         strict_intraday = self.settings.get("intraday_book_required", self.settings.get("flat_by_ist") != "OVERNIGHT_HOLD")
         if strict_intraday:
             if quote.get("ticker") != order["ticker"] or quote.get("provider") not in ("UPSTOX", "FYERS"):

@@ -186,7 +186,7 @@ def extract_rbi_schedule(raw,source_url,*,now):
     }
 
 
-def discover_rbi(*,now):
+def discover_rbi(*,now,archive_root=None):
     raw,actual=fetch(RBI_INDEX,allowed=RBI_HOSTS)
     index=Plain();index.feed(raw.decode("utf8",errors="replace"))
     options=[]
@@ -215,12 +215,21 @@ def discover_rbi(*,now):
     if inline:
         newest=max(inline,key=lambda row:row["fiscal_year"])
         if not options or newest["fiscal_year"]>=max(options)[0]:
+            if archive_root is not None:
+                from .macro_schedule_review import archive_original
+                archive_original(archive_root,raw)
+                newest['original_source_archived']=True
             return newest
     if not options:
         refuse("RBI_OFFICIAL_NEW_ANNUAL_SCHEDULE_NOT_PUBLISHED")
     _,url=max(options)
     raw,actual=fetch(url,allowed=RBI_HOSTS)
-    return extract_rbi_schedule(raw,actual,now=now)
+    result=extract_rbi_schedule(raw,actual,now=now)
+    if archive_root is not None:
+        from .macro_schedule_review import archive_original
+        archive_original(archive_root,raw)
+        result['original_source_archived']=True
+    return result
 
 
 def extract_budget(raw,url,*,now):
@@ -266,13 +275,15 @@ def _read_existing(path):
     return old
 
 
-def refresh(root,*,now=None,budget_url=None,fetcher=None):
+def refresh(root,*,now=None,budget_url=None,fetcher=None,review_rbi_change=None):
     """Atomic refresh; source failure does not erase a previously valid cache."""
+    from .macro_schedule_review import (schedule_fingerprint,pending_review,review_path,
+        atomic_bytes,json_bytes,archive_revision)
     clock=now or datetime.now(IST)
     if clock.tzinfo is None or clock.utcoffset() is None:
         refuse("OFFICIAL_MACRO_REFRESH_CLOCK_REQUIRED")
     clock=clock.astimezone(IST)
-    candidate=discover_rbi(now=clock) if fetcher is None else fetcher(clock)
+    candidate=discover_rbi(now=clock,archive_root=root) if fetcher is None else fetcher(clock)
     if not isinstance(candidate,dict) or not candidate.get("meeting_dates"):
         refuse("OFFICIAL_RBI_SCHEDULE_MISSING")
     path=Path(root)/SOURCE_FILE
@@ -282,11 +293,22 @@ def refresh(root,*,now=None,budget_url=None,fetcher=None):
     prior=_read_existing(path)
     schedules=dict(prior.get("rbi_schedules",{}))
     key=str(candidate["fiscal_year"])
-    # Year change is okay; downgrading an already published year is not.
-    if key in schedules and schedules[key]["source_sha256"]!=candidate["source_sha256"]:
-        # Treat changed official content as a new version only when it
-        # has been newly fetched; retain old for manual source-diff review.
-        refuse("RBI_PUBLISHED_MEETING_SCHEDULE_CHANGED_REQUIRES_REVIEW")
+    candidate_fingerprint=schedule_fingerprint(candidate,clock)
+    previous_fingerprint=(schedule_fingerprint(schedules[key],clock) if key in schedules else None)
+    changed=previous_fingerprint is not None and previous_fingerprint!=candidate_fingerprint
+    marker=pending_review(root,candidate['fiscal_year'],clock)
+    if changed:
+        marker={'schema':1,'mode':'PAPER_ONLY','kind':'RBI_MEETING_DATE_CHANGE_REVIEW',
+                'fiscal_year':candidate['fiscal_year'],'detected_at':clock.isoformat(),
+                'previous_fingerprint':previous_fingerprint,
+                'candidate_fingerprint':candidate_fingerprint,'candidate':candidate}
+        atomic_bytes(review_path(root,candidate['fiscal_year']),json_bytes(marker))
+    if review_rbi_change is not None and review_rbi_change!=candidate_fingerprint:
+        refuse('RBI_REVIEW_FINGERPRINT_DOES_NOT_MATCH_FRESH_PUBLICATION')
+    if (changed or marker is not None) and review_rbi_change!=candidate_fingerprint:
+        archive_revision(root,prior,candidate,clock)
+        refuse('RBI_PUBLISHED_MEETING_SCHEDULE_CHANGED_REQUIRES_REVIEW')
+    archive_revision(root,prior,candidate,clock,reviewed=review_rbi_change==candidate_fingerprint)
     schedules[key]=candidate
     budgets=dict(prior.get("budget_dates",{}))
     if budget_url:
@@ -302,19 +324,18 @@ def refresh(root,*,now=None,budget_url=None,fetcher=None):
         "rbi_schedules":schedules,"budget_dates":budgets,
         "refreshed_at":clock.isoformat(),
     }
-    payload=json.dumps(output,sort_keys=True,indent=2)+"\n"
-    candidate_path=path.with_name(path.name+".new-"+str(os.getpid()))
-    descriptor=os.open(candidate_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    try:
-        with os.fdopen(descriptor,"w",encoding="utf8") as target:
-            target.write(payload)
-        os.replace(candidate_path,path)
-    finally:
-        candidate_path.unlink(missing_ok=True)
+    payload=json_bytes(output)
+    atomic_bytes(path,payload)
+    if marker is not None and review_rbi_change==candidate_fingerprint:
+        try:
+            review_path(root,candidate['fiscal_year']).unlink(missing_ok=True)
+        except OSError as exc:
+            raise OfficialMacroError('RBI_REVIEW_MARKER_CLEAR_UNAVAILABLE') from exc
     return {"status":"OFFICIAL_PAPER_MACRO_CACHE_UPDATED",
             "rbi_years":sorted(schedules),
             "budget_years":sorted(budgets),
-            "source_sha256":sha256(payload.encode()).hexdigest()}
+            "source_sha256":sha256(payload).hexdigest(),
+            "rbi_schedule_fingerprint":candidate_fingerprint}
 
 
 def main(argv=None):
@@ -324,13 +345,16 @@ def main(argv=None):
     parser.add_argument("--root",default=".")
     parser.add_argument("--budget-url",default=os.getenv(
         "DAY_TRADER_OFFICIAL_BUDGET_ANNOUNCEMENT_URL"))
+    parser.add_argument("--review-rbi-change",help="Exact meeting-date fingerprint reviewed against a fresh official publication")
     parser.add_argument("--interval-hours",type=int,default=24)
     args=parser.parse_args(argv)
     if not 6<=args.interval_hours<=168:
         refuse("INVALID_MACRO_SOURCE_REFRESH_CADENCE")
+    if args.review_rbi_change and args.command!="once":
+        refuse("RBI_CHANGE_REVIEW_MUST_BE_ONE_SHOT")
     while True:
         try:
-            result=refresh(args.root,budget_url=args.budget_url)
+            result=refresh(args.root,budget_url=args.budget_url,review_rbi_change=args.review_rbi_change)
         except OfficialMacroError as exc:
             result={"status":"MACRO_SOURCE_REFRESH_BLOCKED",
                     "reason":str(exc),"no_entry_authorization":True}

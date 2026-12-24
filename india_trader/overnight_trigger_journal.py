@@ -186,6 +186,34 @@ def _write_peaks(path, doc):
         temp.unlink(missing_ok=True)
 
 
+def _usable_peak_at(row, strategy, position, base):
+    """Validate one position's peak; distinguish a redundant old baseline.
+
+    Older writers could persist the entry high against a quote received after
+    the fill whose source time was just before opened_at. Such a row contains
+    no additional high-water evidence when it is <= the authoritative ledger
+    high. Ignore that redundant baseline, but never accept a pre-entry higher
+    price, an identity mismatch, or a malformed time as a valid stream peak.
+    """
+    if (not isinstance(row, dict) or row.get('strategy') != strategy or
+            row.get('ticker') != position['ticker'] or
+            row.get('signal_id') != position['signal_id'] or
+            row.get('opened_at') != position['opened_at'] or
+            type(row.get('high_water')) not in (int, float) or
+            not math.isfinite(row['high_water']) or row['high_water'] <= 0):
+        raise JournalError('durable trailing peak identity mismatch')
+    try:
+        peak_at = _instant(row['source_quote_at'])
+        opened = _instant(position['opened_at'])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise JournalError('invalid durable trailing peak timestamp') from exc
+    if peak_at < opened:
+        if row['high_water'] <= base:
+            return None
+        raise JournalError('durable trailing peak predates position')
+    return peak_at
+
+
 def persisted_high_water(state_dir, strategy, position, quote_at=None):
     """Recover a persisted stream high after restart, without future lookahead."""
     if strategy not in ('swing', 'positional'):
@@ -199,18 +227,13 @@ def persisted_high_water(state_dir, strategy, position, quote_at=None):
     row = doc['positions'].get(_peak_id(strategy, position))
     if row is None:
         return base
-    if (not isinstance(row, dict) or row.get('strategy') != strategy or
-            row.get('ticker') != position['ticker'] or
-            row.get('signal_id') != position['signal_id'] or
-            row.get('opened_at') != position['opened_at'] or
-            type(row.get('high_water')) not in (int, float) or
-            not math.isfinite(row['high_water']) or row['high_water'] <= 0):
-        raise JournalError('durable trailing peak identity mismatch')
-    peak_at = _instant(row['source_quote_at'])
-    if peak_at < _instant(position['opened_at']):
-        raise JournalError('durable trailing peak predates position')
+    peak_at = _usable_peak_at(row, strategy, position, base)
+    if peak_at is None:
+        # Read-only compatibility for the old entry-baseline artifact. A later
+        # valid stream quote replaces it even if the price makes no new high.
+        return base
     if quote_at is not None:
-        at = quote_at.astimezone(IST) if isinstance(quote_at, datetime) else _instant(quote_at)
+        at = _instant(quote_at.isoformat() if isinstance(quote_at, datetime) else quote_at)
         if peak_at > at:
             return base
     return max(base, float(row['high_water']))
@@ -309,22 +332,26 @@ def capture_crossings(state_dir, quote, received):
                 try:
                     if position.get('ticker') != quote['ticker']:
                         continue
+                    # Source time, not receipt time, determines ownership by
+                    # this position. Check BEFORE creating or changing a peak.
+                    stamp = _instant(quote['time'])
+                    if stamp < _instant(position['opened_at']):
+                        continue
+                    base = float(position['high_water_inr'])
+                    if not math.isfinite(base) or base <= 0:
+                        raise JournalError('invalid position high')
                     identity = _peak_id(strategy, position)
                     prior = stored.get(identity)
-                    if prior is not None and (
-                            not isinstance(prior, dict) or
-                            prior.get('strategy') != strategy or
-                            prior.get('ticker') != position['ticker'] or
-                            prior.get('signal_id') != position['signal_id'] or
-                            prior.get('opened_at') != position['opened_at'] or
-                            type(prior.get('high_water')) not in (int, float) or
-                            not math.isfinite(prior['high_water']) or
-                            prior['high_water'] <= 0):
-                        raise JournalError('invalid persisted stream high')
-                    stamp = _instant(quote['time'])
-                    if prior is not None and stamp < _instant(prior['source_quote_at']):
-                        continue  # never replay a pre-peak quote as a fresh trigger
-                    high = max(float(position['high_water_inr']),
+                    if prior is not None:
+                        prior_at = _usable_peak_at(prior, strategy, position, base)
+                        if prior_at is None:
+                            # Replace only the redundant legacy baseline with
+                            # this genuine post-entry observation, even below
+                            # the entry price. Never backdate or invent a tick.
+                            prior = None
+                        elif stamp < prior_at:
+                            continue  # no out-of-order trigger or future peak
+                    high = max(base,
                                float(prior['high_water']) if prior else 0.0,
                                float(quote['price']))
                     if not math.isfinite(high) or high <= 0:

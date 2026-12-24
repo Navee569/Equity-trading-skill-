@@ -31,7 +31,7 @@ from .paper_lifecycle import _save, _state_lock
 from .positional_nse_actions import collect as nse_actions
 from .positional_upstox_actions import (
     _download as upstox_action_download, classify as upstox_classify)
-from .provider_credentials import resolve_credentials
+from .provider_credentials import resolve_credentials, credential_status
 from .strategy_contracts import CANDIDATES, PARTICIPATION
 
 
@@ -98,6 +98,14 @@ def corroborated_upstox_ratio(provider, event, kind, factor):
         row.get("name") == event["name"] and
         isinstance(row.get("ratio"), str)
     ]
+    if event.get("ex_date") is not None:
+        from datetime import date
+        from .positional_upstox_actions import event_ex_date
+        try:
+            expected_day = date.fromisoformat(event["ex_date"])
+            rows = [row for row in rows if event_ex_date(row) == expected_day]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise CorporateNormalizationError("UPSTOX_RATIO_EVENT_DATE_UNVERIFIED") from exc
     if len(rows) != 1:
         raise CorporateNormalizationError("UPSTOX_RATIO_PROOF_MISSING_OR_DUPLICATE")
     match = re.fullmatch(
@@ -315,10 +323,51 @@ def apply(state, position, *, when, official, provider_sha256, factor):
     }
 
 
+def _audit_instant(value):
+    if (not isinstance(value, datetime) or value.tzinfo is None or
+            value.utcoffset() is None):
+        raise CorporateNormalizationError("CORPORATE_AUDIT_CLOCK_UNVERIFIED")
+    return value.astimezone(IST)
+
+
+def _provider_token(root, clock, *, required):
+    """Resolve current private credentials without copying them to logs/env."""
+    token = resolve_credentials(root, compose_dir="/run/secrets", now=clock).get(
+        "UPSTOX_ANALYTICS_TOKEN", "")
+    if token or not required:
+        return token  # explicit fetch injection remains available to offline tests
+    status = credential_status(root, compose_dir="/run/secrets", now=clock)["upstox"]["status"]
+    if status == "EXPIRED":
+        raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_EXPIRED")
+    if status in ("STORAGE_ERROR", "INCOMPLETE"):
+        raise CorporateNormalizationError("CORPORATE_PROVIDER_CREDENTIAL_INVALID")
+    raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
+
+
 def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
-         official_members=None):
-    """Reconcile actual ex-date action with broker proof, before NSE opens."""
-    clock = datetime.now(IST) if now is None else now.astimezone(IST)
+         official_members=None, real_clock=None):
+    """Reconcile actual ex-date action with broker proof, before NSE opens.
+
+    Production rechecks the real clock across external calls and at commit.
+    Explicit `now` retains deterministic offline replay; no CLI clock override
+    exists. No late result can be backdated to this attempt's starting time.
+    """
+    started = _audit_instant(datetime.now(IST) if now is None else now)
+    clock = started
+    read_clock = real_clock or ((lambda: datetime.now(IST)) if now is None else
+                               (lambda: started))
+
+    def check_clock():
+        nonlocal clock
+        previous = clock
+        clock = _audit_instant(read_clock())
+        if clock < previous:
+            raise CorporateNormalizationError("CORPORATE_AUDIT_CLOCK_MOVED_BACKWARD")
+        if (clock.date() != started.date() or
+                not time(7, 45) <= clock.time() < time(9, 0)):
+            raise CorporateNormalizationError("CORPORATE_AUDIT_PREOPEN_WINDOW_ELAPSED")
+        return clock
+
     if not time(7, 45) <= clock.time() < time(9, 0):
         return {"status": "OUTSIDE_PREOPEN_WINDOW", "paper_only": True}
     path = _path(root, "swing")
@@ -334,34 +383,46 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
         if not holdings:
             return {"status": "NO_DONCHIAN_HOLDINGS", "paper_only": True}
         tickers = [p["ticker"] for p in holdings]
+        phase, failed_ticker = "CREDENTIAL_RESOLUTION", None
         try:
+            # Fail before public-source work when the required private source
+            # cannot be accessed. Resolve again for each authenticated request
+            # so dashboard/secret rotation and expiry take effect on retries.
+            _provider_token(root, check_clock(), required=upstox_fetch is None)
+            phase = "MEMBERSHIP"
             members = (official_members if official_members is not None else
                        current_nifty500_master(root, now=clock))
             isin_map = {ticker: members[ticker] for ticker in tickers}
+            phase = "NSE_ACTIONS"
+            check_clock()
             source = (nse_fetch or nse_actions)(
                 clock.date(), clock.date(), tickers)
+            check_clock()
             if not isinstance(source, dict) or source.get("as_of") != (
                     clock.date().isoformat()) or not isinstance(
                     source.get("sha256"), str) or len(source["sha256"]) != 64 or (
                     set(source.get("stocks", {})) != set(tickers)):
                 raise CorporateNormalizationError("CORPORATE_OFFICIAL_SOURCE_UNVERIFIED")
-            token = resolve_credentials(
-                root, compose_dir="/run/secrets", now=clock).get(
-                    "UPSTOX_ANALYTICS_TOKEN", "")
+
             from .swing_official_prevclose import collect as official_prevclose
             official_bhav = None
             # Most mornings contain NO capital ex-date. The extra official
             # pre-ex bhavcopy is mandatory only when a real adjustment is
             # confirmed, not a global new-BUY dependency on quiet days.
-            if not token and upstox_fetch is None:
-                raise CorporateNormalizationError("CORPORATE_PROVIDER_TOKEN_MISSING")
-            outcome = []
+            outcome, provider_proofs = [], {}
             # Every held name is independently verified with Upstox.
             for ticker in tickers:
+                failed_ticker, phase = ticker, "CREDENTIAL_RESOLUTION"
+                token = _provider_token(root, check_clock(),
+                                        required=upstox_fetch is None)
+                phase = "UPSTOX_ACTIONS"
                 provider = (upstox_fetch or upstox_action_download)(
                     isin_map[ticker], token)
+                check_clock()
+                phase = "ACTION_RECONCILIATION"
                 parsed = upstox_classify(
                     provider, isin_map[ticker], clock.date(), clock.date())
+                provider_proofs[ticker] = parsed["response_sha256"]
                 provider_events = parsed["events_requiring_rebuild"]
                 today_events = [
                     row for row in source["stocks"][ticker]
@@ -394,6 +455,8 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                 verified_ratio = corroborated_upstox_ratio(
                     provider, provider_events[0], kind, factor)
                 if official_bhav is None:
+                    phase = "NSE_PRE_EX_CLOSE"
+                    check_clock()
                     official_bhav = official_prevclose(
                         root, clock.date(), tickers, now=clock)
                     if (not isinstance(official_bhav, dict) or
@@ -407,33 +470,47 @@ def once(root=".", *, now=None, nse_fetch=None, upstox_fetch=None,
                             "pre_ex_session": official_bhav["as_of"],
                             "pre_ex_close": official_bhav["closes"][ticker],
                             "pre_ex_bhav_sha256": official_bhav["sha256"]}
+                phase = "ADJUSTMENT"
+                check_clock()
                 outcome.append(apply(
                     working, next(p for p in holdings if p["ticker"] == ticker),
                     when=clock, official=approved,
                     provider_sha256=parsed["response_sha256"], factor=factor))
+            phase, failed_ticker = "FINAL_PREOPEN_VALIDATION", None
+            check_clock()
             working["swing_corporate_preopen"] = {
                 "date": clock.date().isoformat(),
                 "checked_at": clock.isoformat(),
                 "nse_sha256": source["sha256"],
+                "upstox_sha256_by_ticker": provider_proofs,
                 "outcomes": outcome, "status": "VERIFIED",
                 "paper_only": True,
             }
             _save(path, working)
             return {"status": "VERIFIED", "outcomes": outcome,
-                    "paper_only": True}
+                    "date": clock.date().isoformat(),
+                    "checked_at": clock.isoformat(), "paper_only": True}
         except (ValueError, TypeError, KeyError, OSError) as exc:
-            # Fail visibly and persist a safe degraded status. A blocked
-            # corporate action is NEVER guessed or partially committed.
-            state["swing_corporate_preopen"] = {
-                "date": clock.date().isoformat(),
+            # Only bounded, source-owned codes and sanitized exception chains
+            # are retained. Provider messages, headers and token values never
+            # belong in a ledger, dashboard response or worker log.
+            from .failure_diagnostics import exception_details, encode
+            failure = json.loads(encode({"failure": exception_details(
+                exc, "SWING_PREOPEN_CORPORATE_AUDIT")}))["failure"]
+            blocked = {
+                "date": started.date().isoformat(),
                 "checked_at": clock.isoformat(),
-                "status": "BLOCKED_REVIEW_REQUIRED",
-                "reason": type(exc).__name__, "paper_only": True,
+                "status": "BLOCKED_REVIEW_REQUIRED", "phase": phase,
+                "reason": failure["reason"], "failure": failure,
+                "paper_only": True,
             }
+            if failed_ticker is not None:
+                blocked["ticker"] = failed_ticker
+            # Discard ALL working adjustments on any stock/source/timing
+            # failure. Keep the original financial ledger and closed history.
+            state["swing_corporate_preopen"] = blocked
             _save(path, state)
-            return {
-                "status": "BLOCKED_REVIEW_REQUIRED",
-                "reason": type(exc).__name__, "paper_only": True}
+            return copy.deepcopy(blocked)
 
 
 def main(argv=None):

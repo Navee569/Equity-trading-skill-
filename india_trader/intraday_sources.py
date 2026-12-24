@@ -241,7 +241,7 @@ def upstox_quote(ticker, token=None):
     url = "https://api.upstox.com/v3/market-quote/quotes?" + urllib.parse.urlencode({"instrument_key": key})
     request = urllib.request.Request(url, headers={**UPSTOX_HEADERS,
                                                    "Authorization": "Bearer " + token})
-    with urllib.request.urlopen(request, timeout=15) as response:
+    with urllib.request.urlopen(request, timeout=5) as response:
         raw = response.read(MAX_RESPONSE + 1)
     if len(raw) > MAX_RESPONSE:
         raise DataError("Upstox quote response exceeds size limit")
@@ -279,6 +279,14 @@ def upstox_quote(ticker, token=None):
             bid_quantity = ask_quantity = None
         milliseconds = int(item["last_trade_time"])
         stamp = datetime.fromtimestamp(milliseconds / 1000, IST)
+        book_at = None
+        if item.get("timestamp") is not None:
+            snapshot = datetime.fromisoformat(str(item["timestamp"]).replace("Z", "+00:00"))
+            if snapshot.tzinfo is None or snapshot.utcoffset() is None:
+                raise ValueError("Upstox snapshot timestamp is unverified")
+            if snapshot.astimezone(IST) < stamp:
+                raise ValueError("Upstox snapshot predates its trade reference")
+            book_at = snapshot.astimezone(IST).isoformat()
         if not math.isfinite(price) or not math.isfinite(previous) or price <= 0 or previous <= 0:
             raise ValueError("invalid INR quote")
         if (bid is None) != (ask is None) or bid is not None and (
@@ -287,7 +295,9 @@ def upstox_quote(ticker, token=None):
     except (ValueError, KeyError, TypeError, OverflowError) as exc:
         raise DataError("unusable Upstox quote for requested equity") from exc
     return {"ticker": ticker, "price": price, "prev_close": previous,
-            "time": stamp.isoformat(), "source": "Upstox Analytics Token read-only quote", "currency": "INR",
+            "time": stamp.isoformat(), "book_at": book_at,
+            "book_time_source": "UPSTOX_V3_RESPONSE_TIMESTAMP" if book_at else None,
+            "source": "Upstox Analytics Token read-only quote", "currency": "INR",
             "bid": bid, "ask": ask,
             "bid_quantity": bid_quantity, "ask_quantity": ask_quantity}
 

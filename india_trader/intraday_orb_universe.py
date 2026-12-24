@@ -29,29 +29,98 @@ from .orb_gemini import ORBGeminiError, benchmark, daily_candidate, PROFILE
 
 FILE = Path("trader/state/intraday-gemini-preselect.json")
 MAX_BYTES = 512_000
+HISTORY = Path("trader/state/intraday-gemini-preselect-attempts")
+MAX_FAILURE_DETAILS = 32
 
 
 def _digest(names):
     return hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()
 
 
-def _atomic(root, result):
-    path = Path(root) / FILE
-    if path.is_symlink():
+def _write_report(path, raw, *, immutable=False):
+    if any(p.is_symlink() for p in (path, *path.parents)):
         raise ORBGeminiError("ORB_NIGHTLY_RESEARCH_SYMLINK")
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(result, sort_keys=True, allow_nan=False) + "\n").encode()
-    if len(raw) > MAX_BYTES:
-        raise ORBGeminiError("ORB_RESEARCH_FILE_OVERSIZED")
     temp = path.with_name(path.name + "." + uuid4().hex + ".tmp")
     try:
         with temp.open("xb") as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, path)
+        if any(p.is_symlink() for p in (path, *path.parents)):
+            raise ORBGeminiError("ORB_NIGHTLY_RESEARCH_SYMLINK")
+        if immutable:
+            os.link(temp, path)  # publish complete bytes without replacing history
+        else:
+            os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _atomic(root, result):
+    raw = (json.dumps(result, sort_keys=True, allow_nan=False) + "\n").encode()
+    if len(raw) > MAX_BYTES:
+        raise ORBGeminiError("ORB_RESEARCH_FILE_OVERSIZED")
+    day = result.get("research_date")
+    day = date.fromisoformat(day).isoformat() if day else "unscoped"
+    # Preserve every completed/blocked attempt, including repeated runs for
+    # the same source date. Archives are bounded per file and never authorize
+    # entries; only the separately validated latest report is consumed.
+    archive = Path(root) / HISTORY / day / (uuid4().hex + ".json")
+    _write_report(archive, raw, immutable=True)
+    _write_report(Path(root) / FILE, raw)
+
+
+def _failure(exc, doc=None):
+    from .failure_diagnostics import exception_details, encode
+    details = exception_details(exc, "ORB_PRESELECTION")
+    if isinstance(doc, dict) and isinstance(doc.get("attempts"), list):
+        details["provider_attempts"] = doc["attempts"][:6]
+    return json.loads(encode({"failure": details}))["failure"]
+
+
+def _history_summary(doc):
+    if not isinstance(doc, dict):
+        return {"provider": "UNVERIFIED", "bars": 0}
+    result = {"provider": (doc.get("provider") if doc.get("provider") in
+              ("UPSTOX", "FYERS", "NSE", "YAHOO", "NSE+YAHOO") else "UNVERIFIED")}
+    attempts = doc.get("attempts")
+    if isinstance(attempts, list) and attempts:
+        from .failure_diagnostics import encode
+        bounded = [{k: row[k] for k in ("source", "status", "reason") if k in row}
+                   for row in attempts[:6] if isinstance(row, dict)]
+        result["provider_attempts"] = json.loads(encode({"failure": {
+            "provider_attempts": bounded}}))["failure"]["provider_attempts"]
+    bars = doc.get("bars")
+    result["bars"] = len(bars) if isinstance(bars, list) else 0
+    if isinstance(bars, list):
+        try:
+            result["history_sha256"] = hashlib.sha256(json.dumps(
+                bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
+        except (TypeError, ValueError, OverflowError):
+            pass  # the original candidate validator diagnoses invalid bars
+    return result
+
+
+def attempt(root, as_of, *, now=None, **kwargs):
+    """Persist safe whole-attempt failures too; never leave a stale READY view."""
+    started = datetime.now(IST) if now is None else now.astimezone(IST)
+    try:
+        return research(root, as_of, now=now, **kwargs)
+    except (ORBGeminiError, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        failure = _failure(exc)
+        finished = datetime.now(IST) if now is None else started
+        result = {
+            "schema": 1, "status": "BLOCKED", "profile": PROFILE,
+            "paper_only": True, "orders_possible": False,
+            "research_date": (as_of.isoformat() if isinstance(as_of, date)
+                              and not isinstance(as_of, datetime) else None),
+            "entry_date": None,  # do not guess a session when prerequisites failed
+            "started_at": started.isoformat(), "generated_at": finished.isoformat(),
+            "reason": failure["reason"], "failure": failure, "watchlist": [],
+        }
+        _atomic(root, result)
+        return result
 
 
 def research(root, as_of, *, now=None, manager=None, fetcher=None,
@@ -75,7 +144,10 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
     source = manager or MarketDataManager(now=clock, root=root)
     # Obtain genuine shorter histories too; the ORB-specific validator still
     # requires all 51 aligned sessions and all independent eligibility proof.
-    daily = fetcher or partial(source.fetch_daily_history, allow_short_history=True)
+    # Recovery reuses hash-verified, dated NSE archives and dual-source action
+    # proof. It never makes Yahoo/mixed data official or fabricates old bars.
+    daily = fetcher or partial(source.fetch_daily_history,
+                               allow_short_history=True, recover_nse=True)
     verified = eligibility if eligibility is not None else (
         load_eligibility(root, as_of, members, now=clock))
     scheduled = events if events is not None else (
@@ -91,16 +163,39 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
         raise ORBGeminiError("ORB_VERIFIED_UPSTOX_NIFTY500_VIX_REQUIRED")
     market = benchmark(as_of, index, vix)
     qualified, excluded, missing = [], {}, {}
+    failures, histories = {}, {}
     for ticker in sorted(members):
+        doc = None
         try:
             doc = daily(ticker, as_of)
+            histories[ticker] = _history_summary(doc)
+            if isinstance(doc, dict) and doc.get("source") == (
+                    "DATED_NSE_RAW_DUAL_SOURCE_PRICE_HISTORY"):
+                # A recovery can publish proof after the initial audit load.
+                # Re-read through the existing provenance validator rather
+                # than deriving positive eligibility flags from a source label.
+                if eligibility is None and verified[ticker].get(
+                        "price_history_sha256") != doc.get("source_history_sha256"):
+                    visible_at = datetime.now(IST) if now is None else clock
+                    refreshed = load_eligibility(root, as_of, members, now=visible_at)
+                    if not isinstance(refreshed, dict) or set(refreshed) != set(members):
+                        raise ORBGeminiError("ORB_DAILY_RECOVERY_ELIGIBILITY_UNAVAILABLE")
+                    verified = refreshed
+                proof = verified[ticker]
+                if (proof.get("_verified_adjusted_ticker") != ticker or
+                        not isinstance(proof.get("_verified_adjusted_history"), list) or
+                        not isinstance(doc.get("source_history_sha256"), str) or
+                        histories[ticker].get("history_sha256") != doc["source_history_sha256"] or
+                        proof.get("price_history_sha256") != doc["source_history_sha256"]):
+                    raise ORBGeminiError("ORB_DAILY_RECOVERY_PROOF_MISMATCH")
             row = daily_candidate(
                 ticker, doc, as_of, verified[ticker],
                 scheduled["stocks"][ticker],
                 expected_sessions=market["last_51_sessions"])
             qualified.append(row)
         except ORBGeminiError as exc:
-            reason = str(exc)
+            failure = _failure(exc, doc)
+            reason = failure["reason"]
             # A source outage, malformed/misaligned bar, or incomplete
             # history is NOT a legitimate low-quality stock exclusion.
             # Never report 500 checked/complete if one source was missing.
@@ -111,13 +206,20 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
                 "ORB_DAILY_OHLCV_INVALID",
                 "ORB_DAILY_HISTORY_SESSION_ALIGNMENT_FAILED",
                 "ORB_DAILY_STOCK_BENCHMARK_SESSION_MISMATCH",
+                "ORB_DAILY_RECOVERY_ELIGIBILITY_UNAVAILABLE",
+                "ORB_DAILY_RECOVERY_PROOF_MISMATCH",
             )
-            if reason.startswith(missing_prefixes):
+            if str(exc).startswith(missing_prefixes):
                 missing[ticker] = reason
+                if len(failures) < MAX_FAILURE_DETAILS:
+                    failures[ticker] = failure
             else:
                 excluded[ticker] = reason
         except (KeyError, ValueError, TypeError, OSError, IndexError) as exc:
-            missing[ticker] = type(exc).__name__
+            failure = _failure(exc, doc)
+            missing[ticker] = failure["reason"]
+            if len(failures) < MAX_FAILURE_DETAILS:
+                failures[ticker] = failure
     selected = sorted(qualified, key=lambda r: (
         -r["prior_day_relative_volume"], r["ticker"]))[:25]
     coverage = {"universe": len(members), "checked": len(members),
@@ -130,10 +232,15 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
         "schema": 1, "status": outcome,
         "profile": PROFILE, "paper_only": True, "orders_possible": False,
         "research_date": as_of.isoformat(), "entry_date": day.isoformat(),
-        "generated_at": clock.isoformat(), "index_sha256": _digest(members),
+        "started_at": clock.isoformat(),
+        "generated_at": (datetime.now(IST) if now is None else clock).isoformat(),
+        "index_sha256": _digest(members),
         "market": market, "coverage": coverage,
         "watchlist": selected if not missing else [],
         "exclusions": excluded, "source_failures": missing,
+        "source_failure_details": failures,
+        "source_failure_details_truncated": len(missing) > len(failures),
+        "history_sources": histories,
         "events_sources": scheduled["sources"],
     }
     _atomic(root, result)
@@ -207,14 +314,18 @@ def main(argv=None):
                 break
             cursor -= timedelta(days=1)
         try:
-            result = research(args.root, cursor)
+            result = attempt(args.root, cursor)
             print(json.dumps({
                 "status": result["status"], "entry_date": result["entry_date"],
-                "coverage": result["coverage"], "paper_only": True,
+                "research_date": result["research_date"],
+                "coverage": result.get("coverage"), "paper_only": True,
+                **({"reason": result["reason"], "failure": result["failure"]}
+                   if result.get("failure") else {}),
             }), flush=True)
         except (ORBGeminiError, OSError, ValueError, KeyError, TypeError) as exc:
             print(json.dumps({"status": "BLOCKED",
-                              "reason": type(exc).__name__,
+                              "reason": _failure(exc)["reason"],
+                              "failure": _failure(exc),
                               "paper_only": True}), flush=True)
         if args.command == "once":
             return 0 if "result" in locals() and result["status"] == "READY" else 2

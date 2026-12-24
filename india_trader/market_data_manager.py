@@ -276,6 +276,7 @@ class MarketDataManager:
         self._stream_validation_at = {}
         self.last_candle = {}
         self.status_cache = {}
+        self._quote_observations = {}
         self._nse_daily_index = {}
         self._restore_sources()
 
@@ -455,15 +456,18 @@ class MarketDataManager:
             result = cached["result"]
             # A cached market-open result cannot survive a session boundary
             # or expiry of the independent exchange proof.
-            if exchange == "NSE" and result["entry_ready"]:
-                from .market_scanner import session as nse_session
+            if exchange == "NSE":
+                from .market_scanner import session as nse_session, trading_day
                 bounds = nse_session(now.date(), now=now, root=self.root)
-                if bounds is None or not bounds[0] <= now.time() < bounds[1]:
-                    result = {**result, "entry_ready": False}
-            if require_open and not result["entry_ready"]:
-                raise FeedUnavailable(result["attempts"] + [
-                    {"source": "NSE", "status": "SESSION_PROOF_UNAVAILABLE"}])
-            return result
+                ready = bool(result.get("open") is True and bounds and
+                    trading_day(now.date(), now=now, root=self.root)[0] and
+                    bounds[0] <= now.time() < bounds[1])
+                result = {**result, "entry_ready": ready}
+            if not require_open or result["entry_ready"]:
+                return result
+            # A negative/session-unverified cache entry is not an outage
+            # cooldown. Recheck independently instead of suppressing recovery
+            # for every remaining holding until the 15-second TTL elapses.
         attempts = []
         from . import intraday_sources as source
         for provider in ("UPSTOX", "FYERS"):
@@ -481,6 +485,7 @@ class MarketDataManager:
             try:
                 status = (source.upstox_market_status(exchange) if provider == "UPSTOX"
                           else source.fyers_market_status(exchange))
+                now = _clock(self.now)  # validate at response time, never request start
                 if status.get("exchange") != exchange or not isinstance(status.get("open"), bool):
                     raise DataError("market-status identity or state mismatch")
                 changed = status.get("updated_at")
@@ -507,7 +512,13 @@ class MarketDataManager:
                 self._audit({"at": now.isoformat(), "kind": "provider_validated",
                              "provider": provider, "capability": "market_status"})
                 if require_open and not ready:
-                    raise FeedUnavailable(attempts + [{"source": provider, "status": "MARKET_NOT_OPEN"}])
+                    code = ("BROKER_MARKET_NOT_OPEN" if not status["open"] else
+                            "CONTINUOUS_SESSION_UNVERIFIED")
+                    self._audit({"at": now.isoformat(), "kind": "provider_failed",
+                        "provider": provider, "capability": "market_status",
+                        "reason": "INVALID_DATA", "validation_code": code})
+                    raise FeedUnavailable(attempts + [{"source": provider,
+                        "status": "MARKET_NOT_OPEN", "validation_code": code}])
                 return result
             except FeedUnavailable:
                 raise
@@ -736,6 +747,90 @@ class MarketDataManager:
                              "capability": "daily", "provider": provider, "reason": category})
         raise FeedUnavailable(attempts)
 
+    def fetch_protective_book(self, ticker, max_age_seconds=30):
+        """Observe a fresh authenticated book; NEVER authorize an order fill."""
+        from .quote_observation import protective_book
+        from .overnight_session import monitoring_window
+        from .market_scanner import session as nse_session
+        from . import intraday_sources as source
+        _valid_ticker(ticker)
+        if not ticker.endswith(".NS"):
+            raise DataError("PROTECTIVE_BOOK_NSE_ONLY")
+        at = _clock(self.now)
+        bounds = monitoring_window(self.root, at,
+            nse_session(at.date(), now=at, root=self.root))
+        if not bounds or not bounds[0] <= at.time() < bounds[1]:
+            raise DataError("PROTECTIVE_BOOK_OUTSIDE_MONITORING_WINDOW")
+        # Reuse only the actual broker response, never refresh its timestamps.
+        cached = self._quote_observations.get(ticker)
+        try:
+            result = protective_book(cached, ticker, at, bounds, max_age_seconds)
+        except DataError:
+            if not self.quote_health.available("UPSTOX", at):
+                raise FeedUnavailable([{"source": "UPSTOX", "status": "COOLDOWN"}])
+            token = get_credential("UPSTOX_ANALYTICS_TOKEN", root=self.root, now=at)
+            if not token:
+                raise DataError("PROTECTIVE_BOOK_CREDENTIAL_UNAVAILABLE")
+            quote = source.upstox_quote(ticker, token=token)
+            at = _clock(self.now)
+            bounds = monitoring_window(self.root, at,
+                nse_session(at.date(), now=at, root=self.root))
+            result = protective_book({**quote, "provider": "UPSTOX"},
+                                     ticker, at, bounds, max_age_seconds)
+        try:
+            self._audit({"at": at.isoformat(), "kind": "protective_book_observed",
+                "ticker": ticker, "provider": "UPSTOX", "capability": "quote",
+                "book_at": result["book_at"], "trade_at": result["time"],
+                "book_age_seconds": result["book_age_seconds"],
+                "trade_age_seconds": result["trade_age_seconds"],
+                "execution_authorized": False})
+            result["observation_audit_status"] = "RECORDED" if self.audit_path else "DISABLED"
+        except (OSError, ValueError, TypeError):
+            # Advisory audit I/O must not discard a source-proven stop INTENT.
+            # Its bid/time/threshold remain persisted with the pending order.
+            result["observation_audit_status"] = "UNAVAILABLE"
+        return result
+
+    def _fresh_stream_quote(self, ticker, provider, max_age_seconds):
+        if not self.stream_cache_path:
+            return None
+        from .stream_cache import fresh_quote
+        from .market_scanner import session as nse_session
+        from .quote_observation import timing_issue
+        streamed = fresh_quote(self.stream_cache_path, ticker, _clock(self.now), max_age_seconds)
+        if not streamed or streamed["provider"] != provider:
+            return None
+        self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE", require_open=True)
+        checked = _clock(self.now)
+        try:
+            stamp = datetime.fromisoformat(streamed["time"])
+            received = datetime.fromisoformat(streamed["stream_received_at"])
+            if (stamp.tzinfo is None or stamp.utcoffset() is None or
+                    received.tzinfo is None or received.utcoffset() is None or
+                    stamp > received):
+                raise ValueError("unverified stream source/receipt chronology")
+            stamp, received = stamp.astimezone(IST), received.astimezone(IST)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            error = DataError("stream quote timestamp invalid")
+            error.quote_validation_code = "QUOTE_PRICE_OR_TIMESTAMP_INVALID"
+            raise error from None
+        bounds = nse_session(checked.date(), now=checked, root=self.root) if ticker.endswith(".NS") else (OPEN, CLOSE)
+        code = timing_issue(stamp, checked, max_age_seconds, bounds)
+        if code is None and not 0 <= (checked-received).total_seconds() <= max_age_seconds:
+            code = "STREAM_RECEIPT_STALE_OR_FUTURE"
+        if code:
+            error = DataError("stream quote stale or outside continuous session")
+            error.quote_validation_code = code
+            raise error
+        self.quote_health.record(provider, "OK", checked)
+        self._selected(ticker, provider, checked, capability="quotes")
+        self._audit({"at": checked.isoformat(), "kind": "stream_quote_used",
+            "ticker": ticker, "provider": provider, "trade_at": streamed["time"],
+            "received_at": streamed["stream_received_at"]})
+        return {**streamed, "age_seconds": round((checked-stamp).total_seconds(), 1),
+                "broker_quote_fresh": True, "entry_ready": True,
+                "quote_transport": "WEBSOCKET"}
+
     def fetch_quote(self, ticker, require_fresh=False, max_age_seconds=30,
                     allow_nse_raw=False):
         """Read one quote in provider order; delayed fallbacks remain research-only.
@@ -771,51 +866,31 @@ class MarketDataManager:
                                  else "NOT_CONFIGURED_OR_INELIGIBLE"})
                 continue
             if require_fresh and provider in ("UPSTOX", "FYERS") and self.stream_cache_path:
-                from .stream_cache import fresh_quote
-                streamed = fresh_quote(self.stream_cache_path, ticker, _clock(self.now), max_age_seconds)
-                if streamed and streamed["provider"] == provider:
-                    try:
-                        self.fetch_market_status("NSE" if ticker.endswith(".NS") else "BSE",
-                                                 require_open=True)
-                        # A fresh snapshot timestamp alone is insufficient:
-                        # trade evidence from pre-open auctions is ineligible.
-                        from .market_scanner import session as nse_session
-                        checked_at = _clock(self.now)
-                        trade_at = datetime.fromisoformat(streamed["time"]).astimezone(IST)
-                        received_at = datetime.fromisoformat(streamed["stream_received_at"])
-                        bounds = (nse_session(checked_at.date(), now=checked_at,
-                                              root=self.root)
-                                  if ticker.endswith(".NS") else (OPEN, CLOSE))
-                        trade_age = (checked_at - trade_at).total_seconds()
-                        receipt_age = (checked_at - received_at).total_seconds()
-                        if (not bounds or trade_at.date() != checked_at.date() or
-                                not bounds[0] <= trade_at.time() < bounds[1] or
-                                not bounds[0] <= checked_at.time() < bounds[1] or
-                                not 0 <= trade_age <= max_age_seconds or
-                                not 0 <= receipt_age <= max_age_seconds):
-                            raise DataError("stream quote stale or outside continuous session")
-                        # Mark provider healthy only AFTER the final quote
-                        # check, not merely after successful market-status IO.
-                        self.quote_health.record(provider, "OK", now)
-                        self._selected(ticker, provider, now, capability="quotes")
-                        self._audit({"at": now.isoformat(), "kind": "stream_quote_used",
-                                     "ticker": ticker, "provider": provider,
-                                     "trade_at": streamed["time"],
-                                     "received_at": streamed["stream_received_at"]})
-                        return {**streamed, "age_seconds": round(trade_age, 1),
-                            "broker_quote_fresh": True, "entry_ready": True,
-                            "attempts": attempts, "quote_transport": "WEBSOCKET"}
-                    except (FeedUnavailable, DataError, OSError, ValueError, TypeError):
-                        attempts.append({"source": provider + "_STREAM", "status": "FAILED",
-                                         "reason": "MARKET_STATUS_UNVERIFIED"})
+                try:
+                    streamed = self._fresh_stream_quote(ticker, provider, max_age_seconds)
+                    if streamed:
+                        return {**streamed, "attempts": attempts}
+                except (FeedUnavailable, DataError, OSError, ValueError, TypeError) as exc:
+                    from .quote_observation import TIMING_CODES
+                    reason = getattr(exc, "quote_validation_code", None)
+                    attempts.append({"source": provider + "_STREAM", "status": "FAILED",
+                        "reason": reason if reason in TIMING_CODES else "MARKET_STATUS_UNVERIFIED"})
             if not self.quote_health.available(provider, now):
                 attempts.append({"source": provider, "status": "COOLDOWN"})
                 continue
             quote = None
-            age = None
+            age = stamp = bounds = None
             try:
                 if provider == "UPSTOX":
                     quote = source.upstox_quote(ticker)
+                    # Keep a bounded observation of the exact response for
+                    # stop INTENTS if LTP is stale; never rewrite its time.
+                    fields = ("ticker", "currency", "time", "book_at", "book_time_source",
+                              "price", "bid", "ask", "bid_quantity", "ask_quantity")
+                    if len(self._quote_observations) >= 500 and ticker not in self._quote_observations:
+                        self._quote_observations.pop(next(iter(self._quote_observations)))
+                    self._quote_observations[ticker] = {
+                        **{k: quote.get(k) for k in fields}, "provider": "UPSTOX"}
                 elif provider == "FYERS":
                     quote = source.fyers_quote(ticker)
                     # Book quantity is optional; missing/unreconciled depth never authorizes a fill.
@@ -900,8 +975,9 @@ class MarketDataManager:
                             not 0 <= verified_age <= max_age_seconds):
                         raise DataError("quote expired during market-status verification")
                     age = verified_age
-                self.quote_health.record(provider, "OK", now)
-                self._selected(ticker, provider, now, capability="quotes")
+                selected_at = _clock(self.now)
+                self.quote_health.record(provider, "OK", selected_at)
+                self._selected(ticker, provider, selected_at, capability="quotes")
                 return {**quote, "provider": provider, "age_seconds": round(age, 1),
                         "broker_quote_fresh": broker_quote_fresh,
                         "entry_ready": bool(require_fresh and broker_quote_fresh),
@@ -909,7 +985,7 @@ class MarketDataManager:
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError,
                     ValueError, TypeError, KeyError, OverflowError, DataError) as exc:
                 category = _category(exc)
-                self.quote_health.record(provider, "FAILED", now, category)
+                self.quote_health.record(provider, "FAILED", _clock(self.now), category)
                 attempt = {"source": provider, "status": "FAILED", "reason": category}
                 if isinstance(exc, DataError) and str(exc) == \
                         "quote is stale or not eligible for fresh paper research" and \
@@ -931,8 +1007,37 @@ class MarketDataManager:
                     attempt["validation_code"] = code
                 if isinstance(exc, FeedUnavailable):
                     attempt["validation_code"] = "BROKER_MARKET_STATUS_UNVERIFIED"
-                self._audit({"at": now.isoformat(), "kind": "provider_failed", "ticker": ticker,
+                # Retain legacy aggregate codes, but distinguish actual trade
+                # staleness from session/phase rejection and post-I/O expiry.
+                from .quote_observation import timing_issue
+                failed_at = _clock(self.now)
+                attempt["checked_at"] = failed_at.isoformat()
+                attempt["allowed_age_seconds"] = max_age_seconds
+                if isinstance(stamp, datetime) and stamp.tzinfo is not None:
+                    stamp = stamp.astimezone(IST)
+                    attempt["quote_at"] = stamp.isoformat()
+                    attempt["age_seconds"] = round((failed_at-stamp).total_seconds(), 3)
+                    from .market_scanner import session as nse_session
+                    current_bounds = nse_session(failed_at.date(), now=failed_at,
+                        root=self.root) if ticker.endswith(".NS") else (OPEN, CLOSE)
+                    issue = timing_issue(stamp, failed_at, max_age_seconds, current_bounds)
+                    if issue:
+                        attempt["validation_reason"] = issue
+                from .failure_diagnostics import exception_details, encode
+                attempt["failure"] = json.loads(encode({"failure": exception_details(
+                    exc, "QUOTE_VALIDATION")}))["failure"]
+                self._audit({"at": failed_at.isoformat(), "kind": "provider_failed", "ticker": ticker,
                              "capability": "quote", **attempt, "provider": provider})
+                if require_fresh and provider in ("UPSTOX", "FYERS") and self.stream_cache_path:
+                    # One bounded re-read: a new valid trade may have arrived
+                    # while REST/status I/O was in flight. Never reuse the
+                    # rejected quote or refresh a cached trade's timestamp.
+                    try:
+                        recovered = self._fresh_stream_quote(ticker, provider, max_age_seconds)
+                        if recovered:
+                            return {**recovered, "attempts": attempts}
+                    except (FeedUnavailable, DataError, OSError, ValueError, TypeError):
+                        pass  # the original failure remains visible
         raise FeedUnavailable(attempts)
 
 

@@ -31,7 +31,7 @@ TICKER = re.compile(r"[A-Z0-9.-]{1,24}\Z")
 STATUSES = frozenset((
     "NO_TRIGGER", "QUOTE_UNAVAILABLE", "QUOTE_UNUSABLE",
     "TRIGGER_DETECTED", "ORDER_PENDING", "ORDER_REUSED",
-    "JOURNAL_TRIGGER_PENDING", "EVIDENCE_UNAVAILABLE",
+    "JOURNAL_TRIGGER_PENDING", "BOOK_OBSERVATION_STOP_PENDING", "EVIDENCE_UNAVAILABLE",
     "SIMULATED_FILL", "SESSION_CLOSED", "ERROR",
     # Versioned Gemini monitors emit these observer-only outcomes too.
     "EOD_ONLY_QUOTE_UNAVAILABLE", "EOD_ONLY_MONITORING",
@@ -106,7 +106,7 @@ def _safe(row):
         stamp = datetime.fromisoformat(value)
         if stamp.tzinfo is None:
             raise ValueError("latency timestamp missing timezone")
-    if output["trigger_source"] not in ("NONE", "QUOTE", "JOURNAL"):
+    if output["trigger_source"] not in ("NONE", "QUOTE", "JOURNAL", "BOOK_OBSERVATION"):
         raise ValueError("invalid trigger evidence")
     for key in METRICS:
         value = row.get(key)

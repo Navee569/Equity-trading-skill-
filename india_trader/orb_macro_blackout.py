@@ -50,6 +50,15 @@ def _official_schedule(root, day, now):
     reads cached verified-source metadata offline and cannot authorize
     external network I/O from an order decision.
     """
+    from .macro_schedule_review import pending_review
+    from .orb_macro_official_sync import OfficialMacroError
+    fiscal=day.year if day.month>=4 else day.year-1
+    try:
+        pending=pending_review(root,fiscal,now)
+    except OfficialMacroError as exc:
+        raise MacroBlackoutError(str(exc)) from exc
+    if pending is not None:
+        raise MacroBlackoutError('RBI_PUBLISHED_MEETING_SCHEDULE_CHANGED_REQUIRES_REVIEW')
     path=Path(root)/MACRO_SOURCE_CACHE
     if not path.exists():
         return None
@@ -87,6 +96,17 @@ def _official_schedule(root, day, now):
                 rbi.get("published_through")!=dates[-1].isoformat() or
                 datetime.fromisoformat(rbi["observed_at"])>now):
             raise ValueError("unverified fiscal schedule")
+        from .macro_schedule_review import validate_rbi_record, EVIDENCE_ROOT, safe
+        validate_rbi_record(rbi,now)
+        if 'original_source_archived' in rbi:
+            if type(rbi['original_source_archived']) is not bool:
+                raise ValueError('invalid original-source flag')
+            if rbi['original_source_archived']:
+                original=safe(Path(root)/EVIDENCE_ROOT/(rbi['source_sha256']+'.html'))
+                from .orb_macro_official_sync import MAX_HTML_BYTES
+                if (not original.is_file() or not 500<original.stat().st_size<=MAX_HTML_BYTES or
+                        hashlib.sha256(original.read_bytes()).hexdigest()!=rbi['source_sha256']):
+                    raise ValueError('original RBI source unavailable or changed')
         return {"rbi":rbi,"budget":doc["budget_dates"].get(str(day.year))}
     except (OSError,ValueError,TypeError,KeyError,UnicodeError) as exc:
         raise MacroBlackoutError("RBI_OFFICIAL_MACRO_CACHE_UNVERIFIABLE") from exc

@@ -7,7 +7,7 @@ prices are rebuilt from the exchange's raw OHLCV, never adjusted twice.
 from __future__ import annotations
 from .positional_eligibility import audit_path, recovery_folder
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from fractions import Fraction
 import hashlib
 import csv
@@ -23,6 +23,7 @@ from .positional_nse_circuits import _write_once
 
 DEST = Path('trader/state/overnight/eligibility/source-recovery')
 MAX_BYTES = 2_000_000
+RECOVERY_ALGORITHM = 4
 
 
 class EvidenceRecoveryError(ValueError):
@@ -214,6 +215,13 @@ def apply(root, record, raw, items, *, now):
                 not re.fullmatch('[0-9a-f]{64}', doc['upstox_sha256']) or
                 not re.fullmatch('[0-9a-f]{64}', doc.get('nse_actions_sha256', ''))):
             raise EvidenceRecoveryError('NSE_PRICE_RECOVERY_PROVENANCE_INVALID')
+        from .positional_action_identity import validate as validate_action_identity
+        validate_action_identity(root, doc, ticker, item['source_instrument_isin'],
+                                 date.fromisoformat(record['as_of']))
+        _validate_valuation_factors(root, ticker, item['source_instrument_isin'],
+            doc.get('factors', []), date.fromisoformat(doc['sources'][0]['as_of']),
+            date.fromisoformat(record['as_of']),
+            datetime.fromisoformat(doc['captured_at']))
         for factor in doc.get('factors', []):
             if 'prior_proof' in factor:
                 _validate_archived_action(
@@ -354,6 +362,12 @@ def _validate_archived_action(root, reference, ticker, isin, event, kind, factor
             or not re.fullmatch('[0-9a-f]{64}', proof.get('upstox_sha256', ''))
             or not re.fullmatch('[0-9a-f]{64}', proof.get('nse_actions_sha256', ''))):
         raise EvidenceRecoveryError('ARCHIVED_ACTION_PROVENANCE_INVALID')
+    from .positional_action_identity import validate as validate_action_identity
+    validate_action_identity(root, proof, ticker, isin, date.fromisoformat(proof['as_of']))
+    _validate_valuation_factors(root, ticker, isin, proof['factors'],
+        date.fromisoformat(proof['sources'][0]['as_of']),
+        date.fromisoformat(proof['as_of']),
+        datetime.fromisoformat(proof['captured_at']))
     matches = [a for a in proof.get('factors', [])
                if a.get('ex_date') == event['ex_date'] and a.get('kind') == kind
                and 'prior_proof' not in a]
@@ -402,38 +416,134 @@ def _archived_action(root, ticker, isin, event, kind, factor, now):
                 continue
     raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
 
-def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin, root=None, now=None):
-    """Exact split/bonus factors independently agreed by NSE and Upstox.
+def _provider_capital_kind(event):
+    name = event['name'].casefold()
+    if name in ('rights', 'rights issue'):
+        return 'rights'
+    if name == 'demerger':
+        return 'demerger'
+    return name
 
-    Rights, demergers, unknown actions and contradictory sources require
-    independent valuation evidence. A buyback does not rescale every holder's
-    shares, so its record date alone is not a candle adjustment event.
+
+def _validate_valuation_factors(root, ticker, isin, factors, first, as_of, now):
+    from .positional_valuation_records import validate, ValuationRecordError, EVENTS
+    if not isinstance(factors, list) or any(not isinstance(f, dict) for f in factors):
+        raise EvidenceRecoveryError('PRICE_FACTOR_LIST_INVALID')
+    required = {(day, kind) for (name, identity, day), (kind, _) in EVENTS.items()
+                if name == ticker and identity == isin and
+                first.isoformat() < day <= as_of.isoformat()}
+    actual = [(f.get('ex_date'), f.get('kind')) for f in factors
+              if f.get('kind') in ('RIGHTS', 'DEMERGER')]
+    if len(actual) != len(set(actual)) or set(actual) != required:
+        raise EvidenceRecoveryError('VALUATION_REQUIRED_EVENT_PROOF_MISSING_OR_EXTRA')
+    for factor in factors:
+        if factor.get('kind') not in ('SPLIT', 'BONUS', 'RIGHTS', 'DEMERGER'):
+            raise EvidenceRecoveryError('PRICE_FACTOR_KIND_UNVERIFIED')
+        if factor.get('kind') in ('RIGHTS', 'DEMERGER'):
+            try:
+                validate(root, ticker, isin, factor, first, as_of, now=now)
+            except ValuationRecordError as exc:
+                raise EvidenceRecoveryError(str(exc)) from exc
+        elif any(k in factor for k in ('valuation_record', 'volume_numerator', 'volume_denominator')):
+            raise EvidenceRecoveryError('VALUATION_FACTOR_KIND_UNVERIFIED')
+
+
+def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin, root=None, now=None, provider_isin=None, action_identity=None, opener=None):
+    """Rebuild only with corroborated shares or reviewed original valuations.
+
+    Rights/demerger price recipes require their original, source-pinned method
+    records. They never inherit split-style volume multiplication. Current
+    raw-only/summary inputs remain blocked when no reviewed valuation exists.
     """
-    from .positional_upstox_actions import classify
+    from .positional_upstox_actions import classify, event_ex_date
     from .swing_corporate_adjust import multiplier, corroborated_upstox_ratio
-    upstream = classify(provider, isin, first, as_of)
-    events = [e for e in nse['stocks'][ticker] if first.isoformat() <= e['ex_date'] <= as_of.isoformat() and e['classification'] != 'NON_CAPITAL_EVENT' and e['purpose'].strip().casefold() not in ('buy back', 'buyback')]
-    affected = upstream['events_requiring_rebuild']
+    from .positional_valuation_records import resolve as valuation, ValuationRecordError
+    clock = datetime.now(IST) if now is None else now
+    if provider_isin is not None and provider_isin != isin:
+        if (root is None or not isinstance(action_identity, dict) or
+                action_identity.get('upstox_isin') != provider_isin):
+            raise EvidenceRecoveryError('ACTION_IDENTITY_PROOF_UNVERIFIED')
+        from .positional_action_identity import validate as validate_action_identity
+        validate_action_identity(root, action_identity, ticker, isin, as_of)
+    days = [report['as_of'] for report in raw_reports]
+    if (not days or days != sorted(set(days)) or
+            days[0] != first.isoformat() or days[-1] != as_of.isoformat()):
+        raise EvidenceRecoveryError('NSE_RAW_HISTORY_WINDOW_INVALID')
+    for report in raw_reports:
+        observed = report['stocks'].get(ticker)
+        if observed is None:
+            raise EvidenceRecoveryError('NSE_RAW_HISTORY_MISSING_SESSION')
+        if observed['bar']['date'] != report['as_of']:
+            raise EvidenceRecoveryError('NSE_RAW_HISTORY_WINDOW_INVALID')
+    upstream = classify(provider, provider_isin or isin, first, as_of)
+    # No pre-ex candle exists inside a first-session boundary event. The
+    # actual row boundaries above must agree before excluding such an event.
+    events = [e for e in nse['stocks'][ticker] if first.isoformat() < e['ex_date'] <= as_of.isoformat() and e['classification'] != 'NON_CAPITAL_EVENT' and e['purpose'].strip().casefold() not in ('buy back', 'buyback')]
+    affected = [e for e in upstream['events_requiring_rebuild']
+                if first.isoformat() < e['ex_date']]
     if any(not any(e['ex_date'] == a['ex_date'] for e in events) for a in affected):
         raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
-    factors = []
+    prepared, expected_by_day, seen = [], {}, set()
     for event in events:
-        matches = [e for e in affected if e['ex_date'] == event['ex_date']]
         purpose = event['purpose'].casefold()
-        if 'demerg' in purpose:
-            raise EvidenceRecoveryError('DEMERGER_VERIFIED_PRICE_ADJUSTMENT_REQUIRED')
-        if 'rights' in purpose:
-            raise EvidenceRecoveryError('RIGHTS_VERIFIED_PRICE_ADJUSTMENT_REQUIRED')
-        factor, kind = multiplier(event['purpose'])
+        kind = ('DEMERGER' if 'demerg' in purpose else
+                'RIGHTS' if 'rights' in purpose else None)
+        recipe = None
+        if kind is not None:
+            if len(events) != 1:
+                raise EvidenceRecoveryError('VALUATION_COMPOUND_EVENT_SCOPE_UNVERIFIED')
+            if root is None:
+                raise EvidenceRecoveryError(kind + '_VERIFIED_PRICE_ADJUSTMENT_REQUIRED')
+            try:
+                recipe = valuation(root, ticker, isin, event, first, as_of,
+                                   now=clock, opener=opener)
+            except ValuationRecordError as exc:
+                raise EvidenceRecoveryError(str(exc)) from exc
+            factor = Fraction(recipe['numerator'], recipe['denominator'])
+        else:
+            factor, kind = multiplier(event['purpose'])
+        key = (event['ex_date'], kind.casefold())
+        if key in seen:
+            raise EvidenceRecoveryError('CAPITAL_EVENT_DUPLICATE_KIND_OR_DATE')
+        seen.add(key)
+        expected_by_day.setdefault(event['ex_date'], set()).add(kind.casefold())
+        prepared.append((event, factor, kind, recipe))
+    for day, expected in expected_by_day.items():
+        same_day = [e for e in affected if e['ex_date'] == day]
+        kinds = [_provider_capital_kind(e) for e in same_day]
+        if same_day and (len(kinds) != len(set(kinds)) or set(kinds) != expected):
+            if len(kinds) == len(expected) == 1:
+                raise EvidenceRecoveryError('CAPITAL_EVENT_KIND_DISAGREES')
+            raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
+    factors = []
+    for event, factor, kind, recipe in prepared:
+        matches = [e for e in affected if e['ex_date'] == event['ex_date']
+                   and _provider_capital_kind(e) == kind.casefold()]
+        if recipe is not None:
+            if kind == 'RIGHTS' and matches:
+                # Provider amount/premium placeholders do not own the issue
+                # price. Corroborate its exact entitlement ratio when present.
+                rows = [r for r in provider['data'] if r.get('name') == matches[0]['name']
+                        and event_ex_date(r).isoformat() == event['ex_date']]
+                ratio = re.fullmatch(r'\s*(\d+)\s*:\s*(\d+)\s*',
+                                     str(rows[0].get('ratio'))) if len(rows) == 1 else None
+                terms = recipe['valuation_record']['record']['rights_terms']
+                if (ratio is None or int(ratio[2]) == 0 or
+                        Fraction(int(ratio[1]), int(ratio[2])) !=
+                        Fraction(terms['new_shares'], terms['existing_shares'])):
+                    raise EvidenceRecoveryError('VALUATION_PROVIDER_ENTITLEMENT_DISAGREES')
+            # A truncated broker event window is not itself a valuation. The
+            # separately reviewed original certificate owns the method; any
+            # contradictory provider event above still rejects recovery.
+            factors.append(recipe)
+            continue
         reference = None
         if len(matches) == 1:
-            if matches[0]['name'].casefold() != kind.casefold():
-                raise EvidenceRecoveryError('CAPITAL_EVENT_KIND_DISAGREES')
             corroborated_upstox_ratio(provider, matches[0], kind, factor)
         elif not matches and root is not None:
             reference = _archived_action(
                 Path(root), ticker, isin, {**event, 'as_of': as_of.isoformat()},
-                kind, factor, now or datetime.now(IST))
+                kind, factor, clock)
         else:
             raise EvidenceRecoveryError('NSE_UPSTOX_CAPITAL_EVENT_SET_DISAGREES')
         item = {'ex_date': event['ex_date'], 'numerator': factor.numerator,
@@ -441,22 +551,31 @@ def adjusted_bars(ticker, raw_reports, nse, provider, first, as_of, *, isin, roo
         if reference is not None:
             item['prior_proof'] = reference
         factors.append(item)
+    _validate_valuation_factors(root, ticker, isin, factors, first, as_of, clock)
     result = []
     for report in raw_reports:
-        observed = report['stocks'].get(ticker)
-        if observed is None:
-            raise EvidenceRecoveryError('NSE_RAW_HISTORY_MISSING_SESSION')
-        row = dict(observed['bar'])
-        factor = Fraction(1)
+        row = dict(report['stocks'][ticker]['bar'])
+        price_inverse = Fraction(1)
+        volume_multiplier = Fraction(1)
         for action in factors:
             if row['date'] < action['ex_date']:
-                factor *= Fraction(action['numerator'], action['denominator'])
+                inverse = Fraction(action['numerator'], action['denominator'])
+                price_inverse *= inverse
+                volume_multiplier *= (Fraction(action['volume_numerator'], action['volume_denominator'])
+                    if action['kind'] in ('RIGHTS', 'DEMERGER') else inverse)
+        valuation_rules = [action['valuation_record']['record']['rounding_rule']
+                           for action in factors if 'valuation_record' in action
+                           and row['date'] < action['ex_date']]
         for key in ('open', 'high', 'low', 'close'):
-            row[key] = float(Decimal(str(row[key])) * factor.denominator / factor.numerator)
-        row['volume'] = float(Decimal(str(row['volume'])) * factor.numerator / factor.denominator)
+            value = Decimal(str(row[key])) * price_inverse.denominator / price_inverse.numerator
+            if valuation_rules == ['ROUND_PRICE_TO_CENTS_HALF_UP']:
+                value = value.quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+            if value <= 0:
+                raise EvidenceRecoveryError('VALUATION_ROUNDED_PRICE_INVALID')
+            row[key] = float(value)
+        row['volume'] = float(Decimal(str(row['volume'])) * volume_multiplier.numerator / volume_multiplier.denominator)
         result.append(row)
     return result, factors
-
 
 LISTING_URL = 'https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv'
 
@@ -485,7 +604,7 @@ def _collect_listings(members, as_of, *, opener=None):
 def verified_nse_history(root, ticker, as_of, *, manager, now, opener=None, capture_clock=None):
     """Recover a complete NSE history through the existing dual-source proof path.
 
-    Opt-in for verified overnight collection only. No broker/NSE price splice,
+    Opt-in for verified overnight and ORB collection. No broker/NSE price splice,
     eligibility relaxation, inferred adjustment or rewritten original audit.
     """
     from .positional_eligibility import load as load_eligibility
@@ -534,10 +653,13 @@ def verified_nse_history(root, ticker, as_of, *, manager, now, opener=None, capt
     days = [row['date'] for row in series]
     raw_reports = reports.history(root, days, now=now, opener=opener, members=[ticker])
     nse = nse_collect(days[0], as_of + timedelta(days=3), [ticker], opener=opener)
-    provider = _download(members[ticker], token, opener=opener)
+    from .positional_action_identity import resolve as resolve_action_identity
+    action_isin, identity_proof = resolve_action_identity(
+        root, ticker, members[ticker], as_of, nse, opener=opener)
+    provider = _download(action_isin, token, opener=opener)
     captured = max(now, (capture_clock or (lambda: datetime.now(IST)))().astimezone(IST))
     bars, factors = adjusted_bars(ticker, raw_reports, nse, provider, days[0], as_of,
-                                 isin=members[ticker], root=root, now=captured)
+                                 isin=members[ticker], root=root, now=captured, provider_isin=action_isin, action_identity=identity_proof, opener=opener)
     _bars(bars, as_of, minimum=260)
     sources = [{key: row[key] for key in ('as_of', 'source_url', 'sha256')}
                for row in raw_reports]
@@ -549,7 +671,8 @@ def verified_nse_history(root, ticker, as_of, *, manager, now, opener=None, capt
     _publish(folder / ('price-' + ticker + '.json'), {
         **_common(record, base_raw, captured),
         'kind': 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY', 'ticker': ticker,
-        'isin': members[ticker], 'nse_actions_sha256': nse['sha256'],
+        'isin': members[ticker], **identity_proof,
+        'nse_actions_sha256': nse['sha256'],
         'upstox_sha256': _digest(provider), 'sources': sources, 'factors': factors,
         'bars': bars, 'history_sha256': _digest(bars)})
     # Re-read through the established source/adjustment/provenance validator.
@@ -575,9 +698,14 @@ def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None
     wanted = {t: row for t, row in record['stocks'].items() if row.get('adjusted_prices_verified') is not True and not (folder / ('price-' + t + '.json')).exists()}
     # Cache retryable failures outside the immutable evidence/revision path.
     progress = root / 'trader/state/overnight' / ('source-recovery-' + as_of.isoformat() + ('-' + record['universe_sha256'] if record.get('membership_revision') is True else '') + '-latest.json')
+    from .positional_valuation_records import revision as valuation_revision
+    reviewed_valuation_revision = valuation_revision()
     if progress.is_file():
         last = _read(progress)
-        if last.get('schema') == 4 and now < datetime.fromisoformat(last['retry_after']):
+        if (last.get('schema') == 4 and
+                last.get('recovery_algorithm') == RECOVERY_ALGORITHM and
+                last.get('reviewed_valuation_revision') == reviewed_valuation_revision and
+                now < datetime.fromisoformat(last['retry_after'])):
             return last
     if not token:
         raise EvidenceRecoveryError('READ_ONLY_UPSTOX_CREDENTIAL_REQUIRED')
@@ -607,24 +735,41 @@ def recover(root, as_of, *, manager, token, now, opener=None, capture_clock=None
     _publish(folder / ('circuits-identity-' + circuit_identity + '.json'), {**_common(record, raw, captured()),
              'kind': 'NSE_REPORTED_LIMIT_HITS_IDENTITY', 'sources': sources(circuit_reports), 'stocks': circuit})
     nse = nse_collect(days[0], as_of + timedelta(days=3), list(record['stocks']), opener=opener) if wanted else None
+    # Price recovery needs the full 260-session same-ISIN symbol history,
+    # not only the 126-session circuit view. The established resolver uses
+    # exact dated NSE masters; it never guesses ticker aliases or merges ISINs.
+    price_reports = resolve(root, raw_reports,
+        {t: item['source_instrument_isin'] for t, item in wanted.items()},
+        listings, now=now, opener=opener) if wanted else raw_reports
+    from .positional_action_identity import resolve as resolve_action_identity
     failed, recovered = {}, []
     for ticker, item in sorted(wanted.items()):
         try:
-            provider = _download(item['source_instrument_isin'], token, opener=opener)
-            bars, factors = adjusted_bars(ticker, raw_reports, nse, provider, days[0], as_of, isin=item['source_instrument_isin'], root=root, now=captured())
+            action_isin, identity_proof = resolve_action_identity(
+                root, ticker, item['source_instrument_isin'], as_of, nse,
+                opener=opener)
+            provider = _download(action_isin, token, opener=opener)
+            bars, factors = adjusted_bars(ticker, price_reports, nse, provider, days[0], as_of, isin=item['source_instrument_isin'], root=root, now=captured(), provider_isin=action_isin, action_identity=identity_proof, opener=opener)
             _bars(bars, as_of, minimum=260)
+            _validate_sources(root, sources(price_reports), 260,
+                              as_of.isoformat(), bars=bars)
+            if base_path.read_bytes() != raw:
+                raise EvidenceRecoveryError('NSE_HISTORY_BASE_AUDIT_CHANGED')
             _publish(folder / ('price-' + ticker + '.json'), {
                 **_common(record, raw, captured()), 'kind': 'NSE_RAW_DUAL_SOURCE_PRICE_HISTORY',
                 'ticker': ticker, 'isin': item['source_instrument_isin'],
+                **identity_proof,
                 'nse_actions_sha256': nse['sha256'],
-                'upstox_sha256': _digest(provider), 'sources': sources(raw_reports),
+                'upstox_sha256': _digest(provider), 'sources': sources(price_reports),
                 'factors': factors, 'bars': bars, 'history_sha256': _digest(bars)})
             recovered.append(ticker)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             message = str(exc)
             failed[ticker] = message if re.fullmatch('[A-Z][A-Z0-9_]{2,120}', message) else type(exc).__name__
     finished = captured()
-    result = {'schema': 4, 'status': 'SOURCE_RECOVERY_CHECKED', 'as_of': as_of.isoformat(),
+    result = {'schema': 4, 'recovery_algorithm': RECOVERY_ALGORITHM,
+              'reviewed_valuation_revision': reviewed_valuation_revision,
+              'status': 'SOURCE_RECOVERY_CHECKED', 'as_of': as_of.isoformat(),
               'captured_at': finished.isoformat(), 'retry_after': (finished + timedelta(hours=6)).isoformat(),
               'listing_dates': listing_status,
               'price_recovered': recovered, 'price_blockers': failed,

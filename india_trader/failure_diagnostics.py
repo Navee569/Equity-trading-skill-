@@ -10,6 +10,8 @@ import json
 import re
 import traceback
 
+from .quote_observation import TIMING_CODES, BOOK_CODES
+
 MAX_RECORD_BYTES = 16_000
 MAX_RECORDS = 10_000
 RETENTION_DAYS = 30
@@ -21,8 +23,9 @@ ERRORS = frozenset(("ValueError", "TypeError", "KeyError", "IndexError", "Attrib
     "FeedUnavailable", "DataError", "SnapshotError", "LifecycleError", "OvernightError",
     "DeploymentError", "EventEvidenceError", "EligibilityError", "DonchianError",
     "ORBGeminiError", "CommitteeError", "TimeoutExpired", "BrokenPipeError",
-    "EvidenceRecoveryError", "PriceReportError", "ActionUnavailable", "MomentumError"))
-CODES = CATEGORIES | frozenset(("FAILED", "NOT_CONFIGURED", "NEEDS_OLDER_HISTORY",
+    "EvidenceRecoveryError", "PriceReportError", "ActionUnavailable", "MomentumError",
+    "CorporateNormalizationError", "NSEActionError", "PrevCloseEvidenceError", "CredentialError"))
+CODES = CATEGORIES | TIMING_CODES | BOOK_CODES | frozenset(("FAILED", "NOT_CONFIGURED", "NEEDS_OLDER_HISTORY",
     "NOT_SUPPORTED_FOR_BSE", "OVERLAP_UNVERIFIED", "INVALID_RESPONSE", "TIMEOUT",
     "PROCESS_FAILED", "STATE_MISSING", "STATE_OR_PROCESS_ERROR", "CHILD_PROCESS_FAILED",
     "OVERNIGHT_CYCLE_FAILED", "OVERNIGHT_ATTENTION_REQUIRED", "EXIT_DATA_UNAVAILABLE",
@@ -39,7 +42,7 @@ CODES = CATEGORIES | frozenset(("FAILED", "NOT_CONFIGURED", "NEEDS_OLDER_HISTORY
     "PROTECTIVE_FIVE_MINUTE_BARS", "PROTECTIVE_TRAILING", "PROTECTIVE_EXIT",
     "ORB_TIME_EXIT_SESSION_PROOF_CORRUPT", "ORB_TIME_EXIT_SESSION_WINDOW_UNVERIFIED",
     "ORB_TIME_EXIT_TOO_SHORT_FOR_VERIFIED_WINDOW", "ORB_TIME_EXIT_SPECIAL_SESSION_NOT_INDEPENDENTLY_VERIFIED",
-    "SOURCE_VALIDATION_FAILED", "DIAGNOSTIC_HISTORY", "ORB_SOURCE_REVALIDATION", "DAILY_HISTORY_RECOVERY", "OVERNIGHT_HISTORY_COLLECTION"))
+    "SOURCE_VALIDATION_FAILED", "DIAGNOSTIC_HISTORY", "ORB_SOURCE_REVALIDATION", "DAILY_HISTORY_RECOVERY", "OVERNIGHT_HISTORY_COLLECTION", "SWING_PREOPEN_CORPORATE_AUDIT", "ORB_PRESELECTION", "QUOTE_VALIDATION", "MARKET_NOT_OPEN", "SESSION_PROOF_UNAVAILABLE", "BROKER_MARKET_NOT_OPEN"))
 COLLECTIONS = ("exit_data_unavailable", "exit_unfilled", "exit_risk_blocked", "entry_blocked",
                "protection_data_gaps", "orb_revalidation")
 PROVIDERS = frozenset(("UPSTOX", "FYERS", "NSE", "YAHOO", "NSE+YAHOO"))
@@ -102,7 +105,7 @@ def exception_details(exc, stage, *, _depth=0):
     if isinstance(attempts, list):
         result["provider_attempts"] = [
             {**{k: v for k, v in row.items() if isinstance(v, str) and
-                (k == "source" and v in PROVIDERS or k in ("reason", "status") and v in CODES)},
+                (k == "source" and v in PROVIDERS or k in ("reason", "status", "validation_code") and v in CODES)},
              **({"failure": _safe(row["failure"])} if isinstance(row.get("failure"), dict) else {})}
             for row in attempts[:6] if isinstance(row, dict)]
     cause = exc.__cause__ if exc.__cause__ is not None else exc.__context__
@@ -125,7 +128,7 @@ def _safe(value, depth=0):
                            {"ticker": row} for row in item[:16]
                            if isinstance(row, dict) or isinstance(row, str) and
                            re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,31}[.](NS|BO)", row)]
-        elif key in ("reason", "status", "stage", "screen_status"):
+        elif key in ("reason", "status", "stage", "screen_status", "validation_code"):
             result[key] = item if isinstance(item, str) and (item in CODES or
                 key == "reason" and _source_owned_reason(item, value.get("locations"))) else "UNCLASSIFIED"
         elif key == "orb_mismatch_fields" and isinstance(item, list):

@@ -13,6 +13,8 @@ services:
     secrets: [upstox_analytics_token]
   swing_monitor:
     secrets: [upstox_analytics_token]
+  swing_corporate_preopen:
+    secrets: [upstox_analytics_token]
   positional_evidence:
     secrets: [upstox_analytics_token]
   positional_monitor:

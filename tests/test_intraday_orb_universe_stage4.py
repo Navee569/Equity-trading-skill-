@@ -90,7 +90,9 @@ class Nifty500NightlyORBFixtures(TestCase):
 
     def test_default_provider_preserves_short_verified_histories_for_orb_rules(self):
         class Manager:
-            def fetch_daily_history(self, ticker, as_of, *, allow_short_history=False):
+            def fetch_daily_history(self, ticker, as_of, *, allow_short_history=False, recover_nse=False):
+                if not recover_nse:
+                    raise ValueError('verified NSE recovery must be enabled')
                 if not allow_short_history:
                     raise ValueError('generic 260-session requirement must not override ORB 51')
                 return daily(ticker, as_of)

@@ -285,10 +285,13 @@ class ContinuousMarketEngine:
                     "source": "VERIFIED_NIFTY500_UPSTOX_EOD"}
                 return self.state["premarket"]
             except (ValueError, TypeError, OSError, KeyError) as exc:
+                from .intraday_orb_universe import _failure
+                failure = _failure(exc)
                 self.state["premarket"] = {
                     "status": "BLOCKED", "at": now.isoformat(),
                     "watchlist": [], "profile": CANDIDATES["intraday"],
-                    "reason": type(exc).__name__, "orders_possible": False}
+                    "reason": failure["reason"], "failure": failure,
+                    "orders_possible": False}
                 return self.state["premarket"]
         previous = now.date() - timedelta(days=1)
         result = {"status": "UNAVAILABLE", "at": now.isoformat(),

@@ -152,6 +152,10 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
         broker.cancel(prior, checked, "HIGHER_PRIORITY_JOURNALED_CROSSING")
         prior = None
     if prior is not None:
+        result["pending_exits"].append({"ticker": ticker,
+            "order_id": prior["id"],
+            "remaining": prior["quantity"] - prior["filled_quantity"],
+            "status": "JOURNALED_TRIGGER_AWAITING_FRESH_EXECUTABLE_DATA"})
         return True  # a saved protective SELL is already awaiting evidence
     identifier = (("SWINGM|" if strategy == "swing" else "POSITIONALM|") +
                   position["signal_id"] + "|" + reason + "|" + position["opened_at"])
@@ -186,9 +190,99 @@ def _latch_recorded_crossing_without_quote(path, root, state, broker,
 
 
 
+def _observe_book_stop(path, root, state, broker, position, manager,
+                       observed, result, strategy, *, real_time=False,
+                       trailing_pct=TRAILING_PCT):
+    """Latch an actual bid breach, without a peak update, mark or ANY fill."""
+    fetch = getattr(manager, "fetch_protective_book", None)
+    if not callable(fetch):
+        return False
+    from .quote_observation import protective_book
+    from .overnight_session import monitoring_window
+    from .strategy_contracts import CANDIDATES
+    # Gemini positional remains an EOD-only strategy; no new live stop rule.
+    if strategy == "positional" and position.get("strategy_version") == CANDIDATES["positional"]:
+        return False
+    manager.now = None if real_time else observed
+    raw = fetch(position["ticker"], max_age_seconds=MAX_QUOTE_AGE)
+    checked = datetime.now(IST) if real_time else observed
+    bounds = monitoring_window(root, checked,
+        nse_session(checked.date(), now=checked, root=root))
+    book = protective_book(raw, position["ticker"], checked, bounds, MAX_QUOTE_AGE)
+    at = _stamp(book["book_at"])
+    if at < _stamp(position["opened_at"]):
+        raise OvernightError("BOOK_OBSERVATION_BEFORE_POSITION")
+    prior_mark = state["last_marks"].get(position["ticker"], {})
+    if prior_mark.get("mark_kind") == "LIVE_INTRADAY_BROKER" and at < _stamp(prior_mark["at"]):
+        raise OvernightError("BOOK_OBSERVATION_OUT_OF_ORDER")
+    ticker = position["ticker"]
+    result.setdefault("book_observations", []).append({
+        "ticker": ticker, "book_at": book["book_at"], "trade_at": book["time"],
+        "bid": book["bid"], "ask": book["ask"],
+        "book_age_seconds": book["book_age_seconds"],
+        "trade_age_seconds": book["trade_age_seconds"],
+        "execution_authorized": False,
+        "observation_audit_status": (raw.get("observation_audit_status")
+            if raw.get("observation_audit_status") in ("RECORDED", "DISABLED", "UNAVAILABLE")
+            else "NOT_REPORTED")})
+    donchian = strategy == "swing" and position.get("strategy_version") == CANDIDATES["swing"]
+    threshold = (_num(position["catastrophe_stop_inr"], "catastrophe_stop") if donchian else
+                 max(_num(position["stop_inr"], "stop"),
+                     _num(position.get("trailing_stop_inr", position["stop_inr"]), "trail")))
+    from .strategy_contracts import PARTICIPATION
+    if not donchian and position.get("strategy_version") != PARTICIPATION:
+        # A known, post-entry historical trade peak may still own a higher
+        # trail. Recover it at the book's time, never from its stale LTP.
+        from .overnight_trigger_journal import persisted_high_water, JournalError
+        try:
+            high = dec(persisted_high_water(root / "trader/state", strategy, position, at))
+            threshold = max(threshold, money(high * (1-dec(trailing_pct)/100)))
+        except (JournalError, ValueError, TypeError, KeyError, OSError):
+            result["alerts"].append({"ticker": ticker, "status": "TRAILING_PEAK_UNAVAILABLE"})
+    if dec(book["bid"]) > threshold:
+        return False
+    reason = "SWING_CATASTROPHE" if donchian else "STOP_OR_TRAIL"
+    pending = broker.pending(ticker, "SELL")
+    order = pending[0] if pending else None
+    if order and order.get("strategy_version") != position.get("strategy_version"):
+        result["alerts"].append({"ticker": ticker, "status": "CROSS_VERSION_EXIT_REQUIRES_REVIEW"})
+        return False
+    if order and reason == "STOP_OR_TRAIL" and order.get("reason") in ("TARGET", "TARGET_T1"):
+        broker.cancel(order, checked, "HIGHER_PRIORITY_BOOK_OBSERVED_STOP")
+        order = None
+    if order is None:
+        identifier = (("SWINGM|" if strategy == "swing" else "POSITIONALM|") +
+            position["signal_id"] + "|" + reason + "|" + position["opened_at"])
+        if any(o["id"] == identifier for o in state["orders"]):
+            result["alerts"].append({"ticker": ticker,
+                                    "status": "PREVIOUS_EXIT_INTENT_REQUIRES_REVIEW"})
+            return False
+        order = broker.submit({
+            "id": identifier, "ticker": ticker, "instrument_id": position["instrument_id"],
+            "signal_id": position["signal_id"], "side": "SELL", "quantity": position["quantity"],
+            "reserved_inr": 0.0, "source_strategy": strategy, "reason": reason,
+            "risk_fingerprint": identifier, "execution_model": "MARKET_HOURS_PAPER_DEPTH",
+            "trigger_evidence_kind": "BROKER_BOOK_OBSERVATION_ONLY",
+            "trigger_evidence_at": book["book_at"], "trigger_trade_at": book["time"],
+            "trigger_book_provider": "UPSTOX", "trigger_bid_inr": book["bid"],
+            "trigger_ask_inr": book["ask"], "trigger_stop_inr": float(threshold),
+        }, checked)
+    broker.invalidate_overnight_entry(ticker, position["signal_id"], checked, order)
+    result["last_exit_trigger_at"] = order["submitted_at"]
+    result["last_exit_source_quote_at"] = book["book_at"]
+    result["pending_exits"].append({"ticker": ticker, "order_id": order["id"],
+        "remaining": order["quantity"] - order["filled_quantity"],
+        "status": "BOOK_OBSERVED_STOP_AWAITING_FRESH_EXECUTABLE_TRADE"})
+    _save(path, state)
+    return True
+
+
 def _data_failure_details(exc):
     """Expose only known provider/gate codes and bounded quote timing."""
-    result = {"error_category": type(exc).__name__}
+    from .failure_diagnostics import exception_details, encode
+    result = {"error_category": type(exc).__name__,
+              "failure": json.loads(encode({"failure": exception_details(
+                  exc, "QUOTE_VALIDATION")}))["failure"]}
     allowed = {
         "AUTH", "RATE_LIMIT", "OUTAGE", "HTTP_ERROR", "INVALID_DATA",
         "UNAVAILABLE", "MARKET_STATUS_OR_FEED_UNAVAILABLE",
@@ -200,6 +294,8 @@ def _data_failure_details(exc):
         "INSTRUMENT_NOT_IN_CURRENT_UNIVERSE", "FAILED", "COOLDOWN",
         "EXPIRED", "NOT_CONFIGURED_OR_INELIGIBLE", "INELIGIBLE_FOR_FRESH_QUOTES",
     }
+    from .quote_observation import TIMING_CODES, BOOK_CODES
+    allowed.update(TIMING_CODES | BOOK_CODES)
     attempts = getattr(exc, "attempts", None)
     if isinstance(attempts, list):
         safe = []
@@ -211,19 +307,54 @@ def _data_failure_details(exc):
                               "UPSTOX_STREAM", "FYERS_STREAM"):
                 continue
             row = {"source": source}
-            for key in ("status", "reason", "detail", "validation_code"):
+            for key in ("status", "reason", "detail", "validation_code", "validation_reason"):
                 if isinstance(item.get(key), str) and item[key] in allowed:
                     row[key] = item[key]
+            for key in ("quote_at", "checked_at"):
+                try:
+                    stamp = _stamp(item[key])
+                    row[key] = stamp.isoformat()
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if isinstance(item.get("failure"), dict):
+                from .failure_diagnostics import encode
+                row["failure"] = json.loads(encode({"failure": item["failure"]}))["failure"]
             for key in ("age_seconds", "allowed_age_seconds"):
                 value = item.get(key)
                 if type(value) in (int, float) and math.isfinite(value):
                     row[key] = value
             safe.append(row)
         result["provider_attempts"] = safe
+    # Heartbeats are bounded and must not become unreadable just because a
+    # provider emitted a long failure chain. Full traces remain in provider
+    # audit; retain codes/timing/HTTP status here without duplicating stacks.
+    def compact_failure(value, depth=0):
+        if not isinstance(value, dict) or depth > 2:
+            return {}
+        clean = {k: value[k] for k in
+                 ("stage", "reason", "error_category", "http_status", "errno") if k in value}
+        if isinstance(value.get("cause"), dict):
+            clean["cause"] = compact_failure(value["cause"], depth+1)
+        if isinstance(value.get("provider_attempts"), list):
+            clean["provider_attempts"] = [{k: row[k] for k in
+                ("source", "status", "reason", "validation_code") if k in row}
+                for row in value["provider_attempts"][:6] if isinstance(row, dict)]
+        return clean
+    result["failure"] = compact_failure(result["failure"])
+    for row in result.get("provider_attempts", ()):
+        if "failure" in row:
+            row["failure"] = compact_failure(row["failure"])
+    if len(json.dumps(result, sort_keys=True).encode()) > 1800:
+        for row in result.get("provider_attempts", ()):
+            row.pop("failure", None)
+        result["failure"].pop("provider_attempts", None)
+    if len(json.dumps(result, sort_keys=True).encode()) > 1800:
+        result["provider_attempts"] = result.get("provider_attempts", [])[:3]
+        result["provider_attempts_truncated"] = True
     code = getattr(exc, "quote_validation_code", None)
-    if isinstance(code, str) and code in ("IDENTITY_UNVERIFIED", "PROVIDER_UNVERIFIED", "ENTRY_READINESS_UNVERIFIED",
+    if isinstance(code, str) and code in BOOK_CODES | TIMING_CODES | frozenset(("IDENTITY_UNVERIFIED", "PROVIDER_UNVERIFIED", "ENTRY_READINESS_UNVERIFIED",
                 "TIMESTAMP_UNVERIFIED", "QUOTE_STALE", "QUOTE_FROM_FUTURE",
-                "ORDER_BOOK_UNAVAILABLE", "QUOTE_PRICE_INVALID"):
+                "ORDER_BOOK_UNAVAILABLE", "QUOTE_PRICE_INVALID")):
         result["validation_code"] = code
     return result
 
@@ -371,6 +502,15 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
                     TypeError, IndexError, OSError):
                 result["alerts"].append({"ticker": ticker,
                                          "status": "OBSERVATION_DATA_UNAVAILABLE"})
+                try:
+                    at = datetime.now(IST) if real_time else observed
+                    _observe_book_stop(path, root, state, broker, position, manager,
+                                       at, result, strategy, real_time=real_time)
+                except (FeedUnavailable, OvernightError, ValueError, KeyError,
+                        TypeError, IndexError, OSError) as exc:
+                    result["alerts"].append({"ticker": ticker,
+                        "status": "BOOK_OBSERVATION_UNAVAILABLE",
+                        **_data_failure_details(exc)})
             for order in broker.pending(ticker, "SELL"):
                 if not any(p.get("order_id") == order["id"]
                            for p in result["pending_exits"]):
@@ -393,7 +533,8 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
             "last_exit_source_quote_at": result.get("last_exit_source_quote_at") or previous.get("last_exit_source_quote_at"),
             "observation_only": True, "execution_authorized": False,
             "alerts": result["alerts"][-20:], "fills": 0,
-            "pending_exits": result["pending_exits"][-20:]}
+            "pending_exits": result["pending_exits"][-20:],
+            "book_observations": result.get("book_observations", [])[-20:]}
         reconcile(state)
         _save(path, state)
     _persist_health(root, result)
@@ -540,6 +681,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                 result["alerts"].append({"ticker": ticker,
                                           "status": "DATA_UNAVAILABLE",
                                           **_data_failure_details(exc)})
+                latched = False
                 try:
                     from .strategy_contracts import CANDIDATES
                     if (strategy == "positional" and
@@ -568,6 +710,21 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                         IndexError, OSError):
                     result["alerts"].append({"ticker": ticker,
                                               "status": "TRIGGER_JOURNAL_UNAVAILABLE"})
+                # A fresh BOOK is observation-only, never a substitute trade.
+                # Check it independently even if journal replay failed above.
+                try:
+                    book_at = _clock(real_clock())
+                    if not latched and _observe_book_stop(path, root, state, broker, position, manager,
+                            book_at, result, strategy, real_time=real_time,
+                            trailing_pct=trailing_pct):
+                        metric["outcome"] = "BOOK_OBSERVATION_STOP_PENDING"
+                        metric["trigger_source"] = "BOOK_OBSERVATION"
+                        metric["trigger_source_at"] = result.get("last_exit_source_quote_at")
+                except (FeedUnavailable, OvernightError, ValueError, TypeError,
+                        KeyError, IndexError, OSError) as book_error:
+                    result["alerts"].append({"ticker": ticker,
+                        "status": "BOOK_OBSERVATION_UNAVAILABLE",
+                        **_data_failure_details(book_error)})
                 _complete_latency(metric, position_started)
                 continue
             metric["quote_fetch_ms"] = _elapsed(quote_request_started)
@@ -783,9 +940,12 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
                     "error_type": type(exc).__name__,
                     "errno": getattr(exc, "errno", None),
                     "reason": str(exc)[:120] if isinstance(exc, JournalError) else "PEAK_READ_OR_VALIDATION_FAILURE"})
-                metric["outcome"] = "QUOTE_UNUSABLE"
-                _complete_latency(metric, position_started)
-                continue
+                # The quote was independently validated above. Losing stream
+                # peak history must not disable an already stored stop, the
+                # current-quote trail, pending SELLs or valid journal triggers.
+                # Keep the explicit alert/readiness degradation; never infer
+                # the missing peak, loosen a stored trail, or reuse its quote.
+                metric["outcome"] = "NO_TRIGGER"
             from .strategy_contracts import PARTICIPATION
             participation = position.get("strategy_version") == PARTICIPATION
             high = previous_high
@@ -1008,6 +1168,7 @@ def once(root, *, now=None, manager=None, trailing_pct=TRAILING_PCT,
             "status": result["status"],
             "alerts": result["alerts"][-20:],
             "pending_exits": result["pending_exits"][-20:],
+            "book_observations": result.get("book_observations", [])[-20:],
             "fills": len(result["fills"]),
             "cycle_duration_ms": round(
                 (clock_time.monotonic() - cycle_started) * 1000, 2),

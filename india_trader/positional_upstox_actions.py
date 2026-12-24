@@ -46,6 +46,28 @@ def _date(text):
     raise ActionUnavailable("CORPORATE_ACTION_DATE_UNKNOWN")
 
 
+def event_ex_date(row):
+    """One strict ex-date interpretation for classification and ratio proof."""
+    if not isinstance(row, dict):
+        raise ActionUnavailable("UPSTOX_ACTION_INVALID_ROW")
+    details = row.get("event_details", [])
+    if not isinstance(details, list):
+        raise ActionUnavailable("UPSTOX_ACTION_INVALID_DETAILS")
+    dates = []
+    for item in details:
+        if not isinstance(item, dict):
+            raise ActionUnavailable("UPSTOX_ACTION_INVALID_DETAILS")
+        label = str(item.get("name", "")).lower()
+        if "ex " in label or label.startswith("ex-") or (
+                "effective" in label and "date" in label):
+            dates.append(_date(item.get("value")))
+    if dates:
+        if len(set(dates)) != 1:
+            raise ActionUnavailable("UPSTOX_ACTION_CONFLICTING_EX_DATES")
+        return dates[0]
+    return _date(row.get("expiry_date"))
+
+
 def classify(data, isin, first_session, as_of):
     """Return auditable proof. Unknown/relevant capital action blocks BUY.
 
@@ -69,20 +91,7 @@ def classify(data, isin, first_session, as_of):
         title = row["name"].strip()
         if not 1 <= len(title) <= 200:
             raise ActionUnavailable("UPSTOX_ACTION_INVALID_NAME")
-        details = row.get("event_details", [])
-        if not isinstance(details, list):
-            raise ActionUnavailable("UPSTOX_ACTION_INVALID_DETAILS")
-        ex = None
-        for item in details:
-            if not isinstance(item, dict):
-                raise ActionUnavailable("UPSTOX_ACTION_INVALID_DETAILS")
-            label = str(item.get("name", "")).lower()
-            if "ex " in label or label.startswith("ex-") or (
-                    "effective" in label and "date" in label):
-                ex = _date(item.get("value"))
-                break
-        if ex is None:
-            ex = _date(row.get("expiry_date"))
+        ex = event_ex_date(row)
         if any(word in title.lower() for word in ADJUSTING_WORDS):
             if first_session <= ex <= as_of:
                 affected.append({"name": title, "ex_date": ex.isoformat()})
