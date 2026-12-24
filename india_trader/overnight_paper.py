@@ -21,7 +21,8 @@ from .core import IST, symbol
 from .market_data_manager import MarketDataManager
 from .paper_accounting import reconcile, report as accounting_report
 from .paper_costs import fill_charges, validate_schedule
-from .paper_lifecycle import _blank, _read, _save, _state, _state_lock
+from .paper_lifecycle import _blank, _read, _save, _state, _state_lock, _validated_state
+from .json_snapshot import load_json_snapshot
 from .strategy_contracts import CANDIDATES
 
 
@@ -131,13 +132,13 @@ def _load(path, strategy):
     if not path.is_file() or path.is_symlink():
         raise OvernightError("OVERNIGHT_PORTFOLIO_NOT_INITIALIZED")
     try:
-        raw_state = _read(path, "overnight paper portfolio")
+        raw_state = load_json_snapshot(path)
         # Check the immutable overnight assumptions before generic contract
         # migration. Otherwise a changed risk/cost schedule is reported as a
         # malformed ledger, hiding the actionable policy-pin violation.
         _policy(raw_state)
         initial = raw_state["initial_capital_inr"]
-        state = _state(path, {"initial_capital_inr": initial})
+        state = _validated_state(raw_state, {"initial_capital_inr": initial})
     except OvernightError:
         raise
     except (KeyError, ValueError, TypeError, OSError) as exc:
@@ -1350,119 +1351,120 @@ def overview(root, strategy, *, now=None, max_mark_age_seconds=30):
     from .overnight_entry_controls import remaining_staged_buy_actions
     clock = _clock(now)
     path = _path(root, strategy)
-    with _state_lock(path):
-        state = _load(path, strategy)
-        summary = accounting_report(state)
-        from .strategy_contracts import summary as contract_summary
-        contracts = contract_summary(state)
-        last = state.get("last_monitor_session") or state["last_settlement_session"]
-        coherent = bool(last and all(
-            state["last_marks"].get(p["ticker"], {}).get("as_of") == last and
-            state["last_marks"].get(p["ticker"], {}).get("mark_kind") ==
-                "COMPLETED_EOD_BROKER_DAILY"
-            for p in state["positions"]))
-        valuation = None
-        if coherent:
-            valuation = float(money(dec(state["cash_inr"]) + sum(
-                dec(p["quantity"]) * dec(state["last_marks"][p["ticker"]]["price_inr"])
-                for p in state["positions"])))
-        protect = state.get(strategy + "_protection")
-        protected_rows = []
-        if strategy in ("swing", "positional") :
-            for p in state["positions"]:
-                pending = next((o for o in state["orders"]
-                                if o["ticker"] == p["ticker"] and o["side"] == "SELL" and
-                                o["status"] in ("PENDING", "PARTIAL")), None)
-                mark = state["last_marks"].get(p["ticker"], {})
-                exit_orders = [o for o in state["orders"]
-                               if o.get("ticker") == p["ticker"] and
-                               o.get("side") == "SELL"]
-                last_exit = max((o.get("submitted_at", "") for o in exit_orders),
-                                default=None)
-                exit_ids = {o["id"] for o in exit_orders}
-                last_fill = max((e.get("at", "") for e in state["events"]
-                                 if e.get("kind") == "SIMULATED_FILL" and
-                                 e.get("order_id") in exit_ids), default=None)
-                # Protect the dashboard from age-invalid, future-dated,
-                # fabricated-source and outside-session 'live' quote marks.
-                # An old ledger mark remains useful *historical* evidence,
-                # but it cannot be presented as a fresh executable quote.
-                live = display_mark(mark, p, clock,
-                                    max_age_seconds=max_mark_age_seconds, root=root)
-                raw_unrealized = (float(money(
-                    (dec(live["price"]) - dec(p["average_cost_inr"])) * p["quantity"]))
-                    if live["status"] == "FRESH" else None)
-                protected_rows.append({
-                    "ticker": p["ticker"], "quantity": p["quantity"],
-                    "strategy_id": p.get("strategy_id"),
-                    "strategy_version": p.get("strategy_version"),
-                    "risk_policy_version": p.get("risk_policy_version"),
-                    "cost_policy_version": p.get("cost_policy_version"),
-                    "exit_policy_version": p.get("exit_policy_version"),
-                    "last_exit_trigger_at": last_exit,
-                    "last_exit_fill_at": last_fill,
-                    "unrealized_mark_pnl_inr": raw_unrealized,
-                    "original_stop_inr": p["stop_inr"],
-                    "active_stop_inr": p.get("trailing_stop_inr", p["stop_inr"]),
-                    "target_inr": p.get("target_inr"),
-                    "target_is_research_only": strategy == "positional",
-                    "high_water_inr": p.get("high_water_inr"),
-                    "pending_exit_quantity": (pending["quantity"] - pending["filled_quantity"]
-                                              if pending else 0),
-                    "pending_exit_reason": pending.get("reason") if pending else None,
-                    "pending_status": pending.get("status") if pending else None,
-                    # Last observed quote timestamp/provider remain visible
-                    # for provenance, but stale price/P&L MUST be null.
-                    "market_price_inr": live["price"],
-                    "market_price_at": live["at"],
-                    "market_price_provider": live["provider"],
-                    "market_mark_status": live["status"],
-                    "market_mark_age_seconds": live["age_seconds"],
-                    "market_mark_max_age_seconds": live["max_age_seconds"],
-                })
-        from .gemini_operational_review import cancellations as cancellation_report
-        original_cancellation_evidence = cancellation_report(state, strategy)
-        return {
-            "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
-            "cancellation_diagnostics": original_cancellation_evidence,
-            "strategy_contracts": contracts,
-            "swing_protection": protect if strategy == "swing" else None,
-            "swing_protected_positions": protected_rows if strategy == "swing" else [],
-            "positional_protection": protect if strategy == "positional" else None,
-            "positional_protected_positions": (protected_rows if
-                                               strategy == "positional" else []),
-            "live_mark_max_age_seconds": max_mark_age_seconds,
-            "live_mark_fresh_positions": sum(
-                row["market_mark_status"] == "FRESH" for row in protected_rows),
-            "live_mark_unavailable_positions": sum(
-                row["market_mark_status"] != "FRESH" for row in protected_rows),
-            "live_mark_checked_at": clock.isoformat(),
-            "orders_possible": False, "paper_only": True,
-            "portfolio_id": state["portfolio_id"], "accounting": summary,
-            "eod_marked_equity_inr": valuation,
-            "valuation_status": ("LAST_VERIFIED_EOD" if coherent and
-                               state.get("last_monitor_session") else
-                               "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK"),
-            "last_settlement_session": state["last_settlement_session"],
-            "last_monitor_session": state.get("last_monitor_session"),
-            "entry_cancel_audit": state.get("entry_cancel_audit", [])[-5:],
-            "pending_buy_orders": sum(1 for o in state["orders"]
-                if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
-            "pending_buy_remaining_shares": sum(
-                o["quantity"] - o["filled_quantity"] for o in state["orders"]
-                if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
-            "staged_buy_actions": remaining_staged_buy_actions(state, strategy),
-            "eod_risk_guard": state.get("eod_risk_guard"),
-            "last_mark_session": last,
-            "weekly_reviews": state["weekly_reviews"],
-            "monthly_reviews": state.get("monthly_reviews", 0),
-            "last_monthly_review": state.get("last_monthly_review"),
-            "batches": [{key: b.get(key) for key in
-                         ("id", "status", "source_date", "settlement_session", "simulated_fills",
-                          "cancel_reason", "execution_model", "strategy_version",
-                          "rebalance_month", "retry_exhausted")}
-                        for b in state["overnight_batches"]],
-        }
+    # Writers publish atomically. Validate one committed snapshot without
+    # contending with their exclusive lock across broker/network operations.
+    state = _load(path, strategy)
+    summary = accounting_report(state)
+    from .strategy_contracts import summary as contract_summary
+    contracts = contract_summary(state)
+    last = state.get("last_monitor_session") or state["last_settlement_session"]
+    coherent = bool(last and all(
+        state["last_marks"].get(p["ticker"], {}).get("as_of") == last and
+        state["last_marks"].get(p["ticker"], {}).get("mark_kind") ==
+            "COMPLETED_EOD_BROKER_DAILY"
+        for p in state["positions"]))
+    valuation = None
+    if coherent:
+        valuation = float(money(dec(state["cash_inr"]) + sum(
+            dec(p["quantity"]) * dec(state["last_marks"][p["ticker"]]["price_inr"])
+            for p in state["positions"])))
+    protect = state.get(strategy + "_protection")
+    protected_rows = []
+    if strategy in ("swing", "positional") :
+        for p in state["positions"]:
+            pending = next((o for o in state["orders"]
+                            if o["ticker"] == p["ticker"] and o["side"] == "SELL" and
+                            o["status"] in ("PENDING", "PARTIAL")), None)
+            mark = state["last_marks"].get(p["ticker"], {})
+            exit_orders = [o for o in state["orders"]
+                           if o.get("ticker") == p["ticker"] and
+                           o.get("side") == "SELL"]
+            last_exit = max((o.get("submitted_at", "") for o in exit_orders),
+                            default=None)
+            exit_ids = {o["id"] for o in exit_orders}
+            last_fill = max((e.get("at", "") for e in state["events"]
+                             if e.get("kind") == "SIMULATED_FILL" and
+                             e.get("order_id") in exit_ids), default=None)
+            # Protect the dashboard from age-invalid, future-dated,
+            # fabricated-source and outside-session 'live' quote marks.
+            # An old ledger mark remains useful *historical* evidence,
+            # but it cannot be presented as a fresh executable quote.
+            live = display_mark(mark, p, clock,
+                                max_age_seconds=max_mark_age_seconds, root=root)
+            raw_unrealized = (float(money(
+                (dec(live["price"]) - dec(p["average_cost_inr"])) * p["quantity"]))
+                if live["status"] == "FRESH" else None)
+            protected_rows.append({
+                "ticker": p["ticker"], "quantity": p["quantity"],
+                "strategy_id": p.get("strategy_id"),
+                "strategy_version": p.get("strategy_version"),
+                "risk_policy_version": p.get("risk_policy_version"),
+                "cost_policy_version": p.get("cost_policy_version"),
+                "exit_policy_version": p.get("exit_policy_version"),
+                "last_exit_trigger_at": last_exit,
+                "last_exit_fill_at": last_fill,
+                "unrealized_mark_pnl_inr": raw_unrealized,
+                "original_stop_inr": p["stop_inr"],
+                "active_stop_inr": p.get("trailing_stop_inr", p["stop_inr"]),
+                "target_inr": p.get("target_inr"),
+                "target_is_research_only": strategy == "positional",
+                "high_water_inr": p.get("high_water_inr"),
+                "pending_exit_quantity": (pending["quantity"] - pending["filled_quantity"]
+                                          if pending else 0),
+                "pending_exit_reason": pending.get("reason") if pending else None,
+                "pending_status": pending.get("status") if pending else None,
+                # Last observed quote timestamp/provider remain visible
+                # for provenance, but stale price/P&L MUST be null.
+                "market_price_inr": live["price"],
+                "market_price_at": live["at"],
+                "market_price_provider": live["provider"],
+                "market_mark_status": live["status"],
+                "market_mark_age_seconds": live["age_seconds"],
+                "market_mark_max_age_seconds": live["max_age_seconds"],
+            })
+    from .gemini_operational_review import cancellations as cancellation_report
+    original_cancellation_evidence = cancellation_report(state, strategy)
+    return {
+        "mode": "PAPER_ONLY", "strategy": strategy, "account_kind": "OVERNIGHT_PAPER",
+        "cancellation_diagnostics": original_cancellation_evidence,
+        "strategy_contracts": contracts,
+        "swing_protection": protect if strategy == "swing" else None,
+        "swing_protected_positions": protected_rows if strategy == "swing" else [],
+        "positional_protection": protect if strategy == "positional" else None,
+        "positional_protected_positions": (protected_rows if
+                                           strategy == "positional" else []),
+        "live_mark_max_age_seconds": max_mark_age_seconds,
+        "live_mark_fresh_positions": sum(
+            row["market_mark_status"] == "FRESH" for row in protected_rows),
+        "live_mark_unavailable_positions": sum(
+            row["market_mark_status"] != "FRESH" for row in protected_rows),
+        "live_mark_checked_at": clock.isoformat(),
+        "orders_possible": False, "paper_only": True,
+        "portfolio_id": state["portfolio_id"], "accounting": summary,
+        "eod_marked_equity_inr": valuation,
+        "valuation_status": ("LAST_VERIFIED_EOD" if coherent and
+                           state.get("last_monitor_session") else
+                           "LAST_SETTLEMENT_EOD" if coherent else "NO_VERIFIED_EOD_MARK"),
+        "last_settlement_session": state["last_settlement_session"],
+        "last_monitor_session": state.get("last_monitor_session"),
+        "entry_cancel_audit": state.get("entry_cancel_audit", [])[-5:],
+        "pending_buy_orders": sum(1 for o in state["orders"]
+            if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
+        "pending_buy_remaining_shares": sum(
+            o["quantity"] - o["filled_quantity"] for o in state["orders"]
+            if o["side"] == "BUY" and o["status"] in ("PENDING", "PARTIAL")),
+        "staged_buy_actions": remaining_staged_buy_actions(state, strategy),
+        "eod_risk_guard": state.get("eod_risk_guard"),
+        "last_mark_session": last,
+        "weekly_reviews": state["weekly_reviews"],
+        "monthly_reviews": state.get("monthly_reviews", 0),
+        "last_monthly_review": state.get("last_monthly_review"),
+        "batches": [{key: b.get(key) for key in
+                     ("id", "status", "source_date", "settlement_session", "simulated_fills",
+                      "cancel_reason", "execution_model", "strategy_version",
+                      "rebalance_month", "retry_exhausted")}
+                    for b in state["overnight_batches"]],
+    }
 
 
 def main(argv=None):

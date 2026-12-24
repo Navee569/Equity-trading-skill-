@@ -175,7 +175,11 @@ def _state(path, cfg):
         raise LifecycleError("paper lifecycle state path is invalid")
     if not path.is_file():
         return _blank(cfg)
-    doc = _read(path, "paper lifecycle state")
+    return _validated_state(_read(path, "paper lifecycle state"), cfg)
+
+
+def _validated_state(doc, cfg):
+    """Validate/migrate one captured document without a second disk read."""
     if doc.get("version") != 1 or doc.get("mode") != "PAPER_ONLY" or \
             doc.get("orders_possible") is not False or \
             dec(doc.get("initial_capital_inr", -1)) != money(cfg["initial_capital_inr"]) or \
@@ -231,7 +235,8 @@ def _save(path, doc, *, migrate=True):
                                     allow_nan=False) + "\n")
         if path.is_symlink():
             raise LifecycleError("paper lifecycle state path changed to a symlink")
-        os.replace(temporary, path)
+        from .json_snapshot import replace_snapshot
+        replace_snapshot(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
