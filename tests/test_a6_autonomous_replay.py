@@ -97,6 +97,9 @@ class AutonomousReplayTests(unittest.TestCase):
             engine_path = state / "market-engine.json"
             committee_path = state / "ai-committee.json"
             paper_path = state / "paper-lifecycle.json"
+            # Replay evidence is produced by the committee in this scenario.
+            cfg = paper_config(Path("examples/paper_lifecycle_config.json"))
+            cfg["ai_debate_enabled"] = True
             outcomes = []
             for session in archive["sessions"]:
                 day = date.fromisoformat(session["date"])
@@ -109,7 +112,7 @@ class AutonomousReplayTests(unittest.TestCase):
                 signals = scanned["detailed"]["new_signals"] if scanned["detailed"] else []
                 if session["condition"] == "flat":
                     self.assertEqual(signals, [])
-                    paper = PaperLifecycle(paper_config(Path("examples/paper_lifecycle_config.json")), paper_path, feed,
+                    paper = PaperLifecycle(dict(cfg), paper_path, feed,
                                            sector_resolver=FakeSectors())
                     self.assertEqual(paper.cycle(at, engine_path, committee_path)["fills"], [])
                     outcomes.append("NO_ENTRY")
@@ -132,7 +135,7 @@ class AutonomousReplayTests(unittest.TestCase):
                 self.assertLessEqual(datetime.fromisoformat(replays[0]["data"]["as_of"]), at)
                 entry = at.replace(minute=42, second=0)
                 feed.now = entry
-                paper = PaperLifecycle(paper_config(Path("examples/paper_lifecycle_config.json")), paper_path, feed,
+                paper = PaperLifecycle(dict(cfg), paper_path, feed,
                                        sector_resolver=FakeSectors())
                 bought = paper.cycle(entry, engine_path, committee_path)
                 self.assertEqual([f["side"] for f in bought["fills"]], ["BUY"], bought)

@@ -251,6 +251,8 @@ class PaperPortfolioTests(unittest.TestCase):
         source = Path.cwd() / "examples/paper_lifecycle_config.json"
         (self.root / "examples/paper_lifecycle_config.json").write_bytes(source.read_bytes())
         self.cfg = load_settings(self.root, "paper")
+        # Portfolio fixtures enter through their supplied committee decisions.
+        self.cfg["ai_debate_enabled"] = True
         save_settings(self.root, "paper", self.cfg)
         self.path = self.root / "trader/state/paper-lifecycle.json"
         _save(self.path, _blank(load_config(self.root / "trader/settings/paper_lifecycle.json")))

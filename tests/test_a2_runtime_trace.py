@@ -63,7 +63,10 @@ class RuntimeTraceTests(unittest.TestCase):
 
             manager = AlignedManager()
             entry_at = DAY.replace(minute=42, second=0)
-            paper = paper_lifecycle.PaperLifecycle(paper_lifecycle.load_config(Path("examples/paper_lifecycle_config.json")), paper_path,
+            # This trace exercises the committee-reviewed lifecycle explicitly.
+            paper_cfg = paper_lifecycle.load_config(Path("examples/paper_lifecycle_config.json"))
+            paper_cfg["ai_debate_enabled"] = True
+            paper = paper_lifecycle.PaperLifecycle(paper_cfg, paper_path,
                                                    manager, sector_resolver=FakeSectors())
             real_submit = LocalPaperBroker.submit
             real_fill = LocalPaperBroker.fill

@@ -34,6 +34,9 @@ class FailureDrills(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory(prefix="a5-drill-", dir=Path.cwd())
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
+        # These lifecycle drills supply committee decisions, not direct replay data.
+        self.paper_cfg = paper_config(Path("examples/paper_lifecycle_config.json"))
+        self.paper_cfg["ai_debate_enabled"] = True
 
     def _paper(self, manager=None):
         engine = self.root / "engine.json"
@@ -44,7 +47,7 @@ class FailureDrills(unittest.TestCase):
             "decisions": [decision()], "last_run": {"status": "DECISIONS_RECORDED"},
             "orders_possible": False}), encoding="utf-8")
         path = self.root / "paper.json"
-        return PaperLifecycle(paper_config(Path("examples/paper_lifecycle_config.json")), path, manager or PaperManager(),
+        return PaperLifecycle(dict(self.paper_cfg), path, manager or PaperManager(),
                               sector_resolver=FakeSectors()), path, engine, committee
 
     def test_provider_outage_uses_independent_fyers_fallback(self):
@@ -149,7 +152,7 @@ class FailureDrills(unittest.TestCase):
         paper, path, engine, committee = self._paper(manager)
         first = paper.cycle(DAY, engine, committee)
         self.assertEqual(first["fills"][0]["status"], "PARTIAL")
-        restarted = PaperLifecycle(paper_config(Path("examples/paper_lifecycle_config.json")), path, manager,
+        restarted = PaperLifecycle(dict(self.paper_cfg), path, manager,
                                    sector_resolver=FakeSectors())
         self.assertEqual(restarted.cycle(DAY, engine, committee)["fills"], [])
         later = restarted.cycle(DAY + timedelta(minutes=1), engine, committee)

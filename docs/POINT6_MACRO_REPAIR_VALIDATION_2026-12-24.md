@@ -1,5 +1,9 @@
 # Point 6 and accumulated repair validation — 24 December 2026
 
+Follow-up: the six test-fixture failures recorded below are repaired in
+[SIX_TEST_FIXTURE_REPAIR_2026-12-24.md](SIX_TEST_FIXTURE_REPAIR_2026-12-24.md).
+The results here describe the earlier Point 6 release, not the latest suite.
+
 ## Scope and verdict
 
 Point 6 is the false RBI meeting-calendar revision warning from the 23 December
