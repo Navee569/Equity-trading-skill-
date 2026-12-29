@@ -36,8 +36,9 @@ MIN_DAILY_BARS = 30
 DEFAULT_UNIVERSE = "trader/nifty500-universe.txt"
 NOTE = "A scan lists charts matching a rule; it is not a recommendation or a verified trade signal."
 
-# NSE equities holiday list published at nseindia.com/resources/exchange-communication-holidays.
-# Only 2026 is built in. Unknown future calendars fail closed for ORB.
+# NSE cash-market holidays published on the exchange holiday page and in
+# circular NSE/CMTR/78111 dated 2026-12-22 for calendar year 2027. Unknown
+# future calendars continue to fail closed for ORB.
 NSE_HOLIDAYS = {
     "2026-01-15": "Maharashtra municipal election",
     "2026-01-26": "Republic Day",
@@ -56,8 +57,27 @@ NSE_HOLIDAYS = {
     "2026-11-10": "Diwali Balipratipada",
     "2026-11-24": "Guru Nanak Jayanti",
     "2026-12-25": "Christmas Day",
+    "2027-01-26": "Republic Day",
+    "2027-03-06": "Mahashivratri",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-01": "Maharashtra Day",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-08-15": "Independence Day",
+    "2027-09-04": "Ganesh Chaturthi",
+    "2027-10-02": "Mahatma Gandhi Jayanti",
+    "2027-10-09": "Dussehra",
+    "2027-10-29": "Diwali Laxmi Pujan; Muhurat timings to be notified",
+    "2027-10-30": "Diwali-Balipratipada",
+    "2027-11-14": "Prakash Gurpurab Sri Guru Nanak Dev",
+    "2027-12-25": "Christmas",
 }
-CALENDAR_YEARS = (2026,)
+CALENDAR_YEARS = (2026, 2027)
 OPEN = datetime.time(9, 15)
 CLOSE = datetime.time(15, 15)  # conservative continuous-bar cutoff; CAS may begin
 DAILY_CLOSE = datetime.time(15, 30)

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from india_trader.core import IST
 from india_trader.swing_nse_events import (
-    EventEvidenceError, _event_rows, _url, check, collect)
+    EventEvidenceError, _event_rows, _session_horizon, _url, check, collect)
 
 AS_OF = date(2026, 11, 13)
 ENTRY = date(2026, 11, 16)
@@ -184,6 +184,12 @@ class VerifiedFutureEvents(TestCase):
         with self.assertRaisesRegex(
                 EventEvidenceError, "FUTURE_SESSION_HOLIDAYS_UNVERIFIED"):
             collect(".", AS_OF, MEMBERS, entry_day=ENTRY, now=AT)
+
+    def test_official_2027_calendar_covers_year_boundary_event_horizon(self):
+        clock = datetime(2026, 12, 29, 14, 9, tzinfo=IST)
+        horizon = _session_horizon(date(2026, 12, 30), now=clock, root=".")
+        self.assertEqual(horizon, [
+            date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1)])
 
     def test_source_url_stays_on_exact_nse_origin(self):
         self.assertEqual(

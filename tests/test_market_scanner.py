@@ -87,7 +87,9 @@ class MarketScannerTests(unittest.TestCase):
         self.assertEqual(m.to_ist(datetime(2026, 10, 28, 4, 0)), datetime(2026, 10, 28, 9, 30))
         self.assertFalse(m.trading_day(date(2026, 10, 20))[0])
         self.assertFalse(m.trading_day(date(2026, 11, 8))[0])
-        self.assertFalse(m.trading_day(date(2027, 1, 4))[0])
+        self.assertTrue(m.trading_day(date(2027, 1, 4))[0])
+        self.assertFalse(m.trading_day(date(2027, 1, 26))[0])
+        self.assertFalse(m.trading_day(date(2028, 1, 4))[0])
         with self.assertRaises(m.ScanError):
             m.orb_window(m.parse_now("2026-10-20 10:00"), m.parse_hhmm("10:00"), 15,
                          m.parse_hhmm("15:10"))
