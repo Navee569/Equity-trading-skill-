@@ -168,8 +168,12 @@ def research(root, as_of, *, now=None, manager=None, fetcher=None,
                                allow_short_history=True, recover_nse=True)
     verified = eligibility if eligibility is not None else (
         load_eligibility(root, as_of, members, now=clock))
+    # Keep deterministic clocks supplied by a test/replay, but let the live
+    # event collector take a fresh clock. The session watcher writes its proof
+    # concurrently, so reusing the scan-start clock can make a newer valid
+    # proof look future-dated and block the otherwise verified current session.
     scheduled = events if events is not None else (
-        collect_events(root, as_of, sorted(members), entry_day=day, now=clock))
+        collect_events(root, as_of, sorted(members), entry_day=day, now=now))
     if (not isinstance(verified, dict) or
             set(verified) != set(members) or
             not isinstance(scheduled, dict) or

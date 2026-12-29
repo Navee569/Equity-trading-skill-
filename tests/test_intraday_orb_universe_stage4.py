@@ -182,6 +182,32 @@ class ORBCredentialRefreshTests(TestCase):
                     orb.research(root, TODAY, now=MORNING)
 
 
+class ORBEventClockTests(TestCase):
+    class Manager:
+        def fetch_daily_history(self, ticker, as_of, *, allow_short_history=False,
+                                recover_nse=False):
+            return daily(ticker, as_of)
+
+    def _capture_event_clock(self, *, clock_marker):
+        from india_trader import intraday_orb_universe as orb
+
+        with TemporaryDirectory() as root, patch.object(
+                orb, "trading_day", return_value=(True, "")), patch.object(
+                orb, "first_session", return_value=MORNING.date()), patch.object(
+                orb, "collect_events", side_effect=RuntimeError("STOP_AFTER_EVENT_CLOCK")) as collect:
+            with self.assertRaisesRegex(RuntimeError, "STOP_AFTER_EVENT_CLOCK"):
+                orb.research(
+                    root, TODAY, now=clock_marker, manager=self.Manager(),
+                    memberships=SYMBOLS, eligibility=audit())
+            return collect.call_args.kwargs["now"]
+
+    def test_live_research_refreshes_clock_before_event_proof_check(self):
+        self.assertIsNone(self._capture_event_clock(clock_marker=None))
+
+    def test_explicit_replay_clock_is_preserved_for_event_proof_check(self):
+        self.assertIs(self._capture_event_clock(clock_marker=EOD), EOD)
+
+
 class ORBReportPublicationTests(TestCase):
     def test_immutable_report_uses_short_temporary_name(self):
         from india_trader import intraday_orb_universe as orb

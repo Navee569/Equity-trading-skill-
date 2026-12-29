@@ -35,7 +35,11 @@ class FullDayIntegrationTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from india_trader.web_api import create_app
 
-        with tempfile.TemporaryDirectory(prefix="a4-paper-day-", dir=Path.cwd()) as folder:
+        # Keep temporary test state outside the checked-out source tree. Some
+        # Windows workspaces apply guarded directory creation to the checkout,
+        # which can hang tempfile's collision retry loop instead of testing the
+        # paper pipeline.
+        with tempfile.TemporaryDirectory(prefix="a4-paper-day-") as folder:
             root = Path(folder)
             state = root / "trader/state"
             state.mkdir(parents=True)

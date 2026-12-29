@@ -87,6 +87,23 @@ class DynamicNseSessionProof(TestCase):
         self.assertEqual(refreshed["status"], "OPEN_VERIFIED")
         self.assertTrue(market_scanner.trading_day(DAY, now=later, root=self.root)[0])
 
+    def test_live_window_reads_shared_proof_before_sampling_wall_clock(self):
+        record = {
+            "status": "OPEN_VERIFIED", "date": DAY.isoformat(),
+            "at": OPEN.isoformat(), "paper_only": True,
+            "orders_possible": False,
+            "continuous_window": {
+                "date": DAY.isoformat(), "kind": "SPECIAL",
+                "start_at": OPEN.isoformat(),
+                "end_at": (OPEN + timedelta(minutes=10)).isoformat(),
+            },
+        }
+        calls = []
+        with patch.object(live, "_read", side_effect=lambda _: calls.append("read") or record), \
+                patch.object(live, "_clock", side_effect=lambda _: calls.append("clock") or OPEN):
+            self.assertIsNotNone(live.current_window(DAY, now=None))
+        self.assertEqual(calls, ["read", "clock"])
+
     def test_upstox_wrong_exchange_old_or_future_transition_rejected(self):
         for raw in (
             fake_status(OPEN, exchange="BSE"),

@@ -9,6 +9,7 @@ import zipfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from india_trader import market_scanner as m
@@ -65,6 +66,8 @@ class MarketScannerTests(unittest.TestCase):
         self.assertIn("/chart/TCS.NS", yahoo.call_args_list[1].args[0])
 
     def test_bse_stage_one_prefers_upstox_before_yahoo(self):
+        from india_trader.market_data_manager import MarketDataManager
+
         ticker = "500325.BO"
         series = bars([100, 100, 100, 105, 106])
         rows = [{"timestamp": datetime.fromtimestamp(ts, IST).isoformat(),
@@ -72,7 +75,13 @@ class MarketScannerTests(unittest.TestCase):
                  "low": series["l"][i], "close": series["c"][i],
                  "volume": series["v"][i]} for i, ts in enumerate(series["t"])]
         args = SimpleNamespace(max_source_fallback=0, json=True, quiet=True)
-        with patch.dict(os.environ, {"UPSTOX_ANALYTICS_TOKEN": "test-token"}), \
+        with TemporaryDirectory() as root, \
+                patch.dict(os.environ, {"UPSTOX_ANALYTICS_TOKEN": "test-token",
+                                        "UPSTOX_ANALYTICS_EXPIRES_AT": ""}), \
+                patch("india_trader.market_data_manager.MarketDataManager",
+                      side_effect=lambda: MarketDataManager(
+                          audit_path=Path(root) / "provider-events.jsonl",
+                          root=root)), \
                 patch.object(m, "yahoo_get") as yahoo, \
                 patch("india_trader.intraday_sources.upstox_instrument", return_value="INE002A01018"), \
                 patch("india_trader.intraday_sources.upstox_bars", return_value=rows) as up:

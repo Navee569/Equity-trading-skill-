@@ -230,10 +230,15 @@ def once(root=".", *, now=None, schedule=None, status_fetcher=None, token=None):
 
 def current_window(day, *, root=".", now=None):
     """Evidence-backed continuous-trading window, never unverified future."""
-    clock = _clock(now)
-    if not isinstance(day, date) or day != clock.date():
+    if not isinstance(day, date):
         return None
     record = _read(Path(root) / STATE)
+    # Sample wall time after reading the shared file. A watcher may atomically
+    # publish a newer heartbeat between a caller's clock sample and this read,
+    # which otherwise makes valid open-session evidence appear future-dated.
+    clock = _clock(now)
+    if day != clock.date():
+        return None
     if not record or record.get("date") != day.isoformat() or (
             record.get("paper_only") is not True or
             record.get("orders_possible") is not False):

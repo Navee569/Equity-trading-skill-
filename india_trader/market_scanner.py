@@ -147,7 +147,9 @@ def trading_day(d, *, now=None, root="."):
                                          observed_session_day)
     clock = session_clock(now)
     if d == clock.date():
-        proof = current_window(d, root=root, now=clock)
+        # Preserve an explicit replay clock, while allowing the runtime helper
+        # to sample a fresh clock after reading its concurrently updated proof.
+        proof = current_window(d, root=root, now=now)
         if proof is not None:
             return True, ""
         if observed_session_day(d, root=root, now=clock):

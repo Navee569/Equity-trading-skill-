@@ -194,7 +194,10 @@ def collect(root, as_of, members, *, entry_day, now=None, opener=None):
             or any(not isinstance(t, str) or not t.endswith(".NS")
                    for t in members)):
         raise EventEvidenceError("SWING_EVENT_MEMBERSHIP_OR_DATE_INVALID")
-    sessions = _session_horizon(entry_day, root=root, now=clock)
+    # In production, use a live clock for each session proof check. The caller
+    # may have captured its scan clock before the session watcher refreshed the
+    # shared proof file. Explicit replay/test clocks remain deterministic.
+    sessions = _session_horizon(entry_day, root=root, now=now)
     # Whole exchange calendar through the second following session, plus
     # 7 days to identify meeting records reported somewhat beyond this
     # entry's immediate blackout window, improving source-completeness checks.
