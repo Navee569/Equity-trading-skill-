@@ -198,6 +198,13 @@ def _combine_candidate(day, annual, timed, revisions, calendar_item=None):
             revisions.append({"date": key,
                               "reason": "PUBLISHED_NSE_HOLIDAY_BUT_PROVIDER_REPORTS_OPEN"})
         if annual["start"] == start and annual["end"] == end:
+            # A fresh date-specific Upstox timing response that matches the
+            # annual baseline is current schedule evidence in its own right.
+            # Keep a stale annual holiday cache from downgrading this exact
+            # date match to PROVISIONAL after the timing and NSE circular
+            # crosschecks have both refreshed successfully.
+            if timed.get("health") == "FRESH":
+                annual["confidence"] = "RECENT_PROVIDER_CALENDAR"
             return annual, "CONFLICT" if annual["source_conflict"] else "MATCH"
         annual["source_conflict"] = True
         revisions.append({"date": key, "reason": "NSE_DAILY_TIMING_DISAGREES_WITH_ANNUAL_OR_CIRCULAR"})

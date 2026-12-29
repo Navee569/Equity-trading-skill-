@@ -164,6 +164,33 @@ class NextNseSessionTests(TestCase):
         self.assertEqual(second["session"]["date"], first["session"]["date"])
         self.assertEqual((self.root / cal.calendar_source.DEFAULT_CACHE).read_bytes(), old)
 
+    def test_fresh_matching_date_timing_overrides_stale_annual_cache(self):
+        now = datetime(2026, 12, 29, 11, 34, tzinfo=IST)
+        annual = {"year": 2026, "retrieved_at": "2026-12-29T08:00:00+05:30",
+                  "events": {}}
+        crosscheck = {
+            "days": {"2026-12-29": {
+                "health": "FRESH", "checked_at": now.isoformat(),
+                "evidence": {"state": "OPEN", "start": "09:15",
+                             "end": "15:30",
+                             "source_url": "https://api.upstox.com/v2/market/timings/2026-12-29"}}},
+            "rss": {"health": "FRESH", "checked_at": now.isoformat(),
+                    "evidence": {"notices": []}},
+            "circulars_source_url": "https://www.nseindia.com/resources/exchange-communication-circulars",
+        }
+        with patch.object(cal, "_calendar", return_value=(annual, "STALE")), \
+                patch("india_trader.session_crosscheck.check", return_value=crosscheck):
+            result = cal.next_session(
+                self.root, now=now, fetcher=lambda _: b"ignored",
+                timing_fetcher=lambda *_: b"ignored", rss_fetcher=lambda: b"ignored")
+
+        self.assertEqual(result["status"], "VERIFIED")
+        self.assertEqual(result["session"]["date"], "2026-12-29")
+        self.assertEqual(result["session"]["confidence"], "RECENT_PROVIDER_CALENDAR")
+        self.assertEqual(result["crosscheck"]["date_timings"]["state"], "MATCH")
+        self.assertEqual(result["crosscheck"]["nse_circulars"]["state"], "CHECKED")
+        self.assertTrue(result["session"]["active"])
+
     def test_authenticated_web_endpoint_does_not_call_automation(self):
         from fastapi.testclient import TestClient
         from india_trader.web_api import create_app
