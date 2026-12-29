@@ -121,7 +121,24 @@ class SessionObservationAudit(TestCase):
  def test_1520_observes_held_stop_and_latches_intent_without_auction_fill(self):
   t=self.fixture();at=legacy.NOW.replace(hour=15,minute=20);self.window(t,at);p=t._state()['positions'][0];feed=ObservationTape(at,p['stop_inr']-2)
   with patch('india_trader.swing_protection.nse_session',return_value=(time(9,15),time(15,15))):r=swing_protection.once(t.root,now=at,manager=feed)
-  self.assertTrue(feed.calls,'15:20 must still observe holdings');self.assertFalse(r['fills']);self.assertEqual(len(t._state()['positions']),1);self.assertEqual(t._state()['orders'][-1]['side'],'SELL');self.assertEqual(t._state()['orders'][-1]['status'],'PENDING');self.assertEqual(r['status'],'MONITOR_DEGRADED');self.assertEqual(len(r['pending_exits']),1);self.assertEqual(reconcile(t._state())['status'],'BALANCED')
+  self.assertTrue(feed.calls,'15:20 must still observe holdings');self.assertFalse(r['fills']);self.assertEqual(len(t._state()['positions']),1);self.assertEqual(t._state()['orders'][-1]['side'],'SELL');self.assertEqual(t._state()['orders'][-1]['status'],'PENDING');self.assertEqual(r['status'],'MONITOR_DEGRADED');self.assertEqual(len(r['pending_exits']),1);self.assertEqual(swing_protection.health(t.root,now=at)['readiness'],'DEGRADED');self.assertEqual(reconcile(t._state())['status'],'BALANCED')
+ def test_1520_clean_observation_is_ready_without_execution_authority(self):
+  t=self.fixture();at=legacy.NOW.replace(hour=15,minute=20);self.window(t,at);p=t._state()["positions"][0]
+  price=(float(p["stop_inr"])+float(p["target_inr"]))/2;feed=ObservationTape(at,price)
+  with patch("india_trader.swing_protection.nse_session",return_value=(time(9,15),time(15,15))):r=swing_protection.once(t.root,now=at,manager=feed)
+  self.assertTrue(feed.calls);self.assertFalse(r["fills"]);self.assertFalse(r["alerts"])
+  self.assertEqual(r["status"],"MONITOR_OBSERVING");self.assertTrue(r["observation_only"])
+  self.assertFalse(r["execution_authorized"]);self.assertEqual(r["observed_without_execution"],[legacy.NAME])
+  ready=swing_protection.readiness(t.root,now=at)
+  self.assertEqual(ready["readiness"],"READY_OBSERVATION_ONLY")
+  self.assertFalse(ready["orders_possible"]);self.assertEqual(reconcile(t._state())["status"],"BALANCED")
+ def test_1520_stale_session_cutoff_proof_is_not_ready(self):
+  t=self.fixture();at=legacy.NOW.replace(hour=15,minute=20);self.window(t,at);path=t.root/"trader/state/nse-execution-session.json"
+  record=json.loads(path.read_text());record["at"]=(at-timedelta(seconds=41)).isoformat();path.write_text(json.dumps(record))
+  p=t._state()["positions"][0];price=(float(p["stop_inr"])+float(p["target_inr"]))/2;feed=ObservationTape(at,price)
+  with patch("india_trader.swing_protection.nse_session",return_value=(time(9,15),time(15,15))):r=swing_protection.once(t.root,now=at,manager=feed)
+  self.assertTrue(feed.calls);self.assertFalse(r["fills"]);self.assertEqual(r["status"],"MARKET_CLOSED")
+  self.assertEqual(swing_protection.health(t.root,now=at)["readiness"],"DEGRADED")
  def test_0915_stop_intent_waits_for_first_completed_continuous_minute(self):
   t=self.fixture();at=legacy.NOW.replace(hour=9,minute=15);p=t._state()['positions'][0]
   r=swing_protection.once(t.root,now=at,manager=legacy.TapeFeed(at,p['stop_inr']-2))

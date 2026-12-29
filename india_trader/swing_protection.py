@@ -422,7 +422,8 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
     started = clock_time.monotonic()
     path = _path(root, strategy)
     result.update(observation_only=True, execution_authorized=False,
-                  latency_telemetry_status="NOT_APPLICABLE_NO_EXECUTION")
+                  latency_telemetry_status="NOT_APPLICABLE_NO_EXECUTION",
+                  observed_without_execution=[])
     if not path.is_file():
         result["status"] = "ACCOUNT_NOT_INITIALIZED"
         _persist_health(root, result)
@@ -496,8 +497,7 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
                         _latch_recorded_crossing_without_quote(
                             path, root, state, broker, position, checked,
                             result, strategy)
-                result["alerts"].append({"ticker": ticker,
-                    "status": "OBSERVATION_ONLY_EXECUTION_SESSION_UNAVAILABLE"})
+                result["observed_without_execution"].append(ticker)
             except (FeedUnavailable, OvernightError, ValueError, KeyError,
                     TypeError, IndexError, OSError):
                 result["alerts"].append({"ticker": ticker,
@@ -518,8 +518,12 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
                         "order_id": order["id"],
                         "remaining": order["quantity"]-order["filled_quantity"],
                         "status": "AWAITING_EXECUTABLE_CONTINUOUS_SESSION"})
+        from .overnight_monitor_readiness import observation_window_verified
+        observation_only_window = observation_window_verified(root, observed)
         result["status"] = ("MONITOR_DEGRADED" if result["alerts"] or
-                            result["pending_exits"] else "MARKET_CLOSED")
+                            result["pending_exits"] else
+                            "MONITOR_OBSERVING" if observation_only_window else
+                            "MARKET_CLOSED")
         from .overnight_monitor_readiness import assess
         finished = datetime.now(IST) if real_time else observed
         result["at"] = finished.isoformat()
@@ -534,6 +538,8 @@ def _observe_without_execution(root, strategy, manager, observed, result, *, rea
             "observation_only": True, "execution_authorized": False,
             "alerts": result["alerts"][-20:], "fills": 0,
             "pending_exits": result["pending_exits"][-20:],
+            "observed_without_execution":
+                result["observed_without_execution"][-20:],
             "book_observations": result.get("book_observations", [])[-20:]}
         reconcile(state)
         _save(path, state)
@@ -1237,7 +1243,8 @@ def readiness(root, *, now=None, max_age_seconds=180, strategy="swing"):
     """Return only safe readiness, or raise to produce a nonzero exit code."""
     details = health(root, now=now, max_age_seconds=max_age_seconds,
                      strategy=strategy)
-    if details["readiness"] not in ("READY", "READY_OFF_SESSION", "IDLE_UNCONFIGURED"):
+    if details["readiness"] not in ("READY", "READY_OBSERVATION_ONLY",
+                                    "READY_OFF_SESSION", "IDLE_UNCONFIGURED"):
         raise OvernightError("OVERNIGHT_MONITOR_NOT_READY")
     return details
 

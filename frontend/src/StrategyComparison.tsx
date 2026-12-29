@@ -60,7 +60,8 @@ function CurrentSafety({ data }: { data: Snapshot }) {
     const protectionStale=!Number.isFinite(protectedAge) ||
       protectedAge < -30000 || protectedAge > 180000;
     const readinessVerified = protection?.readiness === 'READY' ||
-      protection?.readiness === 'READY_OFF_SESSION';
+      protection?.readiness === 'READY_OFF_SESSION' ||
+      protection?.readiness === 'READY_OBSERVATION_ONLY';
     const protectionUnverified = isOvernight && (account?.accounting.open_positions.length ?? 0) > 0 &&
       (!protection || protectionStale || !readinessVerified ||
         !!protection.pending_exits?.length || !!protection.alerts?.length);

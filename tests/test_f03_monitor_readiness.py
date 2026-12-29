@@ -49,6 +49,13 @@ class MonitorReadinessF03(TestCase):
         with self.assertRaisesRegex(OvernightError, 'NOT_READY'):
             swing_protection.readiness(self.root, now=DAY)
 
+    def test_observation_only_status_requires_fresh_published_window_proof(self):
+        self.save_heartbeat(status='MONITOR_OBSERVING')
+        self.assertEqual(swing_protection.health(self.root, now=DAY)['readiness'],
+                         'DEGRADED')
+        with self.assertRaises(OvernightError):
+            swing_protection.readiness(self.root, now=DAY)
+
     def test_pending_sell_is_not_ready_even_if_status_says_ok(self):
         self.save_heartbeat(pending=[{'ticker': 'A.NS', 'remaining': 3}])
         with self.assertRaises(OvernightError):

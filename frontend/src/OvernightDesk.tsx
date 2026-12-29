@@ -180,6 +180,8 @@ export default function OvernightDesk({data,strategy,token}:{
             : protection?.readiness_reason?.replaceAll('_',' ')||'unverified'}.
           Unfilled protective SELLs may remain at risk; review the ledger and provider health.
         </div>}
+        {monitorReadiness==='READY_OBSERVATION_ONLY' &&
+          <p className="hint" role="status">Market quotes are still being observed, but paper SELL fills are disabled outside the verified execution window.</p>}
         {!holdingsRequireProtection && monitorReadiness==='STALE_OR_UNKNOWN' &&
           <p className="hint" role="status">No open {strategy} holdings require protective SELLs,
             but the monitor heartbeat is missing or stale. Verify the worker before new positions open.</p>}
