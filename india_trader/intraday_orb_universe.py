@@ -41,16 +41,34 @@ def _write_report(path, raw, *, immutable=False):
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise ORBGeminiError("ORB_NIGHTLY_RESEARCH_SYMLINK")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    # Keep the temporary basename short. Windows test and user-data roots can
+    # already be long, and appending another UUID to the report name can exceed
+    # the platform path limit before the atomic publish step.
+    stream = None
+    for _ in range(8):
+        temp = path.with_name(".p" + uuid4().hex[:12] + ".tmp")
+        try:
+            stream = temp.open("xb")
+            break
+        except FileExistsError:
+            continue
+    if stream is None:
+        raise ORBGeminiError("ORB_RESEARCH_TEMP_COLLISION")
     try:
-        with temp.open("xb") as stream:
+        with stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
         if any(p.is_symlink() for p in (path, *path.parents)):
             raise ORBGeminiError("ORB_NIGHTLY_RESEARCH_SYMLINK")
         if immutable:
-            os.link(temp, path)  # publish complete bytes without replacing history
+            if os.name == "nt":
+                # Windows rename is atomic within the directory and fails if
+                # the immutable destination already exists. Some Windows
+                # accounts cannot create hard links in their temp sandbox.
+                os.rename(temp, path)
+            else:
+                os.link(temp, path)  # publish complete bytes without replacing history
         else:
             os.replace(temp, path)
     finally:

@@ -180,3 +180,30 @@ class ORBCredentialRefreshTests(TestCase):
             with patch.object(orb, 'MarketDataManager', side_effect=construct):
                 with self.assertRaisesRegex(RuntimeError, 'STOP_BEFORE_NETWORK'):
                     orb.research(root, TODAY, now=MORNING)
+
+
+class ORBReportPublicationTests(TestCase):
+    def test_immutable_report_uses_short_temporary_name(self):
+        from india_trader import intraday_orb_universe as orb
+
+        with TemporaryDirectory() as folder:
+            # The Codex Windows sandbox contributes a long temp root. Keep
+            # the final file path usable while making the former
+            # destination-plus-UUID temp name exceed the Win32 path budget.
+            destination = Path(folder) / ("report-" + "x" * 50 + ".json")
+            raw = b'{"status":"READY"}'
+            opened_names = []
+            original_open = Path.open
+
+            def record_temporary_name(path, *args, **kwargs):
+                if path != destination:
+                    opened_names.append(path.name)
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", record_temporary_name):
+                orb._write_report(destination, raw, immutable=True)
+
+            self.assertEqual(destination.read_bytes(), raw)
+            self.assertEqual(len(opened_names), 1)
+            self.assertLessEqual(len(opened_names[0]), 20)
+            self.assertEqual(list(Path(folder).iterdir()), [destination])
