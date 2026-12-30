@@ -23,6 +23,7 @@ function until(value: string, now: number) {
 export default function NextNseSession({ token }: { token: string }) {
   const [result, setResult] = useState<NseNextSession | null>(null);
   const [runtime, setRuntime] = useState<NseLiveExecutionStatus | null>(null);
+  const [runtimeCheckUnavailable, setRuntimeCheckUnavailable] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -52,12 +53,24 @@ export default function NextNseSession({ token }: { token: string }) {
   // refresh. Never present a stale network response as live authorization.
   useEffect(() => {
     let mounted = true;
+    let checking = false;
     const check = async () => {
+      // Avoid overlapping polls: a slow old response must not overwrite a
+      // newer live-session proof and make the status chip flicker.
+      if (checking) return;
+      checking = true;
       try {
         const next = await currentNseExecutionStatus(token);
-        if (mounted) setRuntime(next);
+        if (mounted) {
+          setRuntime(next);
+          setRuntimeCheckUnavailable(false);
+        }
       } catch {
-        if (mounted) setRuntime(null);
+        // Keep the last proof only for its existing 40-second validity window.
+        // A failed poll is a transport problem, not proof the market closed.
+        if (mounted) setRuntimeCheckUnavailable(true);
+      } finally {
+        checking = false;
       }
     };
     void check();
@@ -93,6 +106,12 @@ export default function NextNseSession({ token }: { token: string }) {
     Number.isFinite(proofMs) && proofAgeMs >= 0 && proofAgeMs <= 40000 &&
     Number.isFinite(openMs) && Number.isFinite(closeMs) &&
     now >= openMs && now < closeMs;
+  const proofStale = Boolean(runtime?.observed_at &&
+    (!Number.isFinite(proofMs) || proofAgeMs < 0 || proofAgeMs > 40000));
+  const liveStatusLabel = liveVerified ? 'Live window verified'
+    : runtimeCheckUnavailable ? 'Live status check unavailable'
+      : proofStale ? 'Live status proof stale'
+        : runtime ? 'Live window not verified / closed' : 'Checking live status';
   const sourceTime = result?.calendar_retrieved_at;
 
   return <section className="card next-session-card compact-session" aria-label="NSE cash market timing">
@@ -117,7 +136,7 @@ export default function NextNseSession({ token }: { token: string }) {
         </span>
         <span className={'next-session-live-chip ' + (liveVerified ? 'verified' : 'unverified')}
           role="status" aria-label="Current NSE continuous market status">
-          {liveVerified ? 'Live window verified' : 'Live window not verified'}</span>
+          {liveStatusLabel}</span>
         {session && <strong className="next-session-countdown">{ongoing
           ? 'Scheduled close in ' + until(session.end_at, now)
           : 'Starts in ' + until(session.start_at, now)}</strong>}
@@ -133,9 +152,17 @@ export default function NextNseSession({ token }: { token: string }) {
       role="status" aria-label="Live NSE exchange session verification">
       <strong>{liveVerified
         ? 'NSE CONTINUOUS CASH SESSION — LIVE STATUS VERIFIED'
-        : 'NSE LIVE EXECUTION WINDOW — NOT VERIFIED / CLOSED'}</strong>
+        : runtimeCheckUnavailable
+          ? 'NSE LIVE STATUS CHECK TEMPORARILY UNAVAILABLE'
+          : proofStale
+            ? 'NSE LIVE SESSION PROOF STALE'
+            : 'NSE LIVE EXECUTION WINDOW — NOT VERIFIED / CLOSED'}</strong>
       <span>{liveVerified
         ? 'Paper trading may be evaluated inside the verified continuous window. Individual stock eligibility, fresh broker quotes, completed candles and book depth are still required for simulated fills.'
+        : runtimeCheckUnavailable
+          ? 'The latest status request failed. The last proof remains usable only until it reaches the 40-second freshness limit; no paper fill is authorized after that.'
+          : proofStale
+            ? 'The exchange proof is older than 40 seconds or has an invalid timestamp. Paper fill authorization stays unavailable until a fresh check succeeds.'
         : 'No paper fill is authorized by the current exchange-status proof. Missing status, closure, API failures and auction periods are blocked.'}</span>
       {runtime?.observed_at && <small>Exchange proof checked: {clock(runtime.observed_at)}
         {runtime.session_kind ? ' · ' + runtime.session_kind + ' session' : ''}
